@@ -26,7 +26,8 @@ The package includes locally built, unsigned Windows executables and the source 
 ## Create
 
 - Choose **Image** or **Video**, select a model and choose a supported mode. Studio disables unavailable modes and updates its list when you add compatible files.
-- Leave **Aspect ratio** and **Duration** on **Auto** to follow phrases such as “vertical, 8 seconds.” Choose a value in either menu to override it. Image edits keep the source shape.
+- Leave **Aspect ratio** and **Duration** on **Auto** to follow phrases such as “vertical, 8 seconds.” Choose a value in either menu to override it.
+- In **Image → Edit image**, set **Aspect ratio** and **Resolution** below the prompt. Use **Match source** to keep the original framing or **Resolution → Custom** to enter width and height. Check the [output size and crop notice](local_generation_studio/README.md#edit-image-size) before generating.
 - In **Edit image** or **Omni**, describe what you want. Studio sends all active attachments. Type `@` to pick a file, refer to “the second image,” or use **Name references** to group files under a description like “both photos of the boy.” See [reference examples](local_generation_studio/README.md#using-references).
 - Click **Full screen** at the far right of the header or press **F11**. Use the same control to restore your window.
 - Choose **Outputs** for 1–8 variations. Add more prompts while earlier jobs run. Open the list beside **Generate** to monitor, pause, cancel or resume work.

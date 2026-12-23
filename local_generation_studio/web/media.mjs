@@ -1,6 +1,6 @@
-import {referenceMenu} from './mentions.mjs?v=8b924a6f843b';
+import {referenceMenu} from './mentions.mjs?v=ea8d8770d68a';
 import {el,btn,$,icon,check,error,toast} from './ui.mjs?v=f62aa90d9e34';
-import {maxFiles,frameCount,guideMode,issue,displayTags,resolveAuto,remapMentions,referencePlan,limits,types} from './graph.mjs?v=ce2428e45a8f';
+import {maxFiles,frameCount,guideMode,issue,displayTags,resolveAuto,remapMentions,referencePlan,limits,types} from './graph.mjs?v=858866c07ce9';
 const accept={image:'.png,.jpg,.jpeg,.webp',video:'.mp4,.webm,.mov,.m4v',audio:'.mp3,.wav,.ogg,.flac,.m4a,.aac'};
 export const groups=Object.values(accept).join(',');
 const attachmentKey='studio.hideAttachments';

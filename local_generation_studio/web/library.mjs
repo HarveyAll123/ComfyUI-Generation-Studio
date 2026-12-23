@@ -1,4 +1,4 @@
-import {scan,inspectFiles} from './catalog.mjs?v=ee86fe419c3a';
+import {scan,inspectFiles} from './catalog.mjs?v=80fe8f53d2de';
 import {el,btn,$,toast} from './ui.mjs?v=f62aa90d9e34';
 
 const desktop=new URLSearchParams(location.search).has('desktop');
@@ -90,7 +90,8 @@ export function library(onInventory,choose,autoSelect){
     running=true;lastCheck=Date.now();$('scan').disabled=true;status.textContent='Scanning ComfyUI…';
     try{
       const data=await scan(files);
-      const changed=signature!==JSON.stringify(data.files)||failed||manual||!inventory||JSON.stringify(data.ready.map(e=>[e.kind,e.id,e.modes,e.audio]))!==JSON.stringify(inventory.ready.map(e=>[e.kind,e.id,e.modes,e.audio]));
+      const features=items=>JSON.stringify(items.map(p=>[p.kind,p.id,p.modes,p.audio,p.canSetCanvas,p.canSetResolution,p.canScale]));
+      const changed=signature!==JSON.stringify(data.files)||failed||manual||!inventory||features(data.ready)!==features(inventory.ready);
       const first=!inventory;
       signature=JSON.stringify(data.files);inventory=data;failed=false;
       status.textContent=data.ready.length+' ready · '+data.unknown.length+' unrecognized · '+new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});

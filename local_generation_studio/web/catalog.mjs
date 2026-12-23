@@ -1,4 +1,5 @@
-import {extraModels} from './extra.mjs?v=b4bc298d73a3';
+import {editSize} from './edit-size.mjs?v=9c77dc9293fb';
+import {extraModels} from './extra.mjs?v=7b0023189ac2';
 
 const folders=['diffusion_models','checkpoints','text_encoders','vae','loras','clip_vision'];
 const base=x=>x.split(/[\\/]/).pop().toLowerCase();
@@ -27,13 +28,23 @@ function standardCheckpoint(name,sdxl,id){
     maxPixels:sdxl?1024:512,modes:['text','edit'],missing:[],stepCount,maxRefs:1,tag:'source',
     nodes:['CheckpointLoaderSimple','CLIPTextEncode','KSampler','VAEDecode','SaveImage','EmptyLatentImage','VAEEncode','ImageScaleToTotalPixels','LoadImage'],
     build(s,seed){
-      const [a,b]=s.ratio.split(':').map(Number),r=a/b;
-      const [width,height]=[Math.sqrt(r),1/Math.sqrt(r)].map(x=>Math.max(64,Math.round(x*s.pixels/32)*32));
       const edit=s.mode==='edit',g={};
       const node=(id,class_type,inputs)=>{g[id]={class_type,inputs};return [String(id),0]};
       const model=node(1,'CheckpointLoaderSimple',{ckpt_name:name}),clip=['1',1],vae=['1',2];
       const positive=node(2,'CLIPTextEncode',{clip,text:s.prompt.trim()}),negative=node(3,'CLIPTextEncode',{clip,text:''});
-      const latent_image=edit?node(4,'VAEEncode',{pixels:node(10,'ImageScaleToTotalPixels',{image:node(11,'LoadImage',{image:s.refs[0].path}),upscale_method:'lanczos',megapixels:sdxl?1:0.25,resolution_steps:8}),vae}):node(4,'EmptyLatentImage',{width,height,batch_size:1});
+      let latent_image;
+      if(edit){
+        const size=editSize(s);
+        const image=node(11,'LoadImage',{image:s.refs[0].path});
+        const pixels=size.native
+          ?node(10,'ImageScaleToTotalPixels',{image,upscale_method:'lanczos',megapixels:sdxl?1:0.25,resolution_steps:8})
+          :node(10,'ImageScale',{image,upscale_method:'lanczos',width:size.canvas[0],height:size.canvas[1],crop:'center'});
+        latent_image=node(4,'VAEEncode',{pixels,vae});
+      }else{
+        const [a,b]=s.ratio.split(':').map(Number),r=a/b;
+        const [width,height]=[Math.sqrt(r),1/Math.sqrt(r)].map(x=>Math.max(64,Math.round(x*s.pixels/32)*32));
+        latent_image=node(4,'EmptyLatentImage',{width,height,batch_size:1});
+      }
       const samples=node(5,'KSampler',{model,positive,negative,latent_image,seed,steps:stepCount,cfg:6,sampler_name:'euler',scheduler:'normal',denoise:edit?s.denoise:1});
       node(9,'SaveImage',{images:node(8,'VAEDecode',{samples,vae}),filename_prefix:'H3_Studio/'+(sdxl?'sdxl':'sd1')+'-'+s.mode});
       return g;
@@ -49,7 +60,20 @@ function compatible(names,hw){
   }
   return uniq(warnings);
 }
-export function matchCatalog(source,nodeTypes,stats,details={}){
+// Node names alone cannot distinguish older ComfyUI builds that lack the
+// sizing inputs. Inspect the schema returned by the existing Models scan.
+function inputFields(types,name){
+  const info=types?.[name]?.input;
+  return info?{...info.required,...info.optional}:null;
+}
+function hasFields(fields,...names){
+  return !fields||names.every(name=>Object.hasOwn(fields,name));
+}
+function supportsChoice(field,choice){
+  const choices=Array.isArray(field?.[0])?field[0]:field?.[1]?.options;
+  return !Array.isArray(choices)||choices.includes(choice);
+}
+export function matchCatalog(source,nodeTypes,stats,details={},types){
   const hw=deviceInfo(stats,details),definitions=details.headers||{},invalid=[];
   const files={};
   for(const f of folders){
@@ -60,6 +84,11 @@ export function matchCatalog(source,nodeTypes,stats,details={}){
     }).sort((a,b)=>a.length-b.length||a.localeCompare(b));
   }
   const entries=[],taken=new Set(),has=n=>nodeTypes.has(n);
+  const h3Fields=inputFields(types,'MiniMaxH3ImageConditioning');
+  const qwenFields=inputFields(types,'TextEncodeQwenImage21');
+  const scaleFields=inputFields(types,'ImageScale');
+  const canScale=has('ImageScale')&&hasFields(scaleFields,'width','height','crop','image','upscale_method')
+    &&supportsChoice(scaleFields?.crop,'center')&&supportsChoice(scaleFields?.upscale_method,'lanczos');
   const missingNodes=a=>a.filter(n=>!has(n)).map(n=>'ComfyUI node '+n);
   const create=(kind,id,name,modes,settings={})=>{
     const p={kind,id,name,modes:[],available:modes,blocked:{},missing:[],weights:[],variants:{},audio:false,guides:false,first:false,last:false,...settings};
@@ -137,6 +166,16 @@ export function matchCatalog(source,nodeTypes,stats,details={}){
     entries.push(p);
   }
   for(const p of entries){
+    if(p.kind==='image'){
+      if(p.id==='h3')p.canSetCanvas=hasFields(h3Fields,'width','height');
+      if(p.tag==='qwen')p.canSetResolution=hasFields(qwenFields,'resolution');
+      const fields=p.id==='h3'?h3Fields:p.tag==='qwen'?qwenFields:null;
+      if(p.modes.includes('edit')&&!hasFields(fields,'images')){
+        p.modes=p.modes.filter(mode=>mode!=='edit');
+        p.blocked.edit=['This ComfyUI node cannot accept image references.'];
+      }
+      if(p.modes.includes('edit'))p.canScale=canScale;
+    }
     p.weights=uniq(p.weights);p.missing=uniq(Object.values(p.blocked).flat());
     p.warnings=compatible(p.weights,hw);
     if(!p.build&&p.kind==='video'&&!p.audio)p.warnings.push('Sound unavailable. Add '+p.audioIssue+'.');
@@ -162,5 +201,5 @@ export async function scan(files){
   const [source,stats,types,details]=await Promise.all([files||inspectFiles(),get('system_stats'),get('object_info'),get('generation-studio/capabilities').catch(()=>({}))]);
   const video=types.CreateVideo?.input;
   if(video)details.videoSound=!!(video.optional?.audio||video.required?.audio);
-  return matchCatalog(source,new Set(Object.keys(types)),stats,details);
+  return matchCatalog(source,new Set(Object.keys(types)),stats,details,types);
 }

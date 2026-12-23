@@ -29,7 +29,19 @@ A tag identifies the file. It leaves conditioning strength unchanged. When you c
 
 ## Automatic framing and duration
 
-**Auto** reads the prompt first. Try “9:16” or “a vertical clip for eight seconds.” Without those cues it uses the first visual reference for framing and the longest active clip for duration. Without references it starts at 1:1 for images or 16:9 and five seconds for video. Edits match the source. Model limits, frame counts and timeline guides can change the actual duration. Check the dimensions and playback time below the menus. Pick a manual value to lock either setting.
+**Auto** reads the prompt first. Try “9:16” or “a vertical clip for eight seconds.” Without those cues it uses the first visual reference for framing and the longest active clip for duration. Without references it starts at 1:1 for images or 16:9 and five seconds for video. Model limits, frame counts and timeline guides can change the actual duration. Check the dimensions and playback time below the menus. Pick a manual value to lock either setting.
+
+## Edit image size
+
+In **Image → Edit image**, attach your source first. The controls below the prompt show the output size before you generate.
+
+- **Auto** follows framing instructions like “vertical” or “4:5” and can read a pixel size like “1536 × 1024” within the model’s size range. Without a size instruction, Studio uses the model’s usual source sizing.
+- Choose **Match source** to keep the first picture’s proportions, or choose a fixed aspect ratio. You can still set **Resolution** separately. A 1K preset uses about as many pixels as a 1024 × 1024 square, distributed across the chosen shape.
+- **Resolution → Custom** sets width and height together and overrides prompt sizing. Studio rounds each dimension to the nearest 32 pixels. Select a different ratio to leave Custom and return resolution to Auto.
+
+MiniMax H3 and FLUX.2 Klein can use the full reference with a different output shape. Qwen Image 2.1 and Stable Diffusion use the first image to set the canvas. Studio warns when it needs to center-crop that image for the edit. The original file and the framing of other references stay intact.
+
+Studio disables unsupported controls and explains the limitation below the menus. For example, without a compatible **ImageScale** node, Qwen can still use its built-in resolution presets with **Match source**. After updating ComfyUI or adding a model, use **Models → Scan models** to refresh these controls.
 
 ## Window controls
 

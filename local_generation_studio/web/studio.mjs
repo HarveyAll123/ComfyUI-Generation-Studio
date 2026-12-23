@@ -1,10 +1,11 @@
-import {models,names,modes,ratios,resolveAuto,frameCount,dimensions,steps,issue,guideMode,active,soundOut} from './graph.mjs?v=ce2428e45a8f';
-import {library,bridge} from './library.mjs?v=123504f6dc06';
+import {editSize,editPresets,editRatios,editCapabilities,largeImage} from './edit-size.mjs?v=9c77dc9293fb';
+import {models,names,modes,ratios,resolveAuto,frameCount,dimensions,steps,issue,guideMode,active,soundOut} from './graph.mjs?v=858866c07ce9';
+import {library,bridge} from './library.mjs?v=00104dbd3621';
 import {el,btn,$,icon,check,error,toast,select,badge,ideas} from './ui.mjs?v=f62aa90d9e34';
-import {mediaTools} from './media.mjs?v=a3385325dc35';
-import {historyPanel,label} from './history.mjs?v=08bb8604d766';
-import {queue,view,storage,recentFiles} from './queue.mjs?v=5f2dd6eb71d9';
-import {completionNotices} from './notifications.mjs?v=f746b8ce5a26';
+import {mediaTools} from './media.mjs?v=49de4df1cca8';
+import {historyPanel,label} from './history.mjs?v=491cd0992b4e';
+import {queue,view,storage,recentFiles} from './queue.mjs?v=beaed6dc3a8c';
+import {completionNotices} from './notifications.mjs?v=97ebf1aeee0b';
 
 const embedded=window.parent!==window;
 const fullscreen=$('fullscreen');
@@ -70,7 +71,7 @@ function choose(kind,mode,model){
   const key=kind+'-'+mode;
   if(!states.has(key)){
     const hw=inventory.hw,compact=hw.device==='cpu'||!!hw.vram&&hw.vram<16*1073741824;
-    states.set(key,{kind,mode,model,autoRatio:mode!=='edit',autoDuration:kind==='video',ratio:kind==='video'?'16:9':'1:1',seconds:5,draft:compact,
+    states.set(key,{kind,mode,model,autoRatio:true,autoDuration:kind==='video',ratio:kind==='video'?'16:9':'1:1',seconds:5,draft:compact,
       steps:mode==='omni'?25:50,pixels:compact?1024:2048,editResolution:0,random:true,seed:1,
       refs:[],guides:[],first:null,last:null,detail:false,prompt:'',denoise:0.65});
   }
@@ -87,6 +88,14 @@ function choose(kind,mode,model){
     s.pixels=Math.min(s.pixels,p.maxPixels);
     if(s.pixels<1024&&p.maxPixels>=1024)s.pixels=1024;
     if(s.pixels===1536&&model==='h3')s.pixels=2048;
+    if(mode==='edit'){
+      const caps=editCapabilities(s);
+      if(!caps.ratio){s.autoRatio=true;s.ratio='source'}
+      if(!caps.resolution||(!caps.ratio&&s.editResolution==='custom')||s.editResolution>p.maxPixels){
+        if(s.editResolution)toast('Edit resolution returned to Auto for this model.');
+        s.editResolution=0;
+      }
+    }
   }else if(!p.seconds.includes(s.seconds))s.seconds=p.seconds.includes(5)?5:p.seconds[0];
   lastMode[kind]=mode;lastModel[kind]=model;
   $('prompt').value=s.prompt;
@@ -137,7 +146,12 @@ function settings(){
   function setting(name,id,opts,value,change,symbol,wide=false){
     area.append(select(name,id,opts,value,v=>{change(v);refresh();error(issue(s,false))},symbol,wide));
   }
-  if(s.mode!=='edit'){
+  if(!video&&s.mode==='text'&&s.profile.canSetCanvas===false){
+    setting('Aspect ratio','ratio',[['default','Model default']],'default',()=>{},'frame');
+    setting('Resolution','res',[['default','Model default']],'default',()=>{},'image');
+    $('ratio').disabled=$('res').disabled=true;
+    area.append(el('div','wide autoHint','This ComfyUI node sets its own output size.'));
+  }else if(s.mode!=='edit'){
     const auto=resolveAuto({...s,autoRatio:true,autoDuration:video});
     setting('Aspect ratio','ratio',[['auto','Auto · '+auto.ratio],...ratios.map(r=>[r,r])],s.autoRatio?'auto':s.ratio,
       v=>{s.autoRatio=v==='auto';if(!s.autoRatio)s.ratio=v},s.autoRatio?'spark':'aspect');
@@ -164,14 +178,8 @@ function settings(){
       area.append(hint);
     }
   }else{
-    const source=s.refs[0],size=source?.width?' · '+source.width+' × '+source.height:'';
-    const match=el('div','wide autoHint');
-    match.append(icon('spark'),el('span','','Aspect ratio · Auto · Match source'+size));
-    area.append(match);
+    editSettings(area,setting);
     if(s.profile.tag==='source')setting('Edit strength','denoise',[[0.35,'Subtle'],[0.65,'Balanced'],[0.85,'Strong']],s.denoise,v=>s.denoise=+v,'sliders',true);
-    else if(s.profile.tag==='image')area.append(el('div','sub wide','Klein uses an approximately 1 MP canvas.'));
-    else if(!h3)setting('Edit resolution','editRes',[[0,'Match source'],[1024,'1K · Reduced memory'],[2048,'2K · Detailed']],s.editResolution,v=>s.editResolution=+v,'image',true);
-    else area.append(el('div','sub wide','The short edge of the edit is sized to 1024–2048 px.'));
   }
   if(s.mode==='omni'){
     advanced.append(check('Maximize picture detail',s.detail,v=>{s.detail=v;updateWarning()}),el('div','fine','Preserves up to 2048 px on the short edge. Uses more memory and can take much longer.'));
@@ -181,8 +189,74 @@ function settings(){
   }
   updateWarning();
 }
+function editSettings(area,setting){
+  const size=editSize(s);
+  s.editRequested=size.requested;
+  const custom=size.custom;
+  const suggestion=size.suggestion==='source'?'Source':editRatios.includes(size.suggestion)?size.suggestion:'Prompt';
+  const ratioMenu=[['auto','Auto · '+suggestion],['source','Match source'],...editRatios.map(r=>[r,r])];
+  if(custom)ratioMenu.unshift(['custom','Custom']);
+  const currentRatio=!size.caps.ratio?'source':custom?'custom':s.autoRatio?'auto':s.ratio;
+  setting('Aspect ratio','ratio',ratioMenu,currentRatio,v=>{
+    if(v==='custom')return;
+    if(custom)s.editResolution=0;
+    s.autoRatio=v==='auto';
+    if(!s.autoRatio)s.ratio=v;
+  },currentRatio==='auto'?'spark':editRatios.includes(currentRatio)?'aspect':'frame');
+  $('ratio').title='Auto follows the prompt first. Match source keeps the first image’s shape.';
+  const presets=editPresets(s).map(n=>[n,n<1024?n+' px':(n/1024)+'K']);
+  setting('Resolution','res',[['auto','Auto'],...presets,['custom','Custom…']],s.editResolution||'auto',v=>{
+    if(v==='custom'){
+      const fallback=Math.min(size.max,1024);
+      s.editWidth=s.editWidth??(size.output[0]||fallback);
+      s.editHeight=s.editHeight??(size.output[1]||fallback);
+      s.editResolution='custom';
+    }else s.editResolution=v==='auto'?0:+v;
+  },s.editResolution?'image':'spark');
+  $('res').title='Presets use the same pixel area as Create. Custom sets width and height together.';
+  if(!size.caps.ratio){
+    $('ratio').disabled=true;
+    $('ratio').title=size.caps.reason;
+    $('res').querySelector('option[value="custom"]').disabled=true;
+    $('res').disabled=!size.caps.resolution;
+    $('res').title=size.caps.reason;
+  }
+  const foot=el('div','formfoot editFoot'),output=el('strong'),label=el('span');
+  foot.setAttribute('aria-live','polite');foot.append(output,label);
+  const hint=el('div','wide autoHint editHint');
+  function describe(){
+    const plan=editSize(s),[w,h]=plan.output;
+    output.textContent=plan.unknown?'Model default':w&&h?w+' × '+h+' px':custom?'Check dimensions':'Add a source for dimensions';
+    label.textContent=plan.warning?'':custom?'Custom':plan.requested&&s.autoRatio?'Prompt size':plan.ratioSource;
+    hint.classList.toggle('caution',!!plan.warning||plan.cropped);
+    const notes=[];
+    if(plan.warning||plan.caps.reason)notes.push(plan.warning||plan.caps.reason);
+    else{
+      if(custom)notes.push('Width and height round to the nearest 32 px.');
+      if(plan.cropped)notes.push('The source will be center-cropped to fit.'+(s.refs.length>1?' Other references keep their shape.':''));
+      else if(!plan.native&&(custom||plan.ratio!=='source')&&!plan.scaleSource)notes.push('The model uses the full source image.');
+      else if(!custom&&plan.native)notes.push(s.autoRatio?'Auto follows the prompt, then the first image.':'The first image sets the shape and size.');
+      else if(!custom&&plan.ratio==='source')notes.push('The first image sets the shape.');
+      if(plan.requested&&!s.autoRatio)notes.push('Auto uses the pixel count from your prompt.');
+      if(!plan.native&&!custom&&!plan.requested&&!s.editResolution)notes.push('Auto adjusts resolution to suit the source and model.');
+    }
+    hint.hidden=!notes.length;
+    hint.replaceChildren(icon(plan.cropped?'frame':custom?'sliders':'spark'),el('span','',notes.join(' ')));
+  }
+  if(custom){
+    for(const [name,key] of [['Width','editWidth'],['Height','editHeight']]){
+      const wrap=el('div'),lab=el('label','',name+' (px)'),field=el('input');
+      field.id=key;field.type='number';field.min=128;field.max=size.max*2;field.step=1;field.value=s[key];
+      lab.htmlFor=key;
+      field.oninput=()=>{s[key]=field.value;error();describe();updateWarning()};
+      wrap.append(lab,field);area.append(wrap);
+    }
+  }
+  area.append(foot,hint);
+  describe();
+}
 function updateWarning(){
-  const high=s.kind==='video'&&(s.seconds>=10||s.mode==='omni'&&s.detail)||s.kind==='image'&&s.mode==='text'&&s.pixels>2048||active(s).length>4;
+  const high=s.kind==='video'&&(s.seconds>=10||s.mode==='omni'&&s.detail)||largeImage(s)||active(s).length>4;
   const long=s.mode==='omni'&&s.refs.some(f=>f.type==='video'&&f.duration>frameCount(s)/24);
   $('note').textContent=(long?'Longer reference videos are trimmed to the output length. ':'')+(high?'High memory use. Start with a shorter clip, fewer references or a smaller canvas if needed.':s.profile.warnings[0]||'');
 }
@@ -191,7 +265,15 @@ function count(){
 }
 $('model').onchange=e=>choose(s.kind,s.mode,e.target.value);
 function updateAuto(){
-  if(s.mode==='edit')return;
+  if(s.mode==='text'&&s.profile.canSetCanvas===false)return;
+  if(s.mode==='edit'){
+    const size=editSize(s);
+    if(s.editSuggestion!==size.suggestion||s.editRequested!==size.requested){
+      Object.assign(s,resolveAuto(s));
+      settings();
+    }
+    return;
+  }
   const next=resolveAuto(s);
   // Keep the Auto choice current in the menu even when a manual value is selected.
   const suggestion=resolveAuto({...s,autoRatio:true,autoDuration:s.kind==='video'});

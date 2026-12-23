@@ -1,0 +1,135 @@
+export const ratios=['16:9','9:16','1:1','4:3','3:4','3:2','2:3','21:9'];
+export function promptRatio(text,choices=ratios){
+  for(const [,a,b] of text.matchAll(/\b(\d{1,2})\s*[:x×]\s*(\d{1,2})\b/gi)){
+    if(choices.includes(a+':'+b))return a+':'+b;
+  }
+  // "A portrait in a mountainous landscape" describes content, not framing.
+  if(/\bultra[- ]?wide\b/i.test(text))return '21:9';
+  if(/(?:^|[,;.!?]\s*)square\b(?=\s*(?:$|[,;.!?]))|\bsquare[- ](?:format|aspect|orientation|composition|crop|frame|canvas|image|photo|video|clip|post|layout|ratio)\b|\b(?:format|ratio|orientation|crop)\s*[:=]?\s*square\b/i.test(text.trim()))return '1:1';
+  if(/\b(?:vertical|portrait[- ](?:orientation|format|aspect|frame|layout|video|ratio)|(?:format|orientation|layout)\s*[:=]?\s*portrait)\b/i.test(text))return '9:16';
+  if(/\b(?:horizontal|widescreen|landscape[- ](?:orientation|format|aspect|frame|layout|video|ratio)|(?:format|orientation|layout)\s*[:=]?\s*landscape)\b/i.test(text))return '16:9';
+  // A publishing format is a weaker cue than an explicit ratio or orientation.
+  if(/\b(?:youtube\s+shorts?|instagram\s+reels?|tiktok|for\s+(?:shorts|reels?)|(?:shorts|reels?)[- ](?:format|video|clip|style))\b|(?:^|[,;]\s*)(?:shorts|reels?)\b(?=\s*(?:$|[,;.!?]))/i.test(text.trim()))return '9:16';
+}
+
+export const editRatios=[...ratios,'4:5','5:4','2:1','1:2'];
+// A missing framing node should never take away Qwen's native size presets.
+// Unrecognized editing recipes start with just their own default sizing.
+export function editCapabilities(s){
+  const p=s.profile;
+  const qwen=s.model?.startsWith('qwen');
+  const direct=s.model==='h3'||p?.family==='klein';
+  if(direct&&p?.canSetCanvas!==false)return {ratio:true,resolution:true};
+  if(qwen&&p?.canSetResolution===false)return {ratio:false,resolution:false,
+    reason:'This Qwen node has no resolution control. The model sets the edit size.'};
+  if(qwen||p?.tag==='source'){
+    if(p?.canScale!==false)return {ratio:true,resolution:true};
+    return {ratio:false,resolution:!!qwen,
+      reason:'This setup needs ComfyUI ImageScale to change the source shape.'+
+        (qwen?' Resolution presets still work.':' Only automatic sizing is available.')};
+  }
+  return {ratio:false,resolution:false,reason:'This workflow sets the edit size from the source image.'};
+}
+export function editPresets(s){
+  const max=s.profile?.maxPixels??(s.model==='h3'?4096:2048);
+  return [512,768,1024,1536,2048,3072,4096].filter(n=>n<=max);
+}
+const fit=(r,p,step=32)=>[Math.sqrt(r),1/Math.sqrt(r)].map(x=>Math.max(step,Math.round(x*p/step)*step));
+// Match Python round() at half steps for source-sized ComfyUI nodes.
+function roundEven(x){
+  const lower=Math.floor(x);
+  return x-lower===0.5?lower+lower%2:Math.round(x);
+}
+const nearest=(n,step)=>Math.max(step,roundEven(n/step)*step);
+function nativeSize(s,w,h){
+  if(!w||!h)return [0,0];
+  if(s.model==='h3'){
+    const short=Math.min(w,h);
+    const scale=Math.max(1024,Math.min(2048,short))/short;
+    return [w,h].map(n=>nearest(n*scale,32));
+  }
+  if(s.model?.startsWith('qwen'))return [w,h].map(n=>nearest(n,32));
+  const klein=s.profile?.family==='klein';
+  const scale=(s.profile?.maxPixels||1024)/Math.sqrt(w*h);
+  return [w,h].map(n=>nearest(n*scale,klein?16:8));
+}
+function asRatio(r){
+  const [w,h]=r.split(':').map(Number);
+  return w/h;
+}
+function promptSize(text,max){
+  const pair=text.match(/\b(\d{3,5})\s*[×x]\s*(\d{3,5})\b/i);
+  if(pair){
+    const w=+pair[1],h=+pair[2];
+    if(Math.min(w,h)>=128&&Math.max(w,h)<=max*2&&w*h<=max*max)return [w,h];
+  }
+  return null;
+}
+// Compare the source and output in one place so labels, validation, queued
+// jobs and the generation graph always use the same dimensions.
+export function editSize(s){
+  const file=s.refs?.[0],w=file?.width||0,h=file?.height||0;
+  const source=w&&h?w/h:0;
+  const qwen=s.model?.startsWith('qwen'),checkpoint=s.profile?.tag==='source';
+  const presets=editPresets(s),max=presets.at(-1);
+  const value=s.editResolution||0,custom=value==='custom';
+  const caps=editCapabilities(s);
+  const text=caps.ratio?s.prompt||'':'',pair=promptSize(text,max);
+  const hint=promptRatio(text,editRatios);
+  const suggestion=pair?pair.join(':'):hint||'source';
+  const ratio=!caps.ratio?'source':s.autoRatio===false?s.ratio||'source':suggestion;
+  const ratioSource=custom?'Custom':ratio==='source'?'Source image':s.autoRatio===false?'Manual':'Prompt';
+  const requested=pair&&!value?Math.sqrt(pair[0]*pair[1]):0;
+  const unknown=s.profile?.canSetCanvas===false||s.profile?.canSetResolution===false||
+    (!caps.resolution&&!checkpoint);
+  const initial=unknown?[0,0]:nativeSize(s,w,h);
+  const native=ratio==='source'&&!value&&!requested;
+  const needsScale=(checkpoint&&!native)||(qwen&&(custom||ratio!=='source'||!!requested));
+  const baseArea=Math.sqrt(initial[0]*initial[1])||s.pixels||Math.min(max,2048);
+  const pixels=custom?0:value||requested||Math.min(max,Math.max(Math.min(1024,max),baseArea));
+  let warning='',output=initial;
+  if(custom){
+    const raw=[s.editWidth,s.editHeight].map(Number);
+    if(raw.some(n=>!Number.isInteger(n)||n<128||n>max*2)){
+      warning='Enter a width and height between 128 and '+max*2+' pixels.';
+      output=[0,0];
+    }else{
+      output=raw.map(n=>Math.round(n/32)*32);
+      if(output[0]*output[1]>max*max)warning='Reduce the custom size to fit this model’s '+(max*max/1e6).toFixed(2)+' MP limit.';
+    }
+  }else if(!native){
+    if(value&&!presets.includes(value))warning='Choose an available resolution for this model.';
+    if(ratio!=='source'&&!editRatios.includes(ratio)&&ratio!==pair?.join(':'))warning='Choose a supported aspect ratio.';
+    if(!warning){
+      const r=ratio==='source'?source:asRatio(ratio);
+      // Qwen’s resolution input resizes all references to a fixed pixel
+      // budget. Only its first reference determines the sampling canvas.
+      if(!r)output=[0,0];
+      else if(qwen&&!needsScale)output=[Math.sqrt(pixels*pixels*r),Math.sqrt(pixels*pixels/r)].map(n=>nearest(n,32));
+      else if(requested&&s.autoRatio!==false)output=pair.map(n=>Math.round(n/32)*32);
+      else output=fit(r,pixels);
+    }
+  }
+  const [width,height]=output;
+  const explicitShape=custom||(s.autoRatio===false&&s.ratio&&s.ratio!=='source');
+  if((!caps.ratio&&explicitShape)||(!caps.resolution&&value))warning=caps.reason;
+  if(!native&&file&&!width&&!warning)warning='Choose a source image with readable dimensions.';
+  if(!native&&Math.max(width,height)>16384)warning='Choose a smaller size or a less extreme aspect ratio.';
+  // ComfyUI rounds the inset on each side to an integer before scaling.
+  // Show even small crops and reject shapes that would leave zero pixels.
+  let cropped=false;
+  if(needsScale&&source&&width&&height){
+    const target=width/height;
+    const side=source>target?w:h;
+    const inset=roundEven((side-side*Math.min(target/source,source/target))/2);
+    cropped=inset>0;
+    if(inset*2>=side)warning='Choose an aspect ratio closer to the source image.';
+  }
+  const high=width*height>2048**2*1.03;
+  return {canvas:native?[0,0]:output,output,native,ratio,ratioSource,suggestion,caps,unknown,
+    qwenResolution:qwen&&!needsScale?value:0,scaleSource:needsScale,cropped,
+    custom,high,warning,max,requested:!!requested};
+}
+export function largeImage(s){
+  return s.kind==='image'&&(s.mode==='edit'?editSize(s).high:s.pixels>2048);
+}

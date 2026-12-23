@@ -1,7 +1,8 @@
-import {active,issue,createGraph,template,names,steps} from './graph.mjs?v=ce2428e45a8f';
+import {largeImage} from './edit-size.mjs?v=9c77dc9293fb';
+import {active,issue,createGraph,template,names,steps} from './graph.mjs?v=858866c07ce9';
 import {memory,pressure,parallel} from './capacity.mjs?v=b62927900a19';
 import {$,toast,error,el,btn,icon} from './ui.mjs?v=f62aa90d9e34';
-import {deviceInfo} from './catalog.mjs?v=ee86fe419c3a';
+import {deviceInfo} from './catalog.mjs?v=80fe8f53d2de';
 const jsonPost=body=>({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
 const uuid=()=>crypto.randomUUID();
 const client=uuid();
@@ -309,7 +310,7 @@ export function queue(getState,show){
     const first=size()===0;
     const state={...s,refs:s.refs.map(f=>({...f})),guides:s.guides.map(f=>({...f})),first:s.first&&{...s.first},last:s.last&&{...s.last}};
     const large=s.kind==='video'||s.pixels>1536||s.mode==='edit'||s.model==='h3'||s.model.startsWith('qwen');
-    const solo=s.kind==='video'&&(s.seconds>=10||s.detail||s.mode==='omni'&&s.refs.length>3)||s.kind==='image'&&s.mode==='text'&&s.pixels>2048||active(s).length>4;
+    const solo=s.kind==='video'&&(s.seconds>=10||s.detail||s.mode==='omni'&&s.refs.length>3)||largeImage(s)||active(s).length>4;
     for(let i=0;i<count;i++)preparing.push({state,original:s,id:uuid(),kind:s.kind,model:s.model,modelName:s.profile.name,mode:s.mode,steps:steps(s),seed:s.random?randomSeed():Number(s.seed)+i,large,solo});
     if(!first||count>1||paused)toast(count+' '+(count===1?'output':'outputs')+' added'+(paused?' · Queue paused':' to the queue'));
     display();prepare();

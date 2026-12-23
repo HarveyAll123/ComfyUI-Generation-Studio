@@ -1,3 +1,4 @@
+import {editSize} from './edit-size.mjs?v=9c77dc9293fb';
 // Recipes adapted from ComfyUI's local Z-Image, FLUX.1, FLUX.2 Klein and Wan 2.2 templates.
 // Matching means "a recipe is available". Only an actual run can confirm the weights.
 function catalog(files, options) {
@@ -44,7 +45,7 @@ function graphTools() {
 }
 
 function imageSize(s) {
-  if (s.mode==='edit') return [0,0];
+  if (s.mode==='edit') return editSize(s).canvas;
   const [w,h] = (s.ratio || '1:1').split(':').map(Number);
   const pixels = Math.min(1024,Number(s.pixels)||1024);
   return [Math.sqrt(w/h),Math.sqrt(h/w)].map(x=>Math.max(32,Math.round(x*pixels/32)*32));
@@ -78,7 +79,7 @@ function makeImage(recipe,weights,s,seed) {
       if (!s.refs?.length || s.refs.length>recipe.maxRefs) throw Error('Choose one or two pictures for FLUX.2 Klein.');
       for (const [i,ref] of s.refs.entries()) {
         const pixels=node('ImageScaleToTotalPixels',{image:load(ref),upscale_method:'lanczos',megapixels:1,resolution_steps:16});
-        if (i===0) {
+        if (i===0&&!width) {
           const size=node('GetImageSize',{image:pixels});
           width=size;
           height=port(size,1);

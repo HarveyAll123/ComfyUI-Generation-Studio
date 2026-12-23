@@ -1,5 +1,5 @@
 import {el,btn,icon} from './ui.mjs?v=f62aa90d9e34';
-import {bridge} from './library.mjs?v=123504f6dc06';
+import {bridge} from './library.mjs?v=00104dbd3621';
 
 // Draw the frame already in the viewer. Never open another copy of the output.
 function thumbnail(media,signal){

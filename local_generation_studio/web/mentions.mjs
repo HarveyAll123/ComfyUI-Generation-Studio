@@ -1,5 +1,5 @@
 import {$,el,icon} from './ui.mjs?v=f62aa90d9e34';
-import {displayTags,normalizeMentions} from './graph.mjs?v=ce2428e45a8f';
+import {displayTags,normalizeMentions} from './graph.mjs?v=858866c07ce9';
 
 const key=text=>text.toLowerCase().replace(/[-_]/g,'');
 function partial(t){

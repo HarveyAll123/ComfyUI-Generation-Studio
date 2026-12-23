@@ -1,3 +1,4 @@
+import {ratios,promptRatio,editSize} from './edit-size.mjs?v=9c77dc9293fb';
 import {describeReferences} from './descriptions.mjs?v=3d53b599060e';
 
 // All content stays in the user's ComfyUI. Only connected media enter a graph.
@@ -5,7 +6,7 @@ export const modes={image:['text','edit'],video:['text','frames','omni']};
 export const models={image:['h3','qwen'],video:['h3','pika']};
 export const names={image:{h3:'MiniMax H3 Image',qwen:'Qwen Image 2.1'},video:{h3:'MiniMax H3',pika:'Pika H3 Flex'}};
 export const types=['image','video','audio'];
-export const ratios=['16:9','9:16','1:1','4:3','3:4','3:2','2:3','21:9'];
+export {ratios};
 export const limits={image:9,video:3,audio:3};
 export const maxFiles=s=>s.profile?.maxRefs??(s.mode==='omni'?12:s.model==='qwen'?10:16);
 export const frameCount=s=>s.profile?.frames?.(s)??Math.ceil((s.seconds*24-5)/17)*17+5;
@@ -14,8 +15,8 @@ export const steps=s=>s.profile?.stepCount||(s.kind==='video'?s.model==='pika'?6
 export const template=s=>s.kind==='image'?s.model==='h3'?'h3-image':s.mode==='edit'?'qwen-edit':'qwen-image':s.model+(s.mode==='omni'?'-omni':'-text');
 export const soundOut=s=>s.kind==='video'&&s.profile?.audio!==false&&s.audio!==false;
 export function dimensions(s){
+  if(s.mode==='edit')return editSize(s).canvas;
   if(s.profile?.size)return s.profile.size(s);
-  if (s.mode==='edit') return [0,0];
   let [a,b]=s.ratio.split(':').map(Number), r=a/b;
   if(s.kind==='video'){
     // Stay at or below the trained area and respect the 768 px shorter edge.
@@ -36,18 +37,6 @@ const logRatio=ratio=>{
   const [w,h]=ratio.split(':').map(Number);
   return Math.log(w/h);
 };
-function promptRatio(text){
-  for(const [,a,b] of text.matchAll(/\b(\d{1,2})\s*[:x×]\s*(\d{1,2})\b/gi)){
-    if(ratios.includes(a+':'+b))return a+':'+b;
-  }
-  // "A portrait in a mountainous landscape" describes content, not framing.
-  if(/\bultra[- ]?wide\b/i.test(text))return '21:9';
-  if(/(?:^|[,;.!?]\s*)square\b(?=\s*(?:$|[,;.!?]))|\bsquare[- ](?:format|aspect|orientation|composition|crop|frame|canvas|image|photo|video|clip|post|layout|ratio)\b|\b(?:format|ratio|orientation|crop)\s*[:=]?\s*square\b/i.test(text.trim()))return '1:1';
-  if(/\b(?:vertical|portrait[- ](?:orientation|format|aspect|frame|layout|video|ratio)|(?:format|orientation|layout)\s*[:=]?\s*portrait)\b/i.test(text))return '9:16';
-  if(/\b(?:horizontal|widescreen|landscape[- ](?:orientation|format|aspect|frame|layout|video|ratio)|(?:format|orientation|layout)\s*[:=]?\s*landscape)\b/i.test(text))return '16:9';
-  // A publishing format is a weaker cue than an explicit ratio or orientation.
-  if(/\b(?:youtube\s+shorts?|instagram\s+reels?|tiktok|for\s+(?:shorts|reels?)|(?:shorts|reels?)[- ](?:format|video|clip|style))\b|(?:^|[,;]\s*)(?:shorts|reels?)\b(?=\s*(?:$|[,;.!?]))/i.test(text.trim()))return '9:16';
-}
 const secondWords='one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen'.split(' ');
 function promptSeconds(text){
   // Ignore shutter speeds and unrelated numbers such as dates and pixel sizes.
@@ -59,7 +48,10 @@ function promptSeconds(text){
 export function resolveAuto(s){
   const result={ratio:s.ratio,seconds:s.seconds,ratioSource:'Manual',durationSource:'Manual'};
   const video=s.kind==='video',text=s.prompt||'';
-  if(!video&&s.mode==='edit')return {...result,ratioSource:'Source image'};
+  if(!video&&s.mode==='edit'){
+    const size=editSize(s);
+    return {...result,ratioSource:size.ratioSource,editSuggestion:size.suggestion};
+  }
   if(!s.autoRatio&&!(video&&s.autoDuration))return result;
   const files=active({...s,refs:s.refs??[],guides:s.guides??[]});
   if(s.autoRatio){
@@ -201,6 +193,10 @@ export function issue(s,checkPrompt=true){
   if(edit||omni){
     if(s.refs.length>maxFiles(s))return 'Remove '+(s.refs.length-maxFiles(s))+' file(s) to fit this model.';
     if(edit&&s.refs.some(t=>t.type!=='image'))return 'Edits use images only.';
+    if(edit&&checkPrompt){
+      const warning=editSize(s).warning;
+      if(warning)return warning;
+    }
     if(omni){
       if(s.profile?.audioRefs===false&&s.refs.some(t=>t.type==='audio'||t.sound))return 'This setup has no audio reference support. Remove audio or restore the audio VAE.';
       for(const t of types){
@@ -278,14 +274,25 @@ export function createGraph(base,s,seed){
   const refs=s.refs;
   if(s.kind==='image'){
     const edit=s.mode==='edit',q=s.model.startsWith('qwen');
+    const size=edit?editSize(s):null;
     const input=g[q?(edit?474:452):32].inputs;
     input.prompt=prompt;
     if(q){
       input.negative_prompt='';
-      if(edit)input.resolution=s.editResolution;
-      else Object.assign(g[456].inputs,{width,height});
+      if(s.profile?.canSetResolution===false)delete input.resolution;
+      else if(edit)input.resolution=size.qwenResolution;
+      if(!edit)Object.assign(g[456].inputs,{width,height});
+    }else if(s.profile?.canSetCanvas===false){
+      delete input.width;
+      delete input.height;
     }else Object.assign(input,{width,height});
-    if(edit)refs.forEach((file,i)=>input['images.image_'+(i+Number(q))]=load(file));
+    if(edit)refs.forEach((file,i)=>{
+      let image=load(file);
+      // Qwen derives the sampling latent from its first input. Keep that
+      // link intact and only reframe the source, never the other references.
+      if(q&&i===0&&size.scaleSource)image=add('ImageScale',{image,width,height,crop:'center',upscale_method:'lanczos'});
+      input['images.image_'+(i+Number(q))]=image;
+    });
     g[q?458:38].inputs.seed=seed;
     if(s.model==='qwen-turbo'){
       const {model,positive,negative,latent_image}=g[458].inputs;
