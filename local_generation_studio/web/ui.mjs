@@ -1,0 +1,61 @@
+const paths={
+  history:'M3 11a9 9 0 1 1 2 7M3 4v7h6m3-4v5l3 2',
+  grid:'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
+  sync:'M20 4v6h-6M4 20v-6h6m10-4a8 8 0 0 0-15-2m-1 6a8 8 0 0 0 15 2',
+  list:'M8 6h13M8 12h13M8 18h13M3 6h.2M3 12h.2M3 18h.2',
+  image:'M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2M3 17l5-5 4 4 4-5 5 5M16 7a1 1 0 1 1 0 .1',
+  video:'M4 5h10q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2M16 10l6-4v12l-6-4',
+  audio:'M3 10v4m4-8v12m5-15v18m5-13v8m4-6v4',
+  spark:'M10 3c1.3 6.3 2.6 7.7 9 9-6.4 1.3-7.7 2.7-9 9-1.3-6.3-2.6-7.7-8-9 5.4-1.3 6.7-2.7 8-9ZM19 2v6m-3-3h6',
+  erase:'M3 14 13 4q1.5-1.5 3 0l4 4q1.5 1.5 0 3l-9 9H8l-5-4q-1-1 0-2M7 10l7 7M10 20h11',
+  graph:'M3 3h7v6H3zM14 15h7v6h-7zM6 9v5q0 4 4 4h4',
+  sliders:'M3 7h4m4 0h10M3 17h10m4 0h4M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0m6 10a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
+  down:'m6 9 6 6 6-6',expand:'M4 9V4h5m6 0h5v5M4 15v5h5m6 0h5v-5',
+  plus:'M12 4v16M4 12h16',close:'M6 6l12 12M6 18 18 6',clock:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l4 2',
+  layers:'m12 3 10 5-10 5L2 8zM3 13l9 4 9-4M3 17l9 4 9-4',
+  upload:'M12 3v12m-5-7 5-5 5 5M4 15v4q0 2 2 2h12q2 0 2-2v-4',
+  download:'M12 3v12m-5-5 5 5 5-5M4 15v4q0 2 2 2h12q2 0 2-2v-4',
+  frame:'M4 8V4h4m8 0h4v4m0 8v4h-4m-8 0H4v-4M6 12h12M12 8v8'
+};
+export const $=id=>document.getElementById(id);
+export function el(tag,cls='',text=''){
+  const x=document.createElement(tag);if(cls)x.className=cls;if(text)x.textContent=text;return x;
+}
+export function icon(name){
+  const i=el('i'); i.setAttribute('aria-hidden','true');
+  i.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="'+paths[name]+'"/></svg>';return i;
+}
+for(const i of document.querySelectorAll('i[data-icon]'))i.replaceWith(icon(i.dataset.icon));
+export function badge(m){
+  if(!['h3','pika','qwen'].includes(m)){
+    $('modelIcon').replaceChildren(icon(m.startsWith('wan')?'video':'layers'));return;
+  }
+  const bg={h3:'#35303f',qwen:'#312858',pika:'#403f22'}[m];
+  const art={h3:'<path d="M5 19l5-10 5 10 5-10 5 10" fill="none" stroke="#ff9093" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/><path d="M7 14l4-5 4 10 5-10 4 5" stroke="#a596ff" fill="none" stroke-width="1.5"/>',pika:'<path fill="#eee860" d="M5 11h3V6h4v5h5V6h4v5h3v9h-4v3H9v-3H5z"/><path stroke="#302b12" stroke-width="2" d="M11 14v3m7-3v3"/>',qwen:'<path d="m15 5 4 7h5l-4 7h-1l-4 6-4-7H6l4-7h1z" stroke="#c5afff" stroke-width="2" fill="none"/><path fill="#c5afff" d="M15 10l4 7h-8z"/>'}[m];
+  $('modelIcon').innerHTML='<svg viewBox="0 0 30 30" aria-hidden="true"><rect width="30" height="30" rx="9" fill="'+bg+'"/>'+art+'</svg>';
+}
+export function btn(text,fn,cls='',symbol=''){
+  const b=el('button',cls);if(symbol)b.append(icon(symbol));if(text)b.append(document.createTextNode(text));b.onclick=fn;return b;
+}
+export function check(text,checked,fn){
+  const lab=el('label','check'),box=el('input');box.type='checkbox';box.checked=checked;box.onchange=()=>fn(box.checked);lab.append(box,document.createTextNode(text));return lab;
+}
+export function select(label,id,options,current,fn,symbol,wide=false){
+  const w=el('div',wide?'wide':''),box=el('div','select'),sel=el('select'),lab=el('label','',label);sel.id=id;lab.htmlFor=id;
+  for(const [key,value] of options)sel.add(new Option(value,String(key)));
+  sel.value=String(current);
+  if(symbol==='aspect'){
+    const shape=el('span','aspect'),[a,b]=current.split(':').map(Number);
+    shape.style.width=Math.round(15*a/Math.max(a,b))+'px';shape.style.height=Math.round(15*b/Math.max(a,b))+'px';box.append(shape);
+  }else if(symbol)box.append(icon(symbol));
+  sel.onchange=()=>fn(sel.value);box.append(el('span','',sel.selectedOptions[0]?.text),icon('down'),sel);
+  w.append(lab,box);return w;
+}
+let toastTimer;
+export function toast(text){clearTimeout(toastTimer);$('toast').hidden=false;$('toast').textContent=text;toastTimer=setTimeout(()=>$('toast').hidden=true,3600)}
+export function error(text=''){$('error').textContent=text;$('error').hidden=!text}
+export const ideas=[
+  ['alpine','Quiet waters','Landscape  /  Golden hour','A tiny canoe crosses the glassy water of a mountain lake. A huge apricot sun sinks behind jagged, snow-dusted peaks. Layers of dark teal pine trees descend into drifting mist. Birds pass above the glowing reflection. Rich film colors, soft grain, a quiet symmetrical composition.','A slow push toward the boat. Ripples move across the reflection as birds cross the sky. Gentle paddle strokes, distant birdsong, no music.'],
+  ['orbit','Beyond the dunes','Science fiction  /  Wide shot','A lone explorer in a flowing red scarf stands on windswept rust-colored dunes, dwarfed by an enormous blue planet with luminous gold rings. A deep indigo star field and slanting amber light. Cinematic wide shot with crisp, intricate sand ridges.','The camera glides just above the ridge as the scarf flutters and fine grains drift in the wind. Quiet wind with a low, atmospheric score.'],
+  ['bloom','In full bloom','Botanical  /  Macro','A single crimson blossom in extreme macro, dense layers of translucent coral petals, delicate golden stamens and fine veins catching soft light. Deep burgundy shadows, sculptural texture and a very shallow depth of field.','The camera slowly orbits the center as the outer petals unfurl. A few grains of pollen float toward the lens. Subtle leaves rustling in the distance.']
+];

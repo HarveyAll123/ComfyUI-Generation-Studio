@@ -1,0 +1,481 @@
+import Foundation
+import AppKit
+import WebKit
+
+private let studioPath = "/extensions/local_generation_studio/index.html"
+private let modelsGuide = "https://docs.comfy.org/installation/system_requirements"
+private let downloadPage = "https://www.comfy.org/download"
+private let buildsGuide = "https://docs.comfy.org/installation/desktop/usage/instance-management"
+private let extensionName = "local_generation_studio"
+
+final class DirectRequests: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+@MainActor
+final class Studio: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate,
+                    WKScriptMessageHandler, WKDownloadDelegate {
+    let fm = FileManager.default
+    let prefs = UserDefaults.standard
+    let workspace = NSWorkspace.shared
+    private let session = URLSession(configuration: .ephemeral, delegate: DirectRequests(), delegateQueue: nil)
+    private var window: NSWindow!
+    private var view: WKWebView!
+    private var cover: NSView!
+    private var titleLabel: NSTextField!
+    private var detail: NSTextField!
+    private var spinner: NSProgressIndicator!
+    private var buttons: NSStackView!
+    private var selectedPort: Int?
+    private var attempt = 0
+    private var launched = false
+    private var offeredHelp = false
+    private var inSetup = false
+    private var serverPresent = false
+    private var lastFailure = ""
+    private var payload: URL { Bundle.main.resourceURL!.appendingPathComponent(extensionName) }
+    private func sameFiles(_ folder: URL) -> Bool {
+        guard let paths = fm.enumerator(atPath: payload.path) else { return false }
+        for case let item as String in paths {
+            let original = payload.appendingPathComponent(item)
+            if !has(original) && !fm.contentsEqual(atPath: original.path, andPath: folder.appendingPathComponent(item).path) { return false }
+        }
+        return true
+    }
+    private var root: URL? {
+        guard let path = prefs.string(forKey: "comfyRoot"), !path.isEmpty else { return nil }
+        return URL(fileURLWithPath: path, isDirectory: true)
+    }
+    private func label(_ size: CGFloat, bold: Bool = false) -> NSTextField {
+        let field = NSTextField(wrappingLabelWithString: "")
+        field.font = NSFont.systemFont(ofSize: size, weight: bold ? .semibold : .regular)
+        field.textColor = bold ? .white : .secondaryLabelColor
+        field.alignment = .center
+        field.maximumNumberOfLines = 0
+        field.preferredMaxLayoutWidth = 560
+        return field
+    }
+    private func button(_ text: String, action: Selector) -> NSButton {
+        let b = NSButton(title: text, target: self, action: action)
+        b.bezelStyle = .rounded
+        return b
+    }
+    private func setupMenu() {
+        let menu = NSMenu()
+        let appMenu = NSMenu()
+        let appItem = NSMenuItem()
+        menu.addItem(appItem)
+        appItem.submenu = appMenu
+        func add(_ name: String, _ action: Selector, _ key: String = "") {
+            appMenu.addItem(withTitle: name, action: action, keyEquivalent: key).target = self
+        }
+        add("Reconnect to ComfyUI", #selector(retry))
+        add("Choose ComfyUI Folder…", #selector(chooseRoot))
+        add("Open Comfy Desktop", #selector(openComfy))
+        add("Show Models", #selector(showModels))
+        add("ComfyUI Setup Guide", #selector(help))
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Quit Generation Studio", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let edit = NSMenu(title: "Edit")
+        let editItem = NSMenuItem()
+        menu.addItem(editItem)
+        editItem.submenu = edit
+        for (name, action, key) in [("Undo", "undo:", "z"), ("Redo", "redo:", "Z"), ("Cut", "cut:", "x"),
+                                    ("Copy", "copy:", "c"), ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a")] {
+            edit.addItem(withTitle: name, action: Selector(action), keyEquivalent: key)
+        }
+        let windowMenu = NSMenu(title: "Window")
+        let windowItem = NSMenuItem()
+        menu.addItem(windowItem)
+        windowItem.submenu = windowMenu
+        windowMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windowMenu.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        NSApp.mainMenu = menu
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        setupMenu()
+        let frame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: min(1460, frame.width * 0.94),
+                                                height: min(940, frame.height * 0.9)),
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                          backing: .buffered, defer: false)
+        window.title = "Generation Studio"
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.backgroundColor = NSColor(calibratedWhite: 0.075, alpha: 1)
+        window.isReleasedWhenClosed = false
+        window.minSize = NSSize(width: 850, height: 590)
+        window.center()
+        window.setFrameAutosaveName("GenerationStudioMain")
+        let config = WKWebViewConfiguration()
+        config.userContentController.add(self, name: "studio")
+        let host = window.contentView!
+        view = WKWebView(frame: host.bounds, configuration: config)
+        view.uiDelegate = self
+        view.navigationDelegate = self
+        view.autoresizingMask = [.width, .height]
+        view.isHidden = true
+        host.addSubview(view)
+        cover = NSView(frame: host.bounds)
+        cover.autoresizingMask = [.width, .height]
+        host.addSubview(cover)
+        let icon = NSImageView()
+        icon.image = NSApp.applicationIconImage
+        icon.imageScaling = .scaleProportionallyUpOrDown
+        icon.widthAnchor.constraint(equalToConstant: 80).isActive = true
+        icon.heightAnchor.constraint(equalToConstant: 80).isActive = true
+        titleLabel = label(25, bold: true)
+        detail = label(15)
+        spinner = NSProgressIndicator()
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.isDisplayedWhenStopped = false
+        buttons = NSStackView()
+        buttons.orientation = .horizontal
+        buttons.spacing = 10
+        let stack = NSStackView(views: [icon, titleLabel, detail, spinner, buttons])
+        stack.orientation = .vertical
+        stack.alignment = .centerX
+        stack.spacing = 17
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        cover.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: cover.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: cover.centerYAnchor),
+            detail.widthAnchor.constraint(equalToConstant: 560)
+        ])
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        retry()
+    }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    private func show(_ title: String, _ text: String, waiting: Bool = false, _ actions: [(String, Selector)] = []) {
+        cover.isHidden = false
+        view.isHidden = true
+        titleLabel.stringValue = title
+        detail.stringValue = text
+        for b in buttons.arrangedSubviews { buttons.removeArrangedSubview(b); b.removeFromSuperview() }
+        for (name, action) in actions { buttons.addArrangedSubview(button(name, action: action)) }
+        if waiting { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
+    }
+    @discardableResult private func alert(_ title: String, _ text: String, _ choices: [String] = ["OK"]) -> Int {
+        let panel = NSAlert()
+        panel.messageText = title
+        panel.informativeText = text
+        for choice in choices { panel.addButton(withTitle: choice) }
+        return panel.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+    }
+    private func has(_ parent: URL) -> Bool {
+        var isDirectory: ObjCBool = false
+        return fm.fileExists(atPath: parent.path, isDirectory: &isDirectory) && isDirectory.boolValue
+    }
+    private func activeDesktop() -> NSRunningApplication? {
+        workspace.runningApplications.first { app in
+            ["Comfy Desktop.app", "ComfyUI.app", "ComfyUI Desktop.app"].contains(app.bundleURL?.lastPathComponent ?? "")
+        }
+    }
+    private func desktopURL() -> URL? {
+        if let running = activeDesktop()?.bundleURL { return running }
+        let locations = ["/Applications", fm.homeDirectoryForCurrentUser.path + "/Applications"]
+        let candidates = locations.flatMap { path in
+            ["Comfy Desktop.app", "ComfyUI.app", "ComfyUI Desktop.app", "ComfyUI/Comfy Desktop.app"].map {
+                URL(fileURLWithPath: path, isDirectory: true).appendingPathComponent($0)
+            }
+        }
+        return candidates.first(where: { has($0) && Bundle(url: $0)?.executableURL != nil })
+    }
+    private func startDesktop(_ activate: Bool) {
+        if let process = activeDesktop() {
+            if activate { process.activate(options: [.activateIgnoringOtherApps]) }
+            return
+        }
+        guard let url = desktopURL() else {
+            showMissingDesktop()
+            return
+        }
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = activate
+        config.createsNewApplicationInstance = false
+        Task { @MainActor in
+            do { _ = try await workspace.openApplication(at: url, configuration: config) }
+            catch { lastFailure = error.localizedDescription }
+        }
+    }
+    private func showMissingDesktop() {
+        let instructions = "1. Download Comfy Desktop from the official site and move it to Applications.\n2. Open Comfy Desktop and install an Apple silicon build. Turn on Auto start in Builds.\n3. Once the build is ready, choose Check Again."
+        show("Set up Comfy Desktop", instructions, waiting: false, [
+             ("Download Comfy", #selector(downloadComfy)), ("Setup guide", #selector(help)), ("Check Again", #selector(retry))])
+        if !offeredHelp {
+            offeredHelp = true
+            if alert("Comfy Desktop was not found", instructions, ["Download Comfy", "Go Back"]) == 0 { downloadComfy() }
+        }
+    }
+    @objc private func downloadComfy() { workspace.open(URL(string: downloadPage)!) }
+    @objc private func help() { workspace.open(URL(string: buildsGuide)!) }
+    @objc private func openComfy() {
+        if desktopURL() == nil && !view.isHidden {
+            if alert("Comfy Desktop was not found", "This session uses a separately started ComfyUI server. Install Comfy Desktop in Applications to open it from Studio.", ["Download Comfy", "Cancel"]) == 0 { downloadComfy() }
+            return
+        }
+        startDesktop(true)
+    }
+    @objc private func showModels() {
+        if let folder = root?.appendingPathComponent("models"), has(folder) { workspace.open(folder); return }
+        if alert("Locate the model library", "Choose the ComfyUI data folder containing models and custom_nodes. Comfy Desktop may also use a shared model library. Find its location under the build's folder settings.", ["Choose folder", "Cancel"]) == 0 { chooseRoot() }
+    }
+    @objc private func chooseRoot() {
+        if inSetup { return }
+        inSetup = true
+        defer { inSetup = false }
+        let picker = NSOpenPanel()
+        picker.title = "Select your ComfyUI folder"
+        picker.message = "Choose the build or data folder containing custom_nodes. You can also choose custom_nodes directly. In Comfy Desktop, use Builds → Show in Finder."
+        picker.canChooseFiles = false
+        picker.canChooseDirectories = true
+        picker.allowsMultipleSelection = false
+        picker.prompt = "Use Folder"
+        let standard = fm.homeDirectoryForCurrentUser.appendingPathComponent("Documents/ComfyUI")
+        if let url = root, has(url) { picker.directoryURL = url }
+        else if has(standard) { picker.directoryURL = standard }
+        guard picker.runModal() == .OK, let chosen = picker.url else { return }
+        let base = chosen.lastPathComponent == "custom_nodes" ? chosen.deletingLastPathComponent() : chosen
+        let nodes = base.appendingPathComponent("custom_nodes", isDirectory: true)
+        guard has(nodes) else {
+            alert("Choose the ComfyUI build folder", "The folder must already contain custom_nodes. Install and start a local ComfyUI build first. In Comfy Desktop open Builds, select the local build, then use Show in Finder.")
+            return
+        }
+        do {
+            try install(in: nodes)
+            prefs.set(base.path, forKey: "comfyRoot")
+            retry()
+        } catch {
+            alert("Studio setup could not finish", error.localizedDescription + "\nChoose a writable ComfyUI data folder and try again.")
+        }
+    }
+    private func install(in nodes: URL) throws {
+        let target = nodes.appendingPathComponent(extensionName)
+        guard fm.fileExists(atPath: payload.appendingPathComponent("web/index.html").path),
+              fm.fileExists(atPath: payload.appendingPathComponent("__init__.py").path) else {
+            throw NSError(domain: "GenerationStudio", code: 1, userInfo: [NSLocalizedDescriptionKey: "The extension package is missing. Run the installer again with the full archive."])
+        }
+        var backup: URL?
+        if fm.fileExists(atPath: target.path) {
+            if sameFiles(target) { return }
+            guard alert("Update the Studio extension?", "Your existing Studio extension will be moved to a backup in Library/Application Support/Generation Studio/Backups. Workflows and models stay in their folders.", ["Back Up and Update", "Cancel"]) == 0 else {
+                throw NSError(domain: "GenerationStudio", code: 2, userInfo: [NSLocalizedDescriptionKey: "Extension update cancelled."])
+            }
+            let folder = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Generation Studio/Backups")
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            backup = folder.appendingPathComponent(extensionName + "-" + UUID().uuidString)
+        }
+        let staging = nodes.appendingPathComponent(".studio-\(UUID().uuidString).disabled")
+        try fm.copyItem(at: payload, to: staging)
+        defer { if fm.fileExists(atPath: staging.path) { try? fm.removeItem(at: staging) } }
+        if let backup = backup { try fm.moveItem(at: target, to: backup) }
+        do { try fm.moveItem(at: staging, to: target) }
+        catch {
+            if let backup = backup, !fm.fileExists(atPath: target.path) {
+                try fm.moveItem(at: backup, to: target)
+            }
+            throw error
+        }
+        alert("Studio is installed", "If the ComfyUI build is already running, save any unsaved work. When its queue is clear, restart that build in Comfy Desktop to load Studio. Generation Studio checks the connection automatically.")
+    }
+    private func request(_ port: Int, _ path: String) async -> Data? {
+        guard let url = URL(string: "http://127.0.0.1:\(port)" + path) else { return nil }
+        var req = URLRequest(url: url)
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.timeoutInterval = 2.5
+        guard let (bytes, response) = try? await session.data(for: req),
+              let http = response as? HTTPURLResponse, http.statusCode == 200, bytes.count <= 8_000_000 else { return nil }
+        return bytes
+    }
+    private func serverReady(_ port: Int) async -> Bool {
+        guard let data = await request(port, "/api/system_stats"),
+              let summary = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let system = summary["system"] as? [String: Any],
+              system["comfyui_version"] != nil, summary["devices"] is [Any] else { return false }
+        return true
+    }
+    private func extensionReady(_ port: Int) async -> Bool {
+        guard let data = await request(port, studioPath),
+              let page = String(data: data, encoding: .utf8),
+              page.contains("studio.mjs"), page.contains("id=\"generate\""),
+              await request(port, "/extensions/local_generation_studio/studio.mjs") != nil else { return false }
+        return true
+    }
+    private func coreReady(_ port: Int) async -> Bool {
+        guard let data = await request(port, "/api/object_info/UNETLoader"),
+              let info = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              info["UNETLoader"] != nil,
+              let modelData = await request(port, "/api/models/diffusion_models"),
+              (try? JSONSerialization.jsonObject(with: modelData)) is [String] else { return false }
+        return true
+    }
+    @objc private func retry() {
+        attempt += 1
+        launched = false
+        serverPresent = false
+        lastFailure = ""
+        selectedPort = nil
+        show("Starting Generation Studio", "Looking for a local ComfyUI build…", waiting: true)
+        let current = attempt
+        Task { await self.connect(current) }
+    }
+    private func connect(_ current: Int) async {
+        var asked = false
+        let start = Date()
+        while current == attempt {
+            if inSetup {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                continue
+            }
+            serverPresent = false
+            var missingCore = false
+            for port in [8000, 8188] {
+                guard await serverReady(port) else { continue }
+                serverPresent = true
+                guard await coreReady(port) else { missingCore = true; continue }
+                guard await extensionReady(port) else { continue }
+                guard current == attempt else { return }
+                selectedPort = port
+                show("Opening Studio", "Connected to ComfyUI on this Mac.", waiting: true)
+                let target = URL(string: "http://127.0.0.1:\(port)" + studioPath + "?desktop=1")!
+                view.load(URLRequest(url: target, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20))
+                return
+            }
+            guard current == attempt else { return }
+            if serverPresent && missingCore {
+                show("Check the ComfyUI installation", "Open the active local build in Comfy Desktop. Use Manage to update or repair it, check its logs for missing Python packages, then restart the build. Studio will retry.", waiting: true, [
+                    ("Open Comfy", #selector(openComfy)), ("Setup guide", #selector(help)), ("Retry", #selector(retry))])
+            } else if serverPresent {
+                let installed = root.map { fm.fileExists(atPath: $0.appendingPathComponent("custom_nodes/\(extensionName)/web/index.html").path) } ?? false
+                let instruction = installed
+                    ? "Save your work. When the queue is clear, restart the local build to load Studio. If you switched builds, select its ComfyUI folder. Studio will retry."
+                    : "Select the folder containing custom_nodes. In Comfy Desktop, open Builds and use Show in Finder. Studio will copy its extension into that build."
+                show(installed ? "Waiting for the Studio extension" : "Connect this build to Studio", instruction, waiting: true, [
+                    ("Choose Folder", #selector(chooseRoot)), ("Open Comfy", #selector(openComfy)), ("Check Again", #selector(retry))])
+                if !asked && !installed {
+                    asked = true
+                    chooseRoot()
+                }
+            } else {
+                guard desktopURL() != nil else { showMissingDesktop(); return }
+                if !launched { launched = true; startDesktop(false) }
+                let seconds = Int(Date().timeIntervalSince(start))
+                let extra = lastFailure.isEmpty ? "" : "\n" + lastFailure
+                show("Waiting for ComfyUI", "Open Builds in Comfy Desktop and start your local build. Enable Auto start for next time. Studio checks ports 8000 and 8188 automatically.\n\(seconds) seconds elapsed" + extra, waiting: true, [
+                    ("Open Comfy", #selector(openComfy)), ("Setup guide", #selector(help)), ("Retry", #selector(retry))])
+                if !asked && (seconds > 65 || !lastFailure.isEmpty) {
+                    asked = true
+                    if alert("ComfyUI is still starting", "Check that an Apple silicon build is installed and running. If a package is missing, use the build log and repair or update the build in Comfy Desktop. Studio will keep checking.", ["Open Comfy", "Keep Waiting"]) == 0 { openComfy() }
+                }
+            }
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+        }
+    }
+    private func isLocal(_ url: URL?) -> Bool {
+        guard let u = url, let port = selectedPort else { return false }
+        return u.scheme == "http" && u.host == "127.0.0.1" && u.port == port && u.user == nil && u.password == nil
+    }
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
+        guard let url = navigationAction.request.url, isLocal(url) else { return .cancel }
+        if navigationAction.shouldPerformDownload && url.path == "/api/view" { return .download }
+        return url.path == studioPath && navigationAction.targetFrame?.isMainFrame == true ? .allow : .cancel
+    }
+    func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse) async -> WKNavigationResponsePolicy {
+        guard let url = navigationResponse.response.url, isLocal(url) else { return .cancel }
+        if url.path == "/api/view" { return .download }
+        return url.path == studioPath ? .allow : .cancel
+    }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard isLocal(webView.url), webView.url?.path == studioPath else { return }
+        let current = attempt
+        Task {
+            for _ in 0..<50 {
+                guard current == attempt else { return }
+                let check = "Boolean(document.querySelector('#generate') && (document.documentElement.dataset.studioReady === 'true' || document.querySelector('#back')?.onclick))"
+                if let value = try? await webView.evaluateJavaScript(check), value as? Bool == true {
+                    guard current == attempt else { return }
+                    spinner.stopAnimation(nil)
+                    cover.isHidden = true
+                    view.isHidden = false
+                    window.makeFirstResponder(view)
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 250_000_000)
+            }
+            guard current == attempt else { return }
+            show("Studio could not load", "Update macOS and ComfyUI, then check that Generation Studio is installed in the active build.", waiting: false,
+                 [("Choose Folder", #selector(chooseRoot)), ("Try Again", #selector(retry))])
+        }
+    }
+    private func loadFailed(_ error: Error) {
+        if (error as NSError).code == NSURLErrorCancelled { return }
+        show("Studio lost its connection", error.localizedDescription, waiting: false,
+             [("Open Comfy", #selector(openComfy)), ("Retry", #selector(retry))])
+    }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { loadFailed(error) }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { loadFailed(error) }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { retry() }
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.name == "studio", message.frameInfo.isMainFrame,
+              isLocal(message.frameInfo.request.url), message.frameInfo.request.url?.path == studioPath,
+              let command = message.body as? String else { return }
+        switch command {
+        case "studio:open-comfy": openComfy()
+        case "studio:models": showModels()
+        case "studio:guide": workspace.open(URL(string: modelsGuide)!)
+        default: break
+        }
+    }
+    func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+                 initiatedByFrame frame: WKFrameInfo) async -> [URL]? {
+        guard isLocal(frame.request.url), frame.isMainFrame else { return nil }
+        let open = NSOpenPanel()
+        open.allowsMultipleSelection = parameters.allowsMultipleSelection
+        open.canChooseDirectories = false
+        open.canChooseFiles = true
+        let response = await open.beginSheetModal(for: window)
+        return response == .OK ? open.urls : nil
+    }
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse,
+                  suggestedFilename: String) async -> URL? {
+        guard isLocal(response.url), response.url?.path == "/api/view" else { return nil }
+        let save = NSSavePanel()
+        save.nameFieldStringValue = (suggestedFilename as NSString).lastPathComponent
+        let answer = await save.beginSheetModal(for: window)
+        guard answer == .OK, let url = save.url else { return nil }
+        if FileManager.default.fileExists(atPath: url.path) {
+            alert("Choose a fresh file name", "The existing file was left unchanged. Download again and choose an unused file name.")
+            return nil
+        }
+        return url
+    }
+    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        if (error as NSError).code != NSURLErrorCancelled { alert("Download failed", error.localizedDescription) }
+    }
+}
+
+@main
+struct Launch {
+    @MainActor static func main() {
+        let app = NSApplication.shared
+        let delegate = Studio()
+        app.setActivationPolicy(.regular)
+        app.delegate = delegate
+        withExtendedLifetime(delegate) { app.run() }
+    }
+}

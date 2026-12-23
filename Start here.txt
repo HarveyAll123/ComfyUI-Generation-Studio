@@ -1,0 +1,15 @@
+GENERATION STUDIO
+
+Extract the entire project, then use the installer for your computer.
+
+Windows        Open windows/SetupStudio.exe
+Apple silicon  Open mac/Install Generation Studio.command
+Desktop Linux  Run bash linux/install.sh in the extracted folder
+
+Install ComfyUI and start a local build once. Choose the folder containing models and custom_nodes. If using Comfy Desktop, enable Auto start on the local build. Save your work, wait for any existing jobs and restart the build to load the Studio extension.
+
+Open Generation Studio. Choose Models, then Scan models. This download includes the interface and workflows. Model files and the engine are installed separately on each machine. See README.md for links and setup details.
+
+Select Outputs to request variations. The list beside Generate opens the queue. Choose History below the preview to see recent work, Hide or Show to change its size, or Library for a searchable grid.
+
+On Windows, the executables are locally built and unsigned. The macOS installer compiles the app on the Mac and may prompt for Apple Command Line Tools. On Linux, the setup wizard checks for the system GTK and WebKitGTK packages. For model and hardware compatibility, visit https://docs.comfy.org/installation/system_requirements

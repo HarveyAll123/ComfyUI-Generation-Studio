@@ -1,0 +1,38 @@
+# Generation Studio Windows host
+
+GenerationStudio.exe opens the installed ComfyUI Studio extension in a Windows taskbar window. It uses Microsoft Edge WebView2 Runtime with its own local profile. Requests go to ComfyUI over its loopback API. Closing the app leaves ComfyUI and any running generation open. Opening the shortcut twice activates the existing window.
+
+## Installation and startup
+
+Copy these files from the matching build to a writable, per-user installation folder. Keep them together.
+
+- GenerationStudio.exe and GenerationStudio.exe.config
+- Microsoft.Web.WebView2.Core.dll and Microsoft.Web.WebView2.WinForms.dll
+- WebView2Loader.dll for the target architecture
+- LICENSE.txt, NOTICE.txt and Studio.ico
+- SetupStudio.exe, if you are using the bundled wizard
+
+The x64 build targets Windows with .NET Framework 4.8 or newer. The native Windows 11 ARM64 package needs .NET Framework 4.8.1 and the ARM64 WebView2 Runtime. The application is an AnyCPU IL-only assembly there, with a native ARM64 WebView2 loader. Verify the ComfyUI installation and supported compute device separately. Whether a device can load a specific image or video model depends on that device's inference backend, memory and weights.
+
+Place studio.ini beside the executable. Use UTF-8, one setting per line. For example,
+
+    Root=C:\Users\YourName\Documents\ComfyUI
+    Launcher=C:\Apps\ComfyUI\Comfy Desktop.exe
+    Port=8000
+
+- Root points to the folder containing models and custom_nodes. By default it uses the current user's Documents\ComfyUI.
+- Launcher is optional. Select the full path to an existing trusted .exe, .cmd or .bat that starts ComfyUI. No arguments are interpreted. An explicit batch launcher must work with its own directory as the working directory.
+- When Launcher is blank, Studio checks standard Comfy Desktop and ComfyUI installation paths under the per-user local Programs directory and Program Files.
+- When Port is blank, Studio checks ports 8000 and 8188. It uses 127.0.0.1 and expects the local ComfyUI endpoint at /api/system_stats, plus the installed Studio extension page.
+- If ComfyUI is already running and the extension is missing, install the extension, save your work and restart the backend. Try again reloads studio.ini.
+- The host restricts document navigation to the local Studio page. Fixed installation links open in the user's external browser only when requested.
+
+## Build and tests
+
+Use PowerShell 7.2 or newer on Windows with the .NET Framework 4.8 x64 compiler. Close Studio before rebuilding. Build.ps1 uses [Microsoft.Web.WebView2 1.0.4402.50](https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.4402.50/microsoft.web.webview2.1.0.4402.50.nupkg) as sdk.nupkg in the host folder. It verifies the NuGet SHA-512 digest and the three Microsoft Authenticode signatures. Verify-PE.ps1 checks target architectures and CLR flags.
+
+Each Windows package must include the SDK's original LICENSE.txt and NOTICE.txt beside the WebView2 assemblies and loader. The browser engine comes from the separately installed [Evergreen Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/#download).
+
+From this host folder, run `./Build.ps1`. If sdk.nupkg is missing, the script downloads the pinned release from NuGet. To supply it yourself, download it from the link above, name it sdk.nupkg and run `./Build.ps1 -Offline`. Windows certificate checks still use your system's trust settings. The script creates `../bin` for x64 and `../bin/arm64` for Windows on Arm. Build the wizard separately with `../setup/Build.ps1`. When packaging, copy only the intended files to the architecture folders under windows and put SetupStudio.exe directly under windows.
+
+GenerationStudio.exe --verify runs a hidden connectivity and UI readiness check against an already-running ComfyUI, using an isolated test profile. It never starts the backend. TestStartup.ps1 runs two concurrent hidden test instances against a temporary local mock server. Neither test queues image or video work. Distribute only the intended application files, never a WebView2Data folder, test profile, user configuration or build output from this host directory.

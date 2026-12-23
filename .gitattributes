@@ -1,0 +1,12 @@
+* text=auto eol=lf
+*.sh text eol=lf
+*.command text eol=lf
+*.py text eol=lf
+*.exe binary
+*.dll binary
+*.ico binary
+*.icns binary
+*.png binary
+# Preserve the publisher's notice files byte-for-byte.
+windows/**/LICENSE.txt -text -whitespace
+windows/**/NOTICE.txt -text -whitespace

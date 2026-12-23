@@ -1,0 +1,20 @@
+"""Local Studio uses built-in ComfyUI nodes and optional read-only diagnostics."""
+import logging
+try:
+    from .device_info import register
+    register()
+except Exception as exc:
+    logging.warning("Generation Studio will use standard ComfyUI discovery (%s)", exc)
+try:
+    from .creations import register as register_gallery
+    register_gallery()
+except Exception as exc:
+    logging.warning("Generation Studio will use local history (%s)", exc)
+try:
+    from .workers import register as register_workers
+    register_workers()
+except Exception as exc:
+    logging.warning("Generation Studio will use the primary queue only (%s)", exc)
+WEB_DIRECTORY = "./web"
+NODE_CLASS_MAPPINGS = {}
+__all__ = ["WEB_DIRECTORY","NODE_CLASS_MAPPINGS"]

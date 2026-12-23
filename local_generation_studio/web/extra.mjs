@@ -1,0 +1,236 @@
+// Recipes adapted from ComfyUI's local Z-Image, FLUX.1, FLUX.2 Klein and Wan 2.2 templates.
+// Matching means "a recipe is available". Only an actual run can confirm the weights.
+function catalog(files, options) {
+  const cuda = options.device === 'cuda';
+  const canonical = name => name.split(/[\\/]/).at(-1).toLowerCase();
+  const all = Object.fromEntries(Object.entries(files).map(([category, names]) => [
+    category, (Array.isArray(names) ? names : []).filter(name =>
+      typeof name === 'string' && !/[:\0]|^[\\/]|(?:^|[\\/])\.\.(?:[\\/]|$)/.test(name)
+    ).sort((a,b) => a.length - b.length || a.localeCompare(b))
+  ]));
+  const match = (category, labels) => labels.flatMap(stem =>
+    (all[category] || []).filter(name => canonical(name) === stem.toLowerCase()+'.safetensors'));
+  const choose = (category, labels) => match(category, labels)[0];
+  const prefer = (native, compact) => cuda ? [...compact, ...native] : [...native, ...compact];
+  function qwen(b) {
+    const root = 'qwen_3_'+b+'b', mix = b===4 ? '_mixed' : 'mixed';
+    const compact = [root+'_fp8'+mix];
+    if (cuda && options.supportsFP4) compact.push(root+'_fp4'+mix);
+    return choose('text_encoders', prefer([root], compact));
+  }
+  return {cuda, match, choose, prefer, qwen};
+}
+
+function graphTools() {
+  const g = {};
+  let seq = 600;
+  function node(class_type,inputs) {
+    const id=String(++seq);
+    g[id]={class_type,inputs};
+    return [id,0];
+  }
+  const port = ([id],n) => [id,n];
+  const unet = unet_name => node('UNETLoader',{unet_name,weight_dtype:'default'});
+  const clip = (clip_name,type) => node('CLIPLoader',{clip_name,type,device:'default'});
+  const vae = vae_name => node('VAELoader',{vae_name});
+  const text = (clip,text) => node('CLIPTextEncode',{clip,text});
+  const zero = conditioning => node('ConditioningZeroOut',{conditioning});
+  const decode = (samples,vae) => node('VAEDecode',{samples,vae});
+  const load = item => {
+    if (!item?.path) throw Error('Add a source picture for this mode.');
+    return node('LoadImage',{image:item.path});
+  };
+  return {g,node,port,unet,clip,vae,text,zero,decode,load};
+}
+
+function imageSize(s) {
+  if (s.mode==='edit') return [0,0];
+  const [w,h] = (s.ratio || '1:1').split(':').map(Number);
+  const pixels = Math.min(1024,Number(s.pixels)||1024);
+  return [Math.sqrt(w/h),Math.sqrt(h/w)].map(x=>Math.max(32,Math.round(x*pixels/32)*32));
+}
+
+function makeImage(recipe,weights,s,seed) {
+  const {g,node,port,unet,clip,vae,text,zero,decode,load} = graphTools();
+  const {family,stepCount} = recipe;
+  let [width,height] = recipe.size(s);
+  let model,encoder,decoder;
+  if (weights.checkpoint) {
+    model=node('CheckpointLoaderSimple',{ckpt_name:weights.checkpoint});
+    encoder=port(model,1);
+    decoder=port(model,2);
+  } else {
+    model=unet(weights.model);
+    decoder=vae(weights.vae);
+    encoder = family==='flux1'
+      ? node('DualCLIPLoader',{clip_name1:weights.clipL,clip_name2:weights.encoder,type:'flux',device:'default'})
+      : clip(weights.encoder,family==='z'?'lumina2':'flux2');
+  }
+  const prompt=s.prompt.trim();
+  let positive = (family==='flux1' && !weights.checkpoint && stepCount===4)
+    ? node('CLIPTextEncodeFlux',{clip:encoder,clip_l:prompt,t5xxl:prompt,guidance:3.5})
+    : text(encoder,prompt);
+  let samples;
+  if (family==='klein') {
+    const base=stepCount===20;
+    let negative=base?text(encoder,''):zero(positive);
+    if (s.mode==='edit') {
+      if (!s.refs?.length || s.refs.length>recipe.maxRefs) throw Error('Choose one or two pictures for FLUX.2 Klein.');
+      for (const [i,ref] of s.refs.entries()) {
+        const pixels=node('ImageScaleToTotalPixels',{image:load(ref),upscale_method:'lanczos',megapixels:1,resolution_steps:16});
+        if (i===0) {
+          const size=node('GetImageSize',{image:pixels});
+          width=size;
+          height=port(size,1);
+        }
+        const latent=node('VAEEncode',{pixels,vae:decoder});
+        positive=node('ReferenceLatent',{conditioning:positive,latent});
+        negative=node('ReferenceLatent',{conditioning:negative,latent});
+      }
+    }
+    samples=node('SamplerCustomAdvanced',{
+      noise:node('RandomNoise',{noise_seed:seed}),
+      guider:node('CFGGuider',{model,positive,negative,cfg:base?5:1}),
+      sampler:node('KSamplerSelect',{sampler_name:'euler'}),
+      sigmas:node('Flux2Scheduler',{steps:stepCount,width,height}),
+      latent_image:node('EmptyFlux2LatentImage',{width,height,batch_size:1})
+    });
+  } else {
+    const z=family==='z',base=z && stepCount===25;
+    if (z) model=node('ModelSamplingAuraFlow',{model,shift:3});
+    samples=node('KSampler',{
+      model,seed,steps:stepCount,cfg:base?4:1,sampler_name:z?'res_multistep':'euler',scheduler:'simple',denoise:1,
+      positive,negative:base?text(encoder,''):zero(positive),latent_image:node('EmptySD3LatentImage',{width,height,batch_size:1})
+    });
+  }
+  node('SaveImage',{images:decode(samples,decoder),filename_prefix:'H3_Studio/'+recipe.id+'-'+s.mode});
+  return g;
+}
+
+function wanSize(s) {
+  // Multiples of 32 suit both VAEs. Use 1280 by 704, or 832 by 480 for drafts.
+  const [a,b]=(s.ratio||'16:9').split(':').map(Number);
+  const scale=s.draft?Math.sqrt(832*480):Math.sqrt(1280*704);
+  return [Math.sqrt(a/b),Math.sqrt(b/a)].map(r=>Math.max(32,Math.round((scale*r)/32)*32));
+}
+
+function makeWan(recipe,weights,s,seed) {
+  const {g,node,port,unet,clip,vae,text,decode,load}=graphTools();
+  if (!recipe.seconds.includes(Number(s.seconds))) throw Error('Choose a supported Wan duration.');
+  const [width,height]=recipe.size(s);
+  const shape={width,height,length:recipe.frames(s),batch_size:1};
+  const encoder=clip(weights.encoder,'wan'), decoder=vae(weights.vae);
+  let positive=text(encoder,s.prompt.trim());
+  let negative=text(encoder,'oversaturated, overexposed, frozen motion, blurry details, artifacts, subtitles, watermark, low quality, distorted hands, extra fingers, duplicate limbs, flicker');
+  const shifted=(file,shift)=>node('ModelSamplingSD3',{model:unet(file),shift});
+  const frames=s.mode==='frames';
+  let samples;
+  if (weights.model) {
+    const latent_image=node('Wan22ImageToVideoLatent',{...shape,vae:decoder,...(frames?{start_image:load(s.first)}:{})});
+    samples=node('KSampler',{model:shifted(weights.model,8),seed,steps:20,cfg:5,sampler_name:'uni_pc',scheduler:'simple',denoise:1,positive,negative,latent_image});
+  } else {
+    const ends=frames && !!s.last;
+    let latent_image;
+    if (frames) {
+      if (!s.first && !s.last) throw Error('Choose a picture for the first or last frame.');
+      const av=node(ends?'WanFirstLastFrameToVideo':'WanImageToVideo',{
+        ...shape,positive,negative,vae:decoder,...(s.first?{start_image:load(s.first)}:{}),...(ends?{end_image:load(s.last)}:{})
+      });
+      positive=av;
+      negative=port(av,1);
+      latent_image=port(av,2);
+    } else latent_image=node('EmptyHunyuanLatentVideo',shape);
+    // The second expert continues the first sampler's noise trajectory.
+    const settings={steps:20,cfg:ends?4:3.5,sampler_name:'euler',scheduler:'simple',positive,negative};
+    const high=node('KSamplerAdvanced',{...settings,latent_image,model:shifted(weights.high,ends?8:5),
+      add_noise:'enable',noise_seed:seed,start_at_step:0,end_at_step:10,return_with_leftover_noise:'enable'});
+    samples=node('KSamplerAdvanced',{...settings,latent_image:high,model:shifted(weights.low,ends?8:5),
+      add_noise:'disable',noise_seed:0,start_at_step:10,end_at_step:20,return_with_leftover_noise:'disable'});
+  }
+  const video=node('CreateVideo',{images:decode(samples,decoder),fps:recipe.fps,bit_depth:8,color_space:'sRGB',chroma_subsampling:'auto',codec:'none'});
+  node('SaveVideo',{video,format:'auto','format.codec':'auto',codec:'auto',filename_prefix:'H3_Studio/'+recipe.id+'-'+s.mode});
+  return g;
+}
+
+export function extraModels(files={},options={}) {
+  const {match,choose,prefer,qwen}=catalog(files,options);
+  const recipes=[];
+  const diffusion=labels=>match('diffusion_models',labels);
+  function add(config,candidates,w,needs) {
+    if (!candidates.length) return;
+    const video=config.kind==='video';
+    const recipe={
+      kind:'image',modes:['text'],stepCount:20,first:false,last:false,audio:false,maxRefs:0,seconds:[],
+      maxPixels:1024,size:video?wanSize:imageSize,...config,
+      files:candidates,weights:Object.values(w).filter(Boolean),
+      missing:Object.entries(needs).filter(([k])=>!w[k]).map(([,description])=>description)
+    };
+    if (video) {
+      recipe.seconds=[1,2,3,4,5];
+      recipe.frames=s=>Number(s.seconds)*recipe.fps+1;
+    }
+    const make=video?makeWan:makeImage;
+    recipe.build=(s,seed)=>{
+      if (recipe.missing.length) throw Error('Missing '+recipe.missing.join(', '));
+      if (!recipe.modes.includes(s.mode)) throw Error('Choose a mode supported by '+recipe.name+'.');
+      if (!s.prompt?.trim()) throw Error('Write a prompt first.');
+      return make(recipe,w,s,seed);
+    };
+    // Derive the required node list from the same graph builders that queue the job.
+    const nodes=new Set();
+    const file={path:'example.png'};
+    for(const mode of recipe.modes) for(const last of recipe.last?[null,file]:[null]) {
+      const sample={mode,prompt:'Example',refs:[file],first:file,last,seconds:5};
+      for (const n of Object.values(make(recipe,w,sample,1))) nodes.add(n.class_type);
+    }
+    recipe.nodes=[...nodes];
+    recipes.push(recipe);
+  }
+  const ae=choose('vae',['ae']);
+  const q4=qwen(4);
+  for (const turbo of [false,true]) {
+    const stem=turbo?'z_image_turbo':'z_image';
+    const found=diffusion([stem+'_bf16',stem+'_int8_convrot']);
+    add({id:turbo?'z-image-turbo':'z-image',name:turbo?'Z-Image Turbo':'Z-Image',family:'z',stepCount:turbo?8:25},
+      found,{model:found[0],vae:ae,encoder:q4},{vae:'ae.safetensors',encoder:'qwen_3_4b.safetensors'});
+  }
+  const t5=choose('text_encoders',prefer(['t5xxl_fp16'],['t5xxl_fp8_e4m3fn_scaled','t5xxl_fp8_e4m3fn']));
+  const clipL=choose('text_encoders',['clip_l']);
+  for (const flavor of ['dev','schnell']) {
+    const id='flux1-'+flavor, name=flavor==='dev'?'FLUX.1 Dev':'FLUX.1 Schnell';
+    const info={family:'flux1',stepCount:flavor==='dev'?20:4};
+    const found=diffusion([id]);
+    add({...info,id,name},found,{model:found[0],vae:ae,encoder:t5,clipL},
+      {vae:'ae.safetensors',encoder:'t5xxl_fp16.safetensors',clipL:'clip_l.safetensors'});
+    const bundle=match('checkpoints',[id+'-fp8']);
+    add({...info,id:id+'-fp8',name:name+' · FP8 checkpoint'},bundle,{checkpoint:bundle[0]},{});
+  }
+  const fluxVae=choose('vae',['flux2-vae','full_encoder_small_decoder']);
+  for (const b of [4,9]) for (const base of [true,false]) {
+    const stem='flux-2-klein-'+(base?'base-':'')+b+'b';
+    const found=diffusion(prefer([stem,stem+'_bf16'],[stem+'-fp8']));
+    add({id:stem.replace('flux-2','flux2'),name:'FLUX.2 Klein '+b+'B'+(base?' Base':''),family:'klein',
+      modes:['text','edit'],maxRefs:2,tag:'image',stepCount:base?20:4},
+      found,{model:found[0],vae:fluxVae,encoder:b===4?q4:qwen(8)},
+      {vae:'flux2-vae.safetensors',encoder:'qwen_3_'+b+'b.safetensors'});
+  }
+  const wanEncoder=choose('text_encoders',prefer(['umt5_xxl_fp16'],['umt5_xxl_fp8_e4m3fn_scaled']));
+  const ti=diffusion(['wan2.2_ti2v_5B_fp16']);
+  add({id:'wan22-ti2v-5b',name:'Wan 2.2 TI2V 5B',kind:'video',family:'wan',modes:['text','frames'],first:true,fps:24},
+    ti,{model:ti[0],encoder:wanEncoder,vae:choose('vae',['wan2.2_vae'])},
+    {encoder:'umt5_xxl_fp16.safetensors',vae:'wan2.2_vae.safetensors'});
+  for (const mode of ['i2v','t2v']) {
+    const frames=mode==='i2v';
+    const stem='wan2.2_'+mode+'_';
+    function expert(level) {
+      const root=stem+level+'_noise_14B_';
+      return diffusion(prefer([root+'fp16'],[root+'fp8_scaled']));
+    }
+    const high=expert('high'),low=expert('low');
+    add({id:'wan22-'+mode+'-14b',name:'Wan 2.2 '+mode.toUpperCase()+' 14B',kind:'video',family:'wan',
+      modes:frames?['frames']:['text'],first:frames,last:frames,fps:16},
+      [...high,...low],{high:high[0],low:low[0],encoder:wanEncoder,vae:choose('vae',['wan_2.1_vae'])},
+      {high:stem+'high_noise_14B expert',low:stem+'low_noise_14B expert',encoder:'umt5_xxl_fp16.safetensors',vae:'wan_2.1_vae.safetensors'});
+  }
+  return recipes;
+}
