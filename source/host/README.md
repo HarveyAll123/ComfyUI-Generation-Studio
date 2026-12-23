@@ -27,6 +27,10 @@ Place studio.ini beside the executable. Use UTF-8, one setting per line. For exa
 - If ComfyUI is already running and the extension is missing, install the extension, save your work and restart the backend. Try again reloads studio.ini.
 - The host restricts document navigation to the local Studio page. Fixed installation links open in the user's external browser only when requested.
 
+## Completion popups
+
+Studio displays one seven-second popup at a time, including when minimized. Click it to bring Studio forward or click the X to dismiss. The page can supply a small JPEG when previews are enabled. The host only uses the thumbnail in memory and never sends it to Windows notification history. A privacy change, page reload or exit dismisses the current popup.
+
 ## Build and tests
 
 Use PowerShell 7.2 or newer on Windows with the .NET Framework 4.8 x64 compiler. Close Studio before rebuilding. Build.ps1 uses [Microsoft.Web.WebView2 1.0.4402.50](https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.4402.50/microsoft.web.webview2.1.0.4402.50.nupkg) as sdk.nupkg in the host folder. It verifies the NuGet SHA-512 digest and the three Microsoft Authenticode signatures. Verify-PE.ps1 checks target architectures and CLR flags.
@@ -36,3 +40,5 @@ Each Windows package must include the SDK's original LICENSE.txt and NOTICE.txt 
 From this host folder, run `./Build.ps1`. If sdk.nupkg is missing, the script downloads the pinned release from NuGet. To supply it yourself, download it from the link above, name it sdk.nupkg and run `./Build.ps1 -Offline`. Windows certificate checks still use your system's trust settings. The script creates `../bin` for x64 and `../bin/arm64` for Windows on Arm. Build the wizard separately with `../setup/Build.ps1`. When packaging, copy only the intended files to the architecture folders under windows and put SetupStudio.exe directly under windows.
 
 GenerationStudio.exe --verify runs a hidden connectivity and UI readiness check against an already-running ComfyUI, using an isolated test profile. It never starts the backend. TestStartup.ps1 runs two concurrent hidden test instances against a temporary local mock server. Neither test queues image or video work. Distribute only the intended application files, never a WebView2Data folder, test profile, user configuration or build output from this host directory.
+
+Run `./TestReadyPopup.ps1` for an offscreen test of the popup, including hidden previews, JPEG validation, click and dismiss behavior, DPI scaling and automatic expiry. It does not launch ComfyUI or open a visible window.

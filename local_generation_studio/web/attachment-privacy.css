@@ -1,0 +1,85 @@
+/* Never animate a media preview out. Only the replacement controls animate in. */
+#media .attachment-head{gap:5px 8px;flex-wrap:wrap}
+.attachment-head .sub{white-space:nowrap}
+#toggleAttachmentPreviews{
+  flex:none;margin-left:auto;gap:5px;min-height:28px;padding:4px 8px;white-space:nowrap;
+  font-size:11.5px;color:#c7cad0;border:1px solid var(--edge);border-radius:8px;background:#ffffff04
+}
+#toggleAttachmentPreviews:is(:hover,:focus-visible):enabled{color:white;background:#ffffff0d;border-color:#ffffff35}
+#toggleAttachmentPreviews :is(i,svg){width:15px;height:15px}
+#media.attachments-private #toggleAttachmentPreviews{
+  color:var(--lime);background:#d0fa650b;border-color:#d0fa6530
+}
+#media #toggleAttachmentPreviews:disabled{color:var(--muted);opacity:1;background:transparent;border-color:var(--edge)}
+#media .ref.drag{outline:1px dashed var(--lime);outline-offset:2px;border-radius:10px}
+.ref .replace{gap:4px;font-size:11.5px;color:#ced0d4}
+.ref .replace :is(i,svg){width:13px;height:13px}
+#media:not(.attachments-private) .ref .replace{
+  position:absolute;left:4px;top:4px;width:22px;height:22px;border-radius:50%;background:#0e0f12cc;color:white
+}
+#media .ref :is(.replace,.remove):hover{background:#34373b;color:white}
+#media .ref .thumb :is(img,video){pointer-events:none;user-select:none;-webkit-user-drag:none}
+#media.attachments-private :is(img,audio,video,.thumb){display:none!important}
+.attachments-private :is(.frameRow,.refs,.guide){grid-template-columns:minmax(0,1fr);gap:7px}
+.attachments-private .frameRow{margin-top:9px}
+.attachments-private .frameRow :is(.ref,.drop){margin-top:0}
+.attachments-private .guide{gap:3px;margin-top:12px}
+.attachments-private .ref{
+  min-width:0;display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;
+  padding:8px 9px 7px 11px;border-radius:10px;border:1px solid var(--edge);background:var(--card)
+}
+.attachment-details{min-width:0;flex:1 1 0;display:grid;gap:2px}
+.attachment-role{font-size:11px;font-weight:520;color:var(--muted)}
+.attachment-name{font-size:12.5px;font-weight:530;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.attachments-private .ref :is(.remove,.replace,.quiet),.attachment-order button{
+  position:static;min-height:26px;flex:none;border-radius:7px;padding:0 5px;color:#c9ccd1
+}
+.attachments-private .ref .remove,.attachment-order button{width:26px;background:#ffffff07}
+.attachments-private .ref :is(.check,.fine){margin:0}
+.attachments-private .ref .check{font-size:11.5px;gap:6px;padding:6px 0}
+.attachments-private .refs .attachment-details{flex-basis:calc(100% - 125px)}
+.attachment-order{margin-left:auto;display:flex;gap:4px}
+.attachment-order :is(i,svg){width:14px;height:14px}
+.attachment-order .earlier i{transform:rotate(180deg)}
+.attachment-order button:disabled{opacity:.34}
+.attachment-order button:enabled:hover,.attachments-private .ref .quiet:hover{color:var(--lime);background:#ffffff0e}
+@media(prefers-reduced-motion:no-preference){
+  #media.attachments-changing .ref{animation:attachment-arrive .2s cubic-bezier(.22,.85,.22,1) both}
+  @keyframes attachment-arrive{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:translateY(0)}}
+}
+
+
+#mentions{
+  position:fixed;z-index:20;width:min(316px,calc(100vw - 20px));padding:5px;
+  background:#222427;border:1px solid #ffffff25;border-radius:15px;
+  box-shadow:0 10px 32px #0007,0 1px 3px #0004;overflow:hidden
+}
+.mentionHeader,.mentionOption{display:flex;align-items:center;gap:9px}
+.mentionHeader{padding:7px 8px 10px;color:#caccce;font-size:12px;justify-content:space-between}
+.mentionHeader span,.mentionLabel bdi,.mentionOption small{font-size:11px;color:var(--muted);font-weight:450}
+.mentionItems{overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#ffffff30 transparent}
+.mentionItems p{font-size:12px;color:#caccce;margin:10px 9px}
+.mentionOption{width:100%;padding:6px 8px;min-height:48px;border-radius:10px;text-align:left;justify-content:flex-start}
+.mentionOption[aria-selected=true]{background:#d0fa6512;box-shadow:inset 0 0 0 1px #d0fa6520}
+.mentionOption[aria-selected=true] b{color:var(--lime)}
+.mentionThumb{display:grid;place-items:center;flex:none;width:36px;height:36px;border-radius:7px;overflow:hidden;background:#141618;color:#bec2ca}
+.mentionThumb :is(img,video){width:36px;height:36px;object-fit:cover;pointer-events:none}
+.mentionLabel{display:grid;gap:3px;min-width:0}
+.mentionLabel b{font-weight:590;font-size:13px}
+.mentionLabel bdi{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mentionOption small{margin-left:auto;text-transform:capitalize;white-space:nowrap}
+#referenceNames{margin-top:4px}
+#referenceNames summary{font-size:12px;height:32px;gap:7px}
+#referenceNames summary:hover{color:var(--lime)}
+#referenceNames summary small{font-weight:450;color:var(--muted);font-size:11px}
+#referenceNames .fine{margin:0 0 8px}
+#referenceNames .nameRow{display:flex;align-items:center;gap:9px;margin-top:5px}
+.nameRow span{width:72px;flex:none;color:var(--lime);font-size:11.5px}
+.nameRow input[type=text]{min-width:0;margin:0;padding:7px 9px;border-radius:8px;font-weight:450;font-size:12px}
+.nameRow input::placeholder{color:#999fa6;text-overflow:ellipsis}
+.nameRow input:focus{outline:1px solid var(--lime)}
+#referenceHint span{line-height:1.6;overflow-wrap:anywhere;white-space:pre-line}
+@media(prefers-reduced-motion:no-preference){
+  #mentions{animation:mention-open .14s ease-out}
+  @keyframes mention-open{from{opacity:0;transform:translateY(4px)}}
+}

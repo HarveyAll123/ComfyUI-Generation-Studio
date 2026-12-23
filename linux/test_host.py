@@ -10,6 +10,108 @@ import studio
 
 
 class TestHost(unittest.TestCase):
+    def test_fullscreen_bridge_and_system_changes(self):
+        host = studio.Studio.__new__(studio.Studio)
+        host.web, host.window, host.titlebar = MagicMock(), MagicMock(), MagicMock()
+        host.web.get_uri.return_value = "http://127.0.0.1:8000" + studio.STUDIO + "?desktop=1&linux=1&v=123"
+        host.closed, host.online, host.port = False, False, 8000
+        message = MagicMock()
+        def send(command):
+            message.get_js_value.return_value.to_string.return_value = command
+            host.bridge(None, message)
+        def emitted(state):
+            script = host.web.evaluate_javascript.call_args[0][0]
+            self.assertEqual(script, "window.dispatchEvent(new CustomEvent('studio-fullscreen',{detail:" + state + "}))")
+        with patch.object(studio, "Gdk", create=True) as gdk, patch.object(studio, "GLib", create=True):
+            gdk.WindowState.FULLSCREEN = 16
+            native = host.window.get_window.return_value
+            native.get_state.return_value = 4
+            send("studio:fullscreen-state")
+            emitted("false")
+            send("studio:fullscreen")
+            host.window.fullscreen.assert_not_called()
+            host.online = True
+            send("studio:fullscreen")
+            host.window.fullscreen.assert_called_once()
+            native.get_state.return_value = 20
+            host.window_state_changed(None, MagicMock(changed_mask=16, new_window_state=20))
+            host.titlebar.set_visible.assert_called_with(False)
+            emitted("true")
+            send("studio:fullscreen")
+            host.window.unfullscreen.assert_called_once()
+            native.get_state.return_value = 4
+            host.window_state_changed(None, MagicMock(changed_mask=16, new_window_state=4))
+            host.titlebar.set_visible.assert_called_with(True)
+            emitted("false")
+            host.web.get_uri.return_value = "https://example.org/"
+            send("studio:fullscreen")
+            host.window.fullscreen.assert_called_once()
+
+    def test_url_on_reconnect(self):
+        host = MagicMock()
+        with patch.object(studio, "GLib", create=True):
+            studio.Studio.load_studio(host, 8188)
+            studio.Studio.load_studio(host, 8188)
+        first, second = [call[0][0] for call in host.web.load_uri.call_args_list]
+        self.assertNotEqual(first, second)
+        self.assertIn("?desktop=1&linux=1&v=", first)
+        self.assertTrue(studio.local_url(second, 8188))
+
+    def test_ready_message(self):
+        self.assertEqual(studio.ready_message("studio:ready:job-42:video:"), ("job-42", "video", None))
+        self.assertEqual(studio.ready_message("studio:ready:Q7:image:/9j//9k="),
+                         ("Q7", "image", b"\xff\xd8\xff\xff\xd9"))
+        for invalid in ("studio:ready::image:", "studio:ready:x':image:", "studio:ready:x\n:image:",
+                        "studio:ready:é:video:", "studio:ready:" + "a" * 49 + ":image:",
+                        "studio:ready:x:other:", "studio:ready:x:video:AAAA",
+                        "studio:ready:x:video:/tmp/name", "studio:ready:x:image:/9j//9k=!",
+                        "studio:ready:x:image:" + "a" * 180001):
+            self.assertIsNone(studio.ready_message(invalid))
+
+    def test_completion_bridge(self):
+        host = MagicMock(closed=False, online=False, port=8000)
+        host.web.get_uri.return_value = "http://127.0.0.1:8000" + studio.STUDIO + "?desktop=1&linux=1"
+        event = MagicMock()
+        def receive(text):
+            event.get_js_value.return_value.to_string.return_value = text
+            studio.Studio.bridge(host, None, event)
+        receive("studio:ready-support")
+        self.assertIn("studio-ready-supported", host.send_event.call_args[0][0])
+        host.online = True
+        receive("studio:ready:abc123:image:")
+        receive("studio:ready:bad job:image:")
+        host.show_ready.assert_called_once_with("abc123", "image", None)
+        receive("studio:clear-ready")
+        host.clear_ready.assert_called_once()
+        host.web.get_uri.return_value = "http://127.0.0.1:8188" + studio.STUDIO
+        receive("studio:ready:unexpected:video:")
+        host.show_ready.assert_called_once()
+
+    def test_ready_click_clear_and_expiry(self):
+        host = studio.Studio.__new__(studio.Studio)
+        host.web, host.window = MagicMock(), MagicMock()
+        host.web.get_uri.return_value = "http://127.0.0.1:8000" + studio.STUDIO + "?desktop=1&linux=1"
+        host.closed, host.online, host.port = False, True, 8000
+        popup = MagicMock()
+        host.ready_window, host.ready_timer = popup, 123
+        with patch.object(studio, "GLib", create=True) as glib:
+            host.click_ready(None, popup, "id-42")
+            host.click_ready(None, popup, "id-42")
+            host.window.deiconify.assert_called_once()
+            host.window.present.assert_called_once()
+            host.web.evaluate_javascript.assert_called_once()
+            script = host.web.evaluate_javascript.call_args[0][0]
+            self.assertIn("studio-ready-click", script)
+            self.assertIn('"id-42"', script)
+            popup.destroy.assert_called_once()
+            glib.source_remove.assert_called_once_with(123)
+            host.ready_window, host.ready_timer = MagicMock(), 124
+            self.assertFalse(host.expire_ready())
+            self.assertIsNone(host.ready_window)
+            self.assertIsNone(host.ready_timer)
+            glib.source_remove.assert_called_once_with(123)
+            host.web.evaluate_javascript.assert_called_once()
+
     def test_corrupt_config(self):
         with patch.object(studio, "CONFIG") as config:
             for data in ("[1]", "", "null", "{"):

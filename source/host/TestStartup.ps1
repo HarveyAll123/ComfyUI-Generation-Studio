@@ -8,7 +8,7 @@ if ($LASTEXITCODE -ne 0){throw 'Stub failed'}
 $live=Get-Content -LiteralPath '.\Studio.cs' -Raw
 $harness=$live.Replace('"Local.GenerationStudio"','"Local.GenerationStudio.ColdTest"').Replace('if(Verify)return;','if(Verify && !path.EndsWith("MockComfy.exe"))return;').Replace('if(Studio.Verify){Help("Offline"','if(false){Help("Offline"').Replace('@"..\host\proof"','@"test-only"')
 $harness | Set-Content -LiteralPath "$dir\StudioHarness.cs" -Encoding utf8
-& $cs /nologo /t:winexe /optimize+ /codepage:65001 /platform:x64 /win32manifest:Studio.manifest "/win32icon:$dir\Studio.ico" "/out:$dir\GenerationStudio.exe" /r:System.Drawing.dll /r:System.dll /r:System.Core.dll /r:System.Net.Http.dll /r:System.Web.Extensions.dll /r:System.Windows.Forms.dll "/r:$dir\Microsoft.Web.WebView2.Core.dll" "/r:$dir\Microsoft.Web.WebView2.WinForms.dll" "$dir\StudioHarness.cs"
+& $cs /nologo /t:winexe /optimize+ /codepage:65001 /platform:x64 /win32manifest:Studio.manifest "/win32icon:$dir\Studio.ico" "/out:$dir\GenerationStudio.exe" /r:System.Drawing.dll /r:System.dll /r:System.Core.dll /r:System.Net.Http.dll /r:System.Web.Extensions.dll /r:System.Windows.Forms.dll "/r:$dir\Microsoft.Web.WebView2.Core.dll" "/r:$dir\Microsoft.Web.WebView2.WinForms.dll" "$dir\StudioHarness.cs" ReadyPopup.cs
 if ($LASTEXITCODE -ne 0){throw 'Harness failed'}
 $listener=[System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback,0)
 $listener.Start()

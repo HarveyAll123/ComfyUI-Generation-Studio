@@ -1,4 +1,4 @@
-import {extraModels} from './extra.mjs';
+import {extraModels} from './extra.mjs?v=b4bc298d73a3';
 
 const folders=['diffusion_models','checkpoints','text_encoders','vae','loras','clip_vision'];
 const base=x=>x.split(/[\\/]/).pop().toLowerCase();

@@ -146,3 +146,11 @@ h1{margin:6px 0 0;font-weight:540;letter-spacing:-.055em;font-size:clamp(26px,2.
 .controlsBar .primary{width:auto;padding:0 20px;font-size:13px;height:38px;margin-left:auto;border-radius:10px}
 @media(max-width:1120px){#gpu{display:none}}
 @media(max-width:760px){#library span{display:none}.right{gap:6px}.right button{padding:8px}.brand{gap:2px}nav.segment{left:45%}.controlsBar{padding:14px}.controlsBar button:not(.primary){padding:8px}.controlsBar .primary{padding:0 12px}}
+
+.autoHint{display:flex;align-items:center;gap:7px;color:#bbbdc3;font-size:11.5px;line-height:1.5}
+#referenceHint{padding:8px 10px;background:#d0fa6508;border-radius:8px;color:#dae4c3}
+.autoHint :is(i,svg){width:14px;height:14px;color:var(--lime)}
+#settings .select:has(option[value=auto]:checked) i:first-of-type{color:var(--lime)}
+@media(max-width:940px){#settings .select{gap:5px;padding-inline:9px;font-size:12px}}
+@media(max-width:375px){#settings .select i:first-of-type{display:none}}
+#tags button.matched{background:#d0fa6524;box-shadow:inset 0 0 0 1px #d0fa6560}

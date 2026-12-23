@@ -2,11 +2,13 @@
 
 A desktop workspace for making images and videos locally with [ComfyUI](https://www.comfy.org/download). Switch between text, image editing, keyframes and reference media without rewiring a graph. The interface runs in its own app window and connects to your local ComfyUI server.
 
-![Studio with image controls, an illustrated landscape preview and the collapsible history strip](docs/studio.png)
+![Studio with image controls, a landscape prompt idea and the Library tab](docs/studio.png)
 
 ## Install
 
-Download the entire project with **Code → Download ZIP** or clone it. Extract the ZIP before running setup. Keep `local_generation_studio` beside the platform folders. Each computer needs a local ComfyUI build and compatible model files.
+Choose your operating system under [Releases](https://github.com/HarveyAll123/ComfyUI-Generation-Studio/releases). Each installer includes Studio and its workflows. Each computer also needs a local ComfyUI build and compatible model files.
+
+To install from source, use **Code → Download ZIP** or clone the project. Extract the ZIP before running setup. Keep `local_generation_studio` beside the platform folders.
 
 | System | Start setup |
 | --- | --- |
@@ -24,10 +26,14 @@ The package includes locally built, unsigned Windows executables and the source 
 ## Create
 
 - Choose **Image** or **Video**, select a model and choose a supported mode. Studio disables unavailable modes and updates its list when you add compatible files.
+- Leave **Aspect ratio** and **Duration** on **Auto** to follow phrases such as “vertical, 8 seconds.” Choose a value in either menu to override it. Image edits keep the source shape.
+- In **Edit image** or **Omni**, describe what you want. Studio sends all active attachments. Type `@` to pick a file, refer to “the second image,” or use **Name references** to group files under a description like “both photos of the boy.” See [reference examples](local_generation_studio/README.md#using-references).
+- Click **Full screen** at the far right of the header or press **F11**. Use the same control to restore your window.
 - Choose **Outputs** for 1–8 variations. Add more prompts while earlier jobs run. Open the list beside **Generate** to monitor, pause, cancel or resume work.
 - Switch **Video sound** off for a silent export on supported workflows. Reference audio has separate controls.
-- Open **History** below the preview. **Hide** and **Show** resize the preview, and **Library** opens a searchable grid of saved images and videos. The panel remembers your preference and honors reduced motion.
-- Studio saves to the current ComfyUI output directory under `H3_Studio`. A local profile keeps queue details including prepared prompts, input paths, seeds and recent result metadata. The library reads the latest 250 Studio files. See the [user guide](local_generation_studio/README.md).
+- Use **Show library** or **Hide library** under the viewer independently of **Show result** or **Hide result**. Choose **Library** and **Expand** to search, filter by media type or sort by date and filename. The strip and grid use the same filters.
+- Use **Privacy** in the header or press **Alt+Shift+H** to immediately cover results, close the Library and replace attachment previews with filenames. **Show result** reveals only the current result while Privacy is on. Completion notices then show a checkmark only. Clicking a notice focuses Studio without uncovering anything.
+- Studio saves media to the ComfyUI output directory under `H3_Studio`. Privacy controls what appears in Studio. Prompts and filenames remain visible. A local profile keeps queue details including prepared prompts, input paths, seeds and recent result metadata. See the [user guide](local_generation_studio/README.md).
 
 ## Compatibility
 
@@ -38,6 +44,8 @@ Profiles include MiniMax H3, Pika H3 Flex, Qwen Image 2.1, selected FLUX, Wan 2.
 A single GPU handles one render at a time. Studio waits when the engine is busy or memory falls below its thresholds. A failed render pauses waiting jobs. Keep Studio open to dispatch the next job. Prepared work reopens paused. See [optional two-GPU setup](docs/parallel.md) for the conditions under which two jobs can overlap. These estimates cannot guarantee hardware stability.
 
 ## Development
+
+Run `python tools/version_web.py` after editing a stylesheet or JavaScript module. It refreshes local asset URLs so a desktop update loads its matching interface. Check them with `python tools/version_web.py --check`.
 
 - [Windows host](source/host/README.md) and [setup wizard](source/setup/README.md) use PowerShell and the .NET Framework compiler. The Windows distributions include Microsoft's WebView2 SDK binaries, [license](windows/x64/LICENSE.txt) and [notices](windows/x64/NOTICE.txt).
 - The Mac source is [main.swift](mac/main.swift). The Linux app uses [studio.py](linux/studio.py). Both load the same [Studio UI](local_generation_studio/web).

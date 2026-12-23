@@ -1,9 +1,9 @@
-import {$,el,btn,icon,ideas,toast} from './ui.mjs';
-import {names} from './graph.mjs';
-import {view,recentFiles,storage} from './queue.mjs';
+import {$,el,btn,icon,ideas,toast} from './ui.mjs?v=f62aa90d9e34';
+import {names} from './graph.mjs?v=ce2428e45a8f';
+import {view,recentFiles,storage} from './queue.mjs?v=5f2dd6eb71d9';
+import {libraryPage,stamp} from './order.mjs?v=157c7eb5716f';
 
 const key=f=>f.subfolder+'/'+f.filename;
-const stamp=r=>r.modified||r.finished||r.started||0;
 const when=val=>val?new Date(val).toLocaleString([],{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}):'';
 const reduced=()=>matchMedia('(prefers-reduced-motion:reduce)').matches;
 const canShow=f=>f?.subfolder==='H3_Studio'&&typeof f.filename==='string'&&!/[\\/]/.test(f.filename)&&/\.(png|jpe?g|webp|avif|gif|bmp|tiff?|webm|mp4|m4v|mov|mkv|avi)$/i.test(f.filename);
@@ -18,7 +18,7 @@ async function get(path){
 }
 async function outputs(){
   try{
-    const {items,total}=await get('generation-studio/creations');
+    const {items,total}=await get('generation-studio/creations?all=1');
     return {items:items.filter(canShow),total,folder:true};
   }catch{
     const {jobs}=await get('jobs?status=completed&limit=250');
@@ -32,17 +32,25 @@ async function outputs(){
     return {items,total:items.length,folder:false};
   }
 }
-export function historyPanel(chooseIdea,chooseResult){
-  let hidden=!!storage.get('hideShelf',false),mode=storage.get('shelfTab','ideas')==='recent'?'recent':'ideas';
-  let selected=null,currentIdea=0,filter='all',source=null,loading=false,loadedAt=0,lastSelection=0;
+export function historyPanel(chooseIdea,chooseResult,privateMode=false){
+  let hidden=privateMode||!!storage.get('hideShelf',false);
+  let mode=privateMode||hidden||storage.get('shelfTab','ideas')==='recent'?'recent':'ideas';
+  const coveredFiles=new Set();
+  let selected=null,currentIdea=0,filter='all',source=null,loading=false,loadedAt=0;
   const dialog=$('galleryView'),rail=$('rail'),grid=$('galleryGrid'),toggle=$('toggleShelf');
+  const search=$('filterHistory'),sort=$('sortHistory'),reset=$('resetHistory');
+  const kinds=dialog.querySelectorAll('[data-filter]');
+  let page=0;
   const lazy=new IntersectionObserver(entries=>{
-    for(const {isIntersecting,target:x} of entries)if(isIntersecting&&x.dataset.url){
+    for(const {isIntersecting,target:x} of entries)if(!hidden&&x.isConnected&&isIntersecting&&x.dataset.url){
       x.src=x.dataset.url;delete x.dataset.url;lazy.unobserve(x);
     }
   },{rootMargin:'88px'});
   function clear(parent){
-    for(const m of parent.querySelectorAll('img,video'))lazy.unobserve(m);
+    for(const m of parent.querySelectorAll('img,video')){
+      lazy.unobserve(m);delete m.dataset.url;
+      if(m.tagName==='VIDEO'){m.pause();m.removeAttribute('src');m.load()}
+    }
     parent.replaceChildren();
   }
   function records(){
@@ -53,36 +61,46 @@ export function historyPanel(chooseIdea,chooseResult){
       all.set(id,{...metadata,id:metadata?.id||id,file:{filename:f.filename,subfolder:f.subfolder},kind:f.kind,modified:f.modified});
     }
     for(const r of local)if(!all.has(key(r.file))&&(!source?.folder||stamp(r)>loadedAt))all.set(key(r.file),r);
-    return [...all.values()].sort((a,b)=>stamp(b)-stamp(a)).slice(0,250);
+    return [...all.values()];
   }
   function count(items){
+    if(hidden)return;
     $('historyCount').textContent=String(items.length);$('historyCount').hidden=!items.length;
   }
   function pressed(b,v){
     b.setAttribute('aria-pressed',String(v));b.classList.toggle('active',v);
   }
   function collapse(value,animate=true){
+    // Only explicit Show grants permission to mount thumbnails again.
+    if(!value)coveredFiles.clear();
     hidden=value;
+    if(hidden){
+      if(dialog.open)dialog.close();
+      clear(grid);clear(rail);
+    }
     $('stage').classList.toggle('folded',hidden);
     $('shelf').inert=hidden;
     $('shelf').setAttribute('aria-hidden',String(hidden));
     toggle.setAttribute('aria-expanded',String(!hidden));
-    toggle.title=hidden?'Show thumbnails':'Hide thumbnails';
-    toggle.firstElementChild.textContent=hidden?'Show':'Hide';
-    toggle.setAttribute('aria-label',toggle.title);
-    if(animate){
-      storage.set('hideShelf',hidden);
-      if(!hidden)render();
-      if(!hidden&&mode==='recent')sync();
-    }
+    if(animate)storage.set('hideShelf',privateMode||hidden);
+    render();
+    if(!hidden&&mode==='recent')sync();
   }
   function preview(r,i,large){
     const video=r.kind==='video',name=label(r),time=when(stamp(r));
     const b=btn('',()=>{
+      if(hidden)return;
       if(dialog.open)dialog.close();
-      chooseResult(r);
+      chooseResult(r,coveredFiles.has(key(r.file)));
       if(matchMedia('(max-width:760px)').matches)$('viewer').scrollIntoView({behavior:reduced()?'instant':'smooth',block:'center'});
     },'creation');
+    if(coveredFiles.has(key(r.file))){
+      b.classList.add('masked');
+      b.title='Result hidden · Select, then click Show result';
+      b.setAttribute('aria-label',b.title);
+      b.append(icon('conceal'),el('span','','Hidden'));
+      return b;
+    }
     b.title=[name,time,r.file.filename].filter(Boolean).join(' · ');
     b.setAttribute('aria-label','Open '+r.kind+' · '+b.title);
     b.classList.toggle('active',key(r.file)===selected);
@@ -98,16 +116,32 @@ export function historyPanel(chooseIdea,chooseResult){
     b.append(m,corner,caption);lazy.observe(m);
     return b;
   }
-  function render(){
-    const items=records();count(items);
+  function render(resetScroll=false){
     const past=mode==='recent';
     pressed($('recent'),past);pressed($('ideas'),!past);
-    if(hidden)return;
-    const left=rail.scrollLeft;
+    $('recent').title=hidden?'Select Library':past?'Open the full library':'Show your creations';
+    $('gallery').hidden=!past||hidden;
+    toggle.title=(hidden?'Show ':'Hide ')+(past?'library':'ideas');
+    toggle.firstElementChild.textContent=toggle.title;
+    toggle.setAttribute('aria-label',toggle.title);
+    if(hidden){$('historyCount').hidden=true;return}
+    const items=records();
+    const result=libraryPage(items,{kind:filter,query:search.value,sort:sort.value,page},label);
+    page=result.index;
+    if(dialog.open)gallery(result,items.length,resetScroll);
+    const amount=$('historyCount');
+    amount.textContent=past&&result.total!==items.length?result.total+' / '+items.length:String(items.length);
+    amount.hidden=!items.length;
+    const left=resetScroll?0:rail.scrollLeft;
     clear(rail);
     if(past){
-      for(const [i,r] of items.entries())rail.append(preview(r,i,false));
-      if(!items.length)rail.append(el('p','',loading?'Reading Studio history…':'Your images and videos will appear here.'));
+      if(page>0)rail.append(pageButton(-1));
+      for(const [i,r] of result.items.entries())rail.append(preview(r,i,false));
+      if(page+1<result.pages)rail.append(pageButton(1));
+      if(!result.total){
+        if(items.length)rail.append(btn('No matches · Reset filters',resetFilters,'resetStrip'));
+        else rail.append(el('p','',loading?'Opening library…':'Your images and videos will appear here.'));
+      }
     }else{
       for(const [i,item] of ideas.entries()){
         const b=btn('',()=>chooseIdea(i));b.classList.toggle('active',!selected&&currentIdea===i);
@@ -117,57 +151,92 @@ export function historyPanel(chooseIdea,chooseResult){
     }
     rail.scrollLeft=left;
     const active=rail.querySelector('.active');
-    if(active){
+    if(active&&!resetScroll){
       const a=active.getBoundingClientRect(),box=rail.getBoundingClientRect();
       if(a.left<box.left||a.right>box.right)rail.scrollLeft+=a.left-box.left-(box.width-a.width)/2;
     }
   }
-  function gallery(){
-    const items=records(),query=$('filterHistory').value.trim().toLowerCase();
-    const filtered=items.filter(r=>(filter==='all'||r.kind===filter)&&[label(r),r.file.filename].some(s=>s.toLowerCase().includes(query)));
-    $('historyHint').textContent=loading?'Checking for new files…':filtered.length+' of '+items.length+'  ·  '+
-      (source?.folder?(source.total>250?'Latest 250 in H3_Studio':'H3_Studio output folder'):'Recent Studio results');
-    for(const b of dialog.querySelectorAll('[data-filter]'))pressed(b,b.dataset.filter===filter);
+  function pageButton(direction){
+    const b=btn(direction<0?'Previous':'Next',()=>move(direction),'stripPage','down');
+    b.title=direction<0?'Previous page':'Next page';
+    return b;
+  }
+  function move(direction){
+    if(hidden)return;
+    page+=direction;
+    render(true);
+  }
+  function change(){
+    if(hidden)return;
+    page=0;
+    render(true);
+  }
+  function resetFilters(){
+    if(hidden)return;
+    filter='all';search.value='';sort.value='newest';
+    change();
+  }
+  function gallery(result,count,resetScroll){
+    if(hidden)return;
+    $('historyHint').textContent=loading?'Checking for new files…':result.total+' of '+count+'  ·  '+
+      (source?.folder?'H3_Studio output folder':'Recent Studio results');
+    for(const b of kinds)pressed(b,b.dataset.filter===filter);
+    reset.disabled=filter==='all'&&!search.value&&sort.value==='newest';
+    $('libraryPages').hidden=result.pages<2;
+    $('libraryPage').textContent=result.pages?'Page '+(page+1)+' of '+result.pages:'';
+    $('prevHistory').disabled=page===0;
+    $('nextHistory').disabled=page+1>=result.pages;
+    const top=resetScroll?0:grid.scrollTop;
     clear(grid);
-    for(const [i,r] of filtered.entries())grid.append(preview(r,i,true));
-    if(!filtered.length){
+    for(const [i,r] of result.items.entries())grid.append(preview(r,i,true));
+    if(!result.total){
       const empty=el('div','empty');
-      empty.append(icon('history'),el('strong','',loading?'Opening library…':items.length?'No matches':'No creations yet'),
-        el('p','sub',items.length?'Try another filter or search term.':'Images and videos you generate in Studio will appear here.'));
+      empty.append(icon('history'),el('strong','',loading?'Opening library…':count?'No matches':'No creations yet'),
+        el('p','sub',count?'Try another filter or search term.':'Images and videos you generate in Studio will appear here.'));
       grid.append(empty);
     }
+    grid.scrollTop=top;
   }
   async function sync(force=false){
-    if(loading||!force&&Date.now()-loadedAt<8000)return;
+    if(hidden||loading||!force&&Date.now()-loadedAt<8000)return;
     const requested=Date.now();
     loading=true;$('syncHistory').disabled=true;
-    if(dialog.open)gallery();
+    if(dialog.open)$('historyHint').textContent='Checking for new files…';
     try{source=await outputs();loadedAt=requested}
-    catch{if(force)toast('Showing saved history. ComfyUI could not refresh the output list.')}
+    catch{if(force&&!hidden)toast('Showing saved items. ComfyUI could not refresh the library.')}
     finally{
       loading=false;$('syncHistory').disabled=false;
-      if(mode==='recent'&&!hidden)render();else count(records());
-      if(dialog.open)gallery();
+      if(!hidden){
+        if(dialog.open||mode==='recent')render();else count(records());
+      }
     }
   }
-  function update(tab,value){
-    const first=lastSelection++===0;
-    if(tab==='ideas'){selected=null;currentIdea=value}else selected=key(value.file);
-    if(!first){mode=tab;storage.set('shelfTab',mode)}
+  function update(tab,value,mask=false){
+    if(tab==='ideas'){selected=null;currentIdea=value}
+    else{
+      selected=key(value.file);
+      if(mask&&!hidden)coveredFiles.add(selected);
+    }
+    // A generation or notification never changes the user's library tab.
+    if(hidden)return;
     render();
-    if(dialog.open)gallery();
-    if(mode==='recent'&&!hidden)sync();
+    if(mode==='recent')sync();
   }
-  $('ideas').onclick=()=>{if(hidden)collapse(false);chooseIdea(currentIdea)};
-  $('recent').onclick=()=>{
-    mode='recent';storage.set('shelfTab',mode);
-    if(hidden)collapse(false);else render();
-    sync();
-  };
+  function reveal(record){
+    if(record&&coveredFiles.delete(key(record.file))&&!hidden)render();
+  }
+  function tab(name){
+    mode=name;storage.set('shelfTab',mode);render();
+    if(!hidden&&mode==='recent')sync();
+  }
+  $('ideas').onclick=()=>tab('ideas');
+  $('recent').onclick=()=>mode==='recent'&&!hidden?openGallery():tab('recent');
   toggle.onclick=()=>collapse(!hidden);
-  $('gallery').onclick=()=>{
-    dialog.showModal();gallery();sync(true);
-  };
+  function openGallery(){
+    if(hidden||dialog.open)return;
+    dialog.showModal();render();sync(true);
+  }
+  $('gallery').onclick=openGallery;
   function closeGallery(){
     if(reduced()){dialog.close();return}
     if(dialog.classList.contains('leaving'))return;
@@ -178,10 +247,24 @@ export function historyPanel(chooseIdea,chooseResult){
   dialog.oncancel=e=>{e.preventDefault();closeGallery()};
   dialog.onclose=()=>{dialog.classList.remove('leaving');clear(grid)};
   $('syncHistory').onclick=()=>sync(true);
-  $('filterHistory').oninput=()=>{grid.scrollTop=0;gallery()};
-  for(const b of dialog.querySelectorAll('[data-filter]'))b.onclick=()=>{filter=b.dataset.filter;grid.scrollTop=0;gallery()};
+  search.oninput=change;
+  sort.onchange=change;
+  reset.onclick=resetFilters;
+  $('prevHistory').onclick=()=>move(-1);
+  $('nextHistory').onclick=()=>move(1);
+  for(const b of kinds)b.onclick=()=>{
+    if(hidden)return;
+    filter=filter===b.dataset.filter?'all':b.dataset.filter;
+    change();
+  };
   window.addEventListener('focus',()=>{if(dialog.open||mode==='recent'&&!hidden)sync()});
+  function protect(value){
+    privateMode=value;mode='recent';
+    search.value='';sort.value='newest';filter='all';page=0;
+    $('historyHint').textContent='';$('libraryPage').textContent='';
+    collapse(true);
+  }
   collapse(hidden,false);
   requestAnimationFrame(()=>requestAnimationFrame(()=>$('stage').classList.add('motion')));
-  return {update};
+  return {update,protect,reveal,isOpen:()=>!hidden};
 }

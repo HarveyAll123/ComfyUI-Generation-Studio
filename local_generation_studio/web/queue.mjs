@@ -1,7 +1,7 @@
-import {active,issue,createGraph,template,names,steps} from './graph.mjs';
-import {memory,pressure,parallel} from './capacity.mjs';
-import {$,toast,error,el,btn,icon} from './ui.mjs';
-import {deviceInfo} from './catalog.mjs';
+import {active,issue,createGraph,template,names,steps} from './graph.mjs?v=ce2428e45a8f';
+import {memory,pressure,parallel} from './capacity.mjs?v=b62927900a19';
+import {$,toast,error,el,btn,icon} from './ui.mjs?v=f62aa90d9e34';
+import {deviceInfo} from './catalog.mjs?v=ee86fe419c3a';
 const jsonPost=body=>({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
 const uuid=()=>crypto.randomUUID();
 const client=uuid();
@@ -159,7 +159,6 @@ export function queue(getState,show){
       const record={...compact(j),finished:Date.now(),file:{filename:file.filename,subfolder:file.subfolder||''}};
       storage.set('results',[record,...recentFiles().filter(x=>x.id!==j.id)].slice(0,250));
       show(record);
-      toast('Saved to ComfyUI / output / H3_Studio');
     }else if(j.stopping)toast('Generation stopped');
     persist();
     nextTime=Date.now()+(queued.length?(j.kind==='video'?4000:900):0);
@@ -187,7 +186,7 @@ export function queue(getState,show){
         const i=q.queue_pending.findIndex(x=>x[1]===j.id);
         if(i>=0){j.status='Queued · position '+(i+1);j.gone=0}
         else if(q.queue_running.some(x=>x[1]===j.id)){j.gone=0;if(Date.now()-(j.last||0)>30000)j.status='Generating'}
-        else if((j.gone=(j.gone||0)+1)>=4)return finish(j,null,'Job no longer in ComfyUI. Check History before resuming.');
+        else if((j.gone=(j.gone||0)+1)>=4)return finish(j,null,'Job no longer in ComfyUI. Check Library before resuming.');
       }else{j.status='Generating on GPU 2'}
       j.offline=false;
     }catch(e){

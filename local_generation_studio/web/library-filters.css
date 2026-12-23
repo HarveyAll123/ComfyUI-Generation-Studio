@@ -1,0 +1,59 @@
+/* The strip and expanded library share the active page, search and order. */
+#galleryView .galleryControls{
+  display:grid;grid-template-columns:auto minmax(130px,1fr) 154px auto auto;
+  align-items:center;gap:10px;flex:none
+}
+.libraryKinds{padding:3px;gap:2px;border-radius:11px}
+.libraryKinds button{gap:5px;height:32px;min-width:64px;padding-inline:11px}
+.libraryKinds button span{display:none;font-size:13px;line-height:1;color:var(--lime);font-weight:700}
+.libraryKinds button[aria-pressed=true] span{display:inline}
+.libraryKinds button[aria-pressed=true]{color:white;background:#2a2c30}
+.librarySearch,.librarySort{position:relative;min-width:0}
+.librarySearch>svg,.librarySort>i{
+  position:absolute;top:50%;transform:translateY(-50%);pointer-events:none;color:var(--muted)
+}
+.librarySearch>svg{left:11px;width:15px;height:15px}
+.librarySort>i{right:11px}
+.librarySort :is(i,svg){width:15px;height:15px}
+#galleryView :is(#filterHistory,#sortHistory){
+  display:block;height:38px;width:100%;max-width:none;border-radius:10px;border:1px solid #ffffff1c;
+  color:#eceef0;font-size:13px;transition:border-color .16s
+}
+#galleryView :is(#filterHistory,#sortHistory):hover{border-color:#ffffff40}
+#filterHistory{padding-left:34px}
+#filterHistory::placeholder{color:#96999f}
+#sortHistory{appearance:none;-webkit-appearance:none;background:#202225;padding:0 32px 0 12px}
+#resetHistory{padding:8px 5px}
+#resetHistory:enabled{color:var(--lime)}
+#galleryView #syncHistory{width:38px;height:38px}
+#libraryPages{
+  grid-column:1/-1;display:flex;justify-content:center;align-items:center;gap:12px;
+  font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums
+}
+#libraryPages button{width:30px;height:28px;border-radius:8px;background:#ffffff0b;color:white}
+#libraryPages :is(i,svg){width:15px;height:15px}
+#libraryPages button:enabled:hover{background:#ffffff1e}
+#prevHistory i,#rail button.stripPage:first-child i{transform:rotate(90deg)}
+#nextHistory i,#rail button.stripPage:last-child i{transform:rotate(-90deg)}
+#rail button.stripPage,#rail button.resetStrip{
+  padding:0 14px;flex:0 0 auto;color:var(--muted);font-size:12px;border:1px solid var(--edge)
+}
+#rail button.stripPage:last-child{flex-direction:row-reverse}
+#rail button.resetStrip{margin:auto;height:34px;border-radius:9px}
+#rail button:is(.stripPage,.resetStrip):hover{color:var(--lime);background:#242723}
+@media(max-width:830px){
+  #galleryView .galleryControls{grid-template-columns:minmax(0,1fr) auto 38px;gap:8px}
+  .libraryKinds{grid-column:1/-1}
+  .libraryKinds button{flex:1 1 0;min-width:0;padding-inline:3px}
+  .librarySearch{grid-column:1/3}
+  #syncHistory{grid-column:3;grid-row:2}
+  .librarySort{grid-column:1}
+  #resetHistory{grid-column:2/4}
+  #galleryView #galleryGrid{min-height:100px}
+}
+@media(max-height:580px){
+  #galleryView.workspace{max-height:96dvh;overflow:auto}
+  #galleryView .galleryControls,#galleryView .dialogHead{padding-block:8px}
+  #galleryView #galleryGrid{min-height:115px}
+}
+

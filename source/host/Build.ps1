@@ -51,7 +51,7 @@ try {
             (Get-Content -Raw -LiteralPath 'Studio.manifest').Replace('processorArchitecture="amd64"','processorArchitecture="*"') | Set-Content -LiteralPath $manifest -Encoding utf8
             $platform='anycpu'
         }
-        & $cs /nologo /t:winexe /optimize+ /codepage:65001 "/platform:$platform" "/win32manifest:$manifest" "/win32icon:$dir\Studio.ico" "/out:$dir\GenerationStudio.exe" /r:System.Drawing.dll /r:System.dll /r:System.Core.dll /r:System.Net.Http.dll /r:System.Web.Extensions.dll /r:System.Windows.Forms.dll "/r:$dir\Microsoft.Web.WebView2.Core.dll" "/r:$dir\Microsoft.Web.WebView2.WinForms.dll" Studio.cs
+        & $cs /nologo /t:winexe /optimize+ /codepage:65001 "/platform:$platform" "/win32manifest:$manifest" "/win32icon:$dir\Studio.ico" "/out:$dir\GenerationStudio.exe" /r:System.Drawing.dll /r:System.dll /r:System.Core.dll /r:System.Net.Http.dll /r:System.Web.Extensions.dll /r:System.Windows.Forms.dll "/r:$dir\Microsoft.Web.WebView2.Core.dll" "/r:$dir\Microsoft.Web.WebView2.WinForms.dll" Studio.cs ReadyPopup.cs
         if ($LASTEXITCODE -ne 0){throw "Could not build $arch"}
     }
 }finally{$zip.Dispose()}

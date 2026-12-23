@@ -1,6 +1,7 @@
 import { app } from "../../scripts/app.js";
 
 const url = new URL("./index.html", import.meta.url);
+url.searchParams.set('v',Date.now().toString(36));
 let panel;
 function launch() {
   if (!panel?.isConnected) {
@@ -10,12 +11,15 @@ function launch() {
     panel.style.cssText = "position:fixed;inset:0;margin:0;max-height:100dvh;max-width:100vw;width:100vw;height:100dvh;background:#0c0d0f;border:0;padding:0;color:white;overflow:hidden";
     const frame = document.createElement("iframe");
     frame.src = url.href;
+    frame.allowFullscreen = true;
     frame.title = "Image and video Studio";
     frame.style.cssText = "display:block;width:100%;height:100%;border:0";
     panel.append(frame);
     document.body.append(panel);
     window.addEventListener("message", e=>{
-      if (e.origin===location.origin && e.source===frame.contentWindow && e.data==="local-studio:close") panel.close();
+      if (e.origin!==location.origin || e.source!==frame.contentWindow) return;
+      if(e.data==="local-studio:close") panel.close();
+      if(e.data==="local-studio:open" && !panel.open) panel.showModal();
     });
     panel.addEventListener("close",()=>frame.contentWindow.postMessage("local-studio:pause",location.origin));
   }

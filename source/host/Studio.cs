@@ -42,7 +42,15 @@ internal static class Studio {
     [DllImport("user32.dll")] internal static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] internal static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")] internal static extern bool ShowWindowAsync(IntPtr h, int n);
+    [DllImport("user32.dll")] internal static extern bool ShowWindow(IntPtr h, int n);
     [DllImport("user32.dll")] internal static extern bool AllowSetForegroundWindow(int pid);
+    // Keep Windows' workspace coordinates intact across normal and maximized states.
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct Placement {
+        internal int length,flags,show,minX,minY,maxX,maxY,left,top,right,bottom;
+    }
+    [DllImport("user32.dll")] internal static extern bool GetWindowPlacement(IntPtr h,ref Placement placement);
+    [DllImport("user32.dll")] internal static extern bool SetWindowPlacement(IntPtr h,ref Placement placement);
 
     internal static void Log(string s) {
         if(!Verify)return;
@@ -218,8 +226,11 @@ internal sealed class StudioWindow : Form {
     readonly EventWaitHandle wake;
     Settings config;
     WebView2 browser;
+    ReadyPopup popup;
     CoreWebView2Environment engine;
     bool connecting,runtimeIssue,active;
+    bool fullscreen;
+    Studio.Placement windowed;
     string lastLaunched="";
     DateTime lastLaunch=DateTime.MinValue;
     DateTime lastProbe=DateTime.MinValue;
@@ -261,13 +272,53 @@ internal sealed class StudioWindow : Form {
         splash.SizeChanged+=delegate{LayoutSplash();};
         timer.Tick+=Tick;
         Shown+=delegate{timer.Start();LayoutSplash();Connect();};
-        FormClosing+=delegate{timer.Stop();stop.Cancel();};
+        FormClosing+=delegate{timer.Stop();stop.Cancel();ClearPopup();};
         FormClosed+=delegate{timer.Dispose();probe.Dispose();if(logo.Image!=null)logo.Image.Dispose();};
     }
     protected override void OnHandleCreated(EventArgs e){
         base.OnHandleCreated(e);
-        int darkTitle=1;
-        try{Studio.DwmSetWindowAttribute(Handle,20,ref darkTitle,sizeof(int));}catch{}
+        StyleFrame();
+    }
+    void FrameAttribute(int attribute,int value){
+        // Windows ignores unsupported DWM attributes on earlier releases.
+        Studio.DwmSetWindowAttribute(Handle,attribute,ref value,sizeof(int));
+    }
+    void StyleFrame(){
+        if(!IsHandleCreated||SystemInformation.HighContrast)return;
+        int color=ColorTranslator.ToWin32(dark);
+        FrameAttribute(20,1); // Immersive dark mode.
+        FrameAttribute(33,fullscreen?1:2); // Square fullscreen, rounded window.
+        FrameAttribute(34,fullscreen?-2:color); // Border.
+        FrameAttribute(35,color); // Caption.
+        FrameAttribute(36,ColorTranslator.ToWin32(Color.FromArgb(241,243,246)));
+    }
+    void SetFullscreen(bool enabled){
+        if(enabled==fullscreen||WindowState==FormWindowState.Minimized)return;
+        if(enabled){
+            windowed.length=Marshal.SizeOf(typeof(Studio.Placement));
+            if(!Studio.GetWindowPlacement(Handle,ref windowed))return;
+            var display=Screen.FromHandle(Handle);
+            WindowState=FormWindowState.Normal;
+            FormBorderStyle=FormBorderStyle.None;
+            Bounds=display.Bounds;
+        }else{
+            FormBorderStyle=FormBorderStyle.Sizable;
+            Studio.SetWindowPlacement(Handle,ref windowed);
+        }
+        fullscreen=enabled;
+        StyleFrame();
+    }
+    async void FullscreenMessage(WebView2 view,bool toggle){
+        if(closing||view!=browser)return;
+        try{
+            var core=view.CoreWebView2;
+            if(!LocalUrl(core.Source,true))return;
+            if(toggle&&!Studio.Verify){
+                SetFullscreen(!fullscreen);
+                view.Focus();
+            }
+            await core.ExecuteScriptAsync("window.dispatchEvent(new CustomEvent('studio-fullscreen',{detail:"+(fullscreen?"true":"false")+"}))");
+        }catch(InvalidOperationException){}catch(COMException){}
     }
     void ConfigureLabel(Label l,float size,FontStyle type,Color color){
         l.TextAlign=ContentAlignment.MiddleCenter;l.Font=new Font("Segoe UI",size,type);l.ForeColor=color;l.UseMnemonic=false;
@@ -308,6 +359,8 @@ internal sealed class StudioWindow : Form {
     }
     void Help(string title,string message,bool needRuntime=false){
         if(closing)return;
+        ClearPopup();
+        SetFullscreen(false);
         Studio.Log(title+" · "+message);
         connecting=false;active=false;runtimeIssue=needRuntime;
         if(Studio.Verify){Studio.ExitCode=2;BeginInvoke(new Action(Close));return;}
@@ -329,11 +382,46 @@ internal sealed class StudioWindow : Form {
     }
     void ActivateHere(){
         if(Studio.Verify||closing)return;
-        if(WindowState==FormWindowState.Minimized)WindowState=FormWindowState.Normal;
+        if(WindowState==FormWindowState.Minimized)Studio.ShowWindow(Handle,9); // SW_RESTORE preserves maximized state.
         Show();Activate();Studio.SetForegroundWindow(Handle);
+    }
+    void ClearPopup(){
+        if(popup==null)return;
+        var old=popup;
+        popup=null;
+        old.Close();
+    }
+    async void ReadyEvent(WebView2 view,string token){
+        if(closing||view!=browser||Studio.Verify)return;
+        try{
+            var core=view.CoreWebView2;
+            if(!LocalUrl(core.Source,true))return;
+            if(token==null){
+                await core.ExecuteScriptAsync("window.dispatchEvent(new Event('studio-ready-supported'))");
+                return;
+            }
+            ActivateHere();
+            view.Focus();
+            if(view!=browser||closing||!LocalUrl(core.Source,true))return;
+            string id=new JavaScriptSerializer().Serialize(token);
+            await core.ExecuteScriptAsync("window.dispatchEvent(new CustomEvent('studio-ready-click',{detail:"+id+"}))");
+        }catch(InvalidOperationException){}catch(COMException){}
+    }
+    void ReadyMessage(WebView2 view,string action){
+        if(closing||Studio.Verify||view!=browser)return;
+        if(action=="studio:ready-support"){ReadyEvent(view,null);return;}
+        ClearPopup();
+        if(action=="studio:clear-ready")return;
+        var next=ReadyPopup.Parse(action,Screen.FromHandle(Handle).WorkingArea,DeviceDpi);
+        if(next==null)return;
+        popup=next;
+        next.FormClosed+=delegate{if(popup==next)popup=null;};
+        next.OpenResult+=token=>ReadyEvent(view,token);
+        next.Show();
     }
     async void Connect(){
         if(connecting||closing)return;
+        ClearPopup();
         connecting=true;active=false;runtimeIssue=false;offlineCount=0;
         var token=stop.Token;
         try{
@@ -438,7 +526,10 @@ internal sealed class StudioWindow : Form {
         options.IsPasswordAutosaveEnabled=false;
         options.IsSwipeNavigationEnabled=false;
         view.AllowExternalDrop=true;
-        core.NavigationStarting+=(sender,e)=>{if(!LocalUrl(e.Uri,true))e.Cancel=true;};
+        core.NavigationStarting+=(sender,e)=>{
+            if(!LocalUrl(e.Uri,true))e.Cancel=true;
+            else if(view==browser)ClearPopup();
+        };
         core.FrameNavigationStarting+=(sender,e)=>e.Cancel=true;
         core.NewWindowRequested+=(sender,e)=>e.Handled=true;
         core.LaunchingExternalUriScheme+=(sender,e)=>e.Cancel=true;
@@ -446,7 +537,16 @@ internal sealed class StudioWindow : Form {
         core.AddWebResourceRequestedFilter("*",CoreWebView2WebResourceContext.All,CoreWebView2WebResourceRequestSourceKinds.All);
         core.WebResourceRequested+=(sender,e)=>{
             var raw=e.Request.Uri;
-            if(LocalUrl(raw,false)||raw.StartsWith("blob:"+Probe.Address(probe.Port)+"/",StringComparison.Ordinal)||raw.StartsWith("data:",StringComparison.OrdinalIgnoreCase)||raw==("ws://127.0.0.1:"+probe.Port+"/ws")||raw.StartsWith("ws://127.0.0.1:"+probe.Port+"/ws?",StringComparison.Ordinal))return;
+            if(LocalUrl(raw,false)){
+                var path=new Uri(raw).AbsolutePath;
+                if(path.StartsWith("/extensions/local_generation_studio/",StringComparison.Ordinal)&&
+                   (path.EndsWith(".html")||path.EndsWith(".mjs")||path.EndsWith(".js")||path.EndsWith(".css"))){
+                    e.Request.Headers.SetHeader("Cache-Control","no-cache");
+                    e.Request.Headers.SetHeader("Pragma","no-cache");
+                }
+                return;
+            }
+            if(raw.StartsWith("blob:"+Probe.Address(probe.Port)+"/",StringComparison.Ordinal)||raw.StartsWith("data:",StringComparison.OrdinalIgnoreCase)||raw==("ws://127.0.0.1:"+probe.Port+"/ws")||raw.StartsWith("ws://127.0.0.1:"+probe.Port+"/ws?",StringComparison.Ordinal))return;
             e.Response=engine.CreateWebResourceResponse(Stream.Null,403,"Blocked",String.Empty);
         };
         core.DownloadStarting+=(sender,e)=>{
@@ -454,9 +554,19 @@ internal sealed class StudioWindow : Form {
             if(!LocalUrl(e.DownloadOperation.Uri,false)||!Uri.TryCreate(e.DownloadOperation.Uri,UriKind.Absolute,out uri)||uri.AbsolutePath!="/api/view")e.Cancel=true;
         };
         core.WebMessageReceived+=(sender,e)=>{
-            if(browser!=view||!LocalUrl(e.Source,true)||!LocalUrl(core.Source,true))return;
+            if(closing||browser!=view||!LocalUrl(e.Source,true)||!LocalUrl(core.Source,true))return;
             string action;
             try{action=e.TryGetWebMessageAsString();}catch{return;}
+            if(action=="studio:fullscreen"||action=="studio:fullscreen-state"){
+                BeginInvoke(new Action(()=>FullscreenMessage(view,action=="studio:fullscreen")));
+                return;
+            }
+            // Process preview and privacy messages in order, without queuing stale thumbnails.
+            if(action=="studio:ready-support"||action=="studio:clear-ready"||
+               action!=null&&action.StartsWith("studio:ready:",StringComparison.Ordinal)){
+                ReadyMessage(view,action);
+                return;
+            }
             if(!closing)BeginInvoke(new Action(()=>HostAction(action)));
         };
         core.ProcessFailed+=(sender,e)=>{
@@ -483,12 +593,12 @@ internal sealed class StudioWindow : Form {
                 if(!ready){Help("Studio needs an update","Open Setup to check the installed Studio extension, then try again.");return;}
                 splash.Hide();view.BringToFront();view.Focus();connecting=false;active=true;
                 if(Studio.Verify){
-                    Studio.Log("APP_READY "+probe.Port+" "+await core.ExecuteScriptAsync("JSON.stringify({page:location.pathname,desktop:location.search,bridge:!!window.chrome.webview,models:document.querySelectorAll('#model option').length,modeButtons:document.querySelectorAll('[data-mode]').length})"));
+                    Studio.Log("APP_READY "+probe.Port+" "+await core.ExecuteScriptAsync("JSON.stringify({page:location.pathname,desktop:location.search,bridge:!!window.chrome.webview,privacy:!!document.getElementById('privacy'),models:document.querySelectorAll('#model option').length,modeButtons:document.querySelectorAll('[data-mode]').length})"));
                     Studio.ExitCode=0;BeginInvoke(new Action(Close));
                 }else if(lastLaunch>DateTime.UtcNow.AddMinutes(-3))ActivateHere();
             }catch(Exception ex){if(!closing&&view==browser)Help("Studio needs to reconnect",ex.Message);}
         };
-        core.Navigate(Probe.Address(probe.Port)+Studio.Page+"?desktop=1");
+        core.Navigate(Probe.Address(probe.Port)+Studio.Page+"?desktop=1&v="+Guid.NewGuid().ToString("N"));
     }
     async void Tick(object sender,EventArgs e){
         if(closing)return;

@@ -1,4 +1,4 @@
-"""List recent outputs from Studio's fixed save directory."""
+"""List Studio outputs. Only the full library requests the complete index."""
 import asyncio
 import heapq
 import os
@@ -13,7 +13,7 @@ def _plain(info, test):
     return test(info.st_mode) and not (getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
-def _recent():
+def _recent(full=False):
     import folder_paths
     output = folder_paths.get_output_directory()
     directory = os.path.join(output, FOLDER)
@@ -34,7 +34,9 @@ def _recent():
                     continue
                 total += 1
                 row = (info.st_mtime_ns, entry.name, "video" if suffix in VIDEOS else "image")
-                if len(recent) < 250:
+                if full:
+                    recent.append(row)
+                elif len(recent) < 250:
                     heapq.heappush(recent, row)
                 else:
                     heapq.heappushpop(recent, row)
@@ -54,5 +56,5 @@ def register():
     @PromptServer.instance.routes.get("/generation-studio/creations")
     async def creations(request):
         async with lock:
-            result = await asyncio.to_thread(_recent)
+            result = await asyncio.to_thread(_recent, request.query.get("all") == "1")
         return web.json_response(result, headers={"Cache-Control": "no-store"})

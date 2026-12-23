@@ -1,3 +1,5 @@
+import {describeReferences} from './descriptions.mjs?v=3d53b599060e';
+
 // All content stays in the user's ComfyUI. Only connected media enter a graph.
 export const modes={image:['text','edit'],video:['text','frames','omni']};
 export const models={image:['h3','qwen'],video:['h3','pika']};
@@ -30,18 +32,168 @@ export function active(s){
   if(guideMode(s))files.push(...s.guides);
   return files.filter(Boolean);
 }
-export function tags(s){
+const logRatio=ratio=>{
+  const [w,h]=ratio.split(':').map(Number);
+  return Math.log(w/h);
+};
+function promptRatio(text){
+  for(const [,a,b] of text.matchAll(/\b(\d{1,2})\s*[:x×]\s*(\d{1,2})\b/gi)){
+    if(ratios.includes(a+':'+b))return a+':'+b;
+  }
+  // "A portrait in a mountainous landscape" describes content, not framing.
+  if(/\bultra[- ]?wide\b/i.test(text))return '21:9';
+  if(/(?:^|[,;.!?]\s*)square\b(?=\s*(?:$|[,;.!?]))|\bsquare[- ](?:format|aspect|orientation|composition|crop|frame|canvas|image|photo|video|clip|post|layout|ratio)\b|\b(?:format|ratio|orientation|crop)\s*[:=]?\s*square\b/i.test(text.trim()))return '1:1';
+  if(/\b(?:vertical|portrait[- ](?:orientation|format|aspect|frame|layout|video|ratio)|(?:format|orientation|layout)\s*[:=]?\s*portrait)\b/i.test(text))return '9:16';
+  if(/\b(?:horizontal|widescreen|landscape[- ](?:orientation|format|aspect|frame|layout|video|ratio)|(?:format|orientation|layout)\s*[:=]?\s*landscape)\b/i.test(text))return '16:9';
+  // A publishing format is a weaker cue than an explicit ratio or orientation.
+  if(/\b(?:youtube\s+shorts?|instagram\s+reels?|tiktok|for\s+(?:shorts|reels?)|(?:shorts|reels?)[- ](?:format|video|clip|style))\b|(?:^|[,;]\s*)(?:shorts|reels?)\b(?=\s*(?:$|[,;.!?]))/i.test(text.trim()))return '9:16';
+}
+const secondWords='one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen'.split(' ');
+function promptSeconds(text){
+  // Ignore shutter speeds and unrelated numbers such as dates and pixel sizes.
+  for(const [,number,word] of text.matchAll(/(?:^|[^\w./-])(?:(\d{1,3}(?:\.\d+)?)\s*-?\s*(?:seconds?|secs?|s)|([a-z]+)[\s-]+(?:seconds?|secs?))\b/gi)){
+    const value=number?+number:secondWords.indexOf(word.toLowerCase())+1;
+    if(value>0)return value;
+  }
+}
+export function resolveAuto(s){
+  const result={ratio:s.ratio,seconds:s.seconds,ratioSource:'Manual',durationSource:'Manual'};
+  const video=s.kind==='video',text=s.prompt||'';
+  if(!video&&s.mode==='edit')return {...result,ratioSource:'Source image'};
+  if(!s.autoRatio&&!(video&&s.autoDuration))return result;
+  const files=active({...s,refs:s.refs??[],guides:s.guides??[]});
+  if(s.autoRatio){
+    const ratio=promptRatio(text);
+    const visual=files.find(f=>f.type!=='audio'&&Number.isFinite(f.width)&&f.width>0&&Number.isFinite(f.height)&&f.height>0);
+    if(ratio){
+      result.ratio=ratio;
+      result.ratioSource='Prompt';
+    }else if(visual){
+      const target=Math.log(visual.width/visual.height);
+      const distance=r=>Math.abs(logRatio(r)-target);
+      result.ratio=ratios.reduce((best,r)=>distance(r)<distance(best)?r:best);
+      result.ratioSource=visual===s.first?'First frame':visual===s.last?'Last frame':
+        s.guides?.includes(visual)?'Guide frame':'Visual reference';
+    }else{
+      result.ratio=video?'16:9':'1:1';
+      result.ratioSource=video?'Video default':'Image default';
+    }
+  }
+  if(!video||!s.autoDuration)return result;
+  const allowed=s.profile?.seconds?.length?[...s.profile.seconds].sort((a,b)=>a-b):
+    Array.from({length:s.model==='h3'?12:11},(_,i)=>i+(s.model==='h3'?4:5));
+  const requested=promptSeconds(text);
+  const clips=files.filter(f=>['video','audio'].includes(f.type)&&Number.isFinite(f.duration)&&f.duration>0);
+  const longest=clips.reduce((best,f)=>!best||f.duration>best.duration?f:best,null);
+  const target=requested??longest?.duration??5;
+  result.durationSource=requested?'Prompt':longest?longest.type==='audio'?'Audio reference':'Video reference':'Video default';
+  // Temporal compression rounds durations to whole blocks. Use the actual
+  // output frames to fit fractional clips without adding a full second.
+  const fps=s.profile?.fps||24;
+  const candidates=allowed.map(seconds=>({seconds,frames:frameCount({...s,seconds,ratio:result.ratio})}));
+  const fit=candidates.find(c=>c.frames>=target*fps-1e-6);
+  const chosen=fit||candidates.at(-1);
+  result.seconds=chosen.seconds;
+  if(!fit)result.durationSource='Model maximum';
+  if(guideMode(s)&&s.guides?.length){
+    const end=Math.max(...s.guides.map(g=>g.index))+(s.mode==='frames'&&s.last?2:1);
+    if(end>chosen.frames){
+      const extended=candidates.find(c=>c.frames>=end);
+      result.seconds=(extended||candidates.at(-1)).seconds;
+      result.durationSource=extended?'Guide frame':'Model maximum';
+    }
+  }
+  return result;
+}
+function referenceTags(s,friendly){
   const tags=new Map(),count={image:0,video:0,audio:0};
+  const alias=(type,i)=>'@'+({image:'Image',video:'Video',audio:'Audio'}[type])+'-'+i;
   for(const type of types){
     for(const item of s.refs.filter(x=>x.type===type)){
       const i=++count[type];
       const tag=s.profile?.tag==='image'?'image'+i:s.model.startsWith('qwen')?'<image'+i+'>':'<'+({image:'Picture',video:'Video',audio:'Audio'}[type])+' '+i+'>';
-      let values=s.profile?.tag==='source'?[]:[tag];
-      if(type==='video'&&item.sound)values.push('<Audio '+(++count.audio)+'>');
+      const values=s.profile?.tag==='source'?[]:[friendly?alias(type,i):tag];
+      if(type==='video'&&item.sound){
+        const j=++count.audio;
+        values.push(friendly?alias('audio',j):'<Audio '+j+'>');
+      }
       tags.set(item,values);
     }
   }
   return tags;
+}
+export const tags=s=>referenceTags(s,false);
+export const displayTags=s=>referenceTags(s,true);
+export const referenceAlias=/@(Image|Video|Audio)[_-]?(\d+)(?![\p{L}\p{M}\p{N}_@/\\-]|\.[\p{L}\p{N}_])/giu;
+function mapMentions(text,convert){
+  return text.replace(referenceAlias,(label,type,number,index)=>{
+    // Avoid lookbehind on older WebKit. Keep emails, handles and paths intact.
+    if(index&&/[\p{L}\p{M}\p{N}_.@+%/\\-]/u.test(text[index-1]))return label;
+    return convert('@'+type[0].toUpperCase()+type.slice(1).toLowerCase()+'-'+number);
+  });
+}
+export const normalizeMentions=text=>mapMentions(text,label=>label);
+// A file keeps its mentions when the user changes the source, removes a
+// different file, or inserts audio before an existing soundtrack.
+export function remapMentions(s,previous,replaced,replacement){
+  const next=displayTags(s),changes=new Map();
+  for(const [file,labels] of previous){
+    const current=next.get(file===replaced?replacement:file);
+    labels.forEach((tag,i)=>changes.set(tag.toLowerCase(),current?.[i]??'[Missing '+tag.slice(1)+']'));
+  }
+  return mapMentions(s.prompt,tag=>changes.get(tag.toLowerCase())??tag);
+}
+function aliasMap(s){
+  const map=new Map();
+  if(s.mode==='edit'||s.mode==='omni'){
+    const native=tags(s);
+    for(const [file,labels] of displayTags(s)){
+      labels.forEach((label,i)=>map.set(label.toLowerCase(),native.get(file)[i]));
+    }
+  }
+  return map;
+}
+const ordinals='first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth thirteenth fourteenth fifteenth sixteenth'.split(' ');
+const orderedRef=new RegExp('\\b('+ordinals.join('|')+'|last|\\d{1,2}(?:st|nd|rd|th))\\s+(photo|picture|image|video|audio|one)(?:\\s+clip)?\\b','gi');
+export function referencePlan(s){
+  const aliases=aliasMap(s);
+  const tagged=new Set(),ordered=new Set();
+  const byType=new Map();
+  for(const key of aliases.keys()){
+    const type=key.split('-')[0].slice(1);
+    byType.set(type,(byType.get(type)||0)+1);
+  }
+  // The encoders receive every attachment. Free descriptions stay with
+  // the model, including ambiguous phrases like "one" across media types.
+  const prompt=s.prompt.replace(orderedRef,(phrase,order,kind,index)=>{
+    order=order.toLowerCase();kind=kind.toLowerCase();
+    if(kind==='one'&&byType.size!==1)return phrase;
+    if(order==='second'){
+      const word=s.prompt.slice(0,index).match(/([\w-]+)\s*$/)?.[1]?.toLowerCase();
+      if(/\d$/.test(word)||secondWords.includes(word)||word?.endsWith('-'))return phrase;
+    }
+    const type=kind==='one'?[...byType.keys()][0]:/photo|picture/.test(kind)?'image':kind;
+    const n=order==='last'?byType.get(type):parseInt(order,10)||ordinals.indexOf(order)+1;
+    const tag='@'+type[0].toUpperCase()+type.slice(1)+'-'+n;
+    if(!aliases.has(tag.toLowerCase()))return phrase;
+    ordered.add(tag);
+    return aliases.get(tag.toLowerCase());
+  });
+  const groups=aliases.size?describeReferences(prompt,displayTags(s)):[];
+  let annotated=prompt;
+  for(let i=groups.length-1;i>=0;i--){
+    const {end,labels}=groups[i];
+    const native=labels.map(tag=>aliases.get(tag.toLowerCase()));
+    annotated=annotated.slice(0,end)+' ('+native.join(', ')+')'+annotated.slice(end);
+  }
+  const compiled=mapMentions(annotated,label=>{
+    const native=aliases.get(label.toLowerCase());
+    if(native)tagged.add(label);
+    return native??label;
+  });
+  const plan={prompt:compiled,tagged:[...tagged],ordered:[...ordered]};
+  if(groups.length)plan.described=groups;
+  return plan;
 }
 export function issue(s,checkPrompt=true){
   if(s.profile?(!s.profile.modes.includes(s.mode)||s.profile.id!==s.model||s.profile.kind!==s.kind):(!modes[s.kind]?.includes(s.mode)||!models[s.kind].includes(s.model)))return 'Open Models to check which files and modes are available.';
@@ -79,7 +231,14 @@ export function issue(s,checkPrompt=true){
   if(checkPrompt&&!s.prompt.trim())return 'Write a prompt or use an idea from the preview.';
   if(checkPrompt&&!s.random&&(!/^\d{1,15}$/.test(String(s.seed))||!Number.isSafeInteger(Number(s.seed))))return 'Use a fixed seed of 1–15 digits.';
   if(checkPrompt){
-    const known=new Set(edit||omni?Array.from(tags(s).values()).flat():[]);
+    if(/\[Missing (?:Image|Video|Audio)-\d+\]/i.test(s.prompt))return 'Replace the missing reference in your prompt with a current tag or delete it.';
+    const aliases=aliasMap(s),known=new Set(aliases.values());
+    let missing;
+    mapMentions(s.prompt,label=>{
+      if(!aliases.has(label.toLowerCase()))missing??=label;
+      return label;
+    });
+    if(missing)return 'Check '+missing+' in your prompt. Click a reference tag to insert its current number.';
     for(const tag of s.prompt.match(/<(?:Picture |Video |Audio |image)\d+>/g)||[]){
       if(!known.has(tag))return 'Check '+tag+' in your prompt. Click a reference tag to insert its current number.';
     }
@@ -89,6 +248,8 @@ export function issue(s,checkPrompt=true){
 export function createGraph(base,s,seed){
   const warning=issue(s);
   if(warning)throw Error(warning);
+  // Keep the user's editable prompt in display form, even in saved job state.
+  if(s.mode==='edit'||s.mode==='omni')s={...s,prompt:referencePlan(s).prompt};
   if(s.profile?.build)return s.profile.build(s,seed);
   const g=structuredClone(base);
   const weights=s.profile?.variants?.[s.mode];

@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import base64
 from http.client import HTTPException
 import json
 import os
 from pathlib import Path
+import re
+import secrets
 import shutil
 import stat
 import subprocess
@@ -64,6 +67,28 @@ def local_url(uri, port, paths=(STUDIO,)):
                 url.path in paths and not url.fragment)
     except (TypeError, ValueError):
         return False
+
+
+def ready_message(command):
+    """Accept only opaque click IDs and small inline JPEG previews."""
+    if len(command) > 180068:
+        return None
+    parts = command.split(":", 4)
+    if len(parts) != 5 or parts[:2] != ["studio", "ready"]:
+        return None
+    token, kind, encoded = parts[2:]
+    if (not re.fullmatch(r"[A-Za-z0-9-]{1,48}", token) or
+            kind not in ("image", "video") or len(encoded) > 180000):
+        return None
+    if not encoded:
+        return token, kind, None
+    try:
+        data = base64.b64decode(encoded, validate=True)
+    except ValueError:
+        return None
+    if not data.startswith(b"\xff\xd8\xff") or not data.endswith(b"\xff\xd9"):
+        return None
+    return token, kind, data
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -238,12 +263,18 @@ class Studio:
         self.online = False
         self.web = None
         self.closed = False
+        self.ready_window = None
+        self.ready_timer = None
         self.last_status = None
         self.window = Gtk.ApplicationWindow(application=app, title=NAME)
         self.window.set_wmclass("GenerationStudio", "GenerationStudio")
         self.window.set_default_size(1250, 810)
         self.window.set_size_request(780, 510)
         self.window.set_position(Gtk.WindowPosition.CENTER)
+        self.titlebar = Gtk.HeaderBar(title=NAME, show_close_button=True)
+        self.titlebar.set_name("studio-trim")
+        self.window.set_titlebar(self.titlebar)
+        self.window.connect("window-state-event", self.window_state_changed)
         if ICON.is_file():
             try:
                 self.window.set_icon_from_file(str(ICON))
@@ -259,6 +290,7 @@ class Studio:
 
     def destroy(self, *_):
         self.closed = True
+        self.clear_ready()
         self.sequence += 1
         self.app.quit()
 
@@ -271,9 +303,41 @@ class Studio:
             return True
         return False
 
+    def is_fullscreen(self):
+        native = self.window.get_window()
+        return bool(native and native.get_state() & Gdk.WindowState.FULLSCREEN)
+
+    def report_fullscreen(self):
+        if not self.closed and self.web is not None:
+            state = json.dumps(self.is_fullscreen())
+            self.send_event("window.dispatchEvent(new CustomEvent('studio-fullscreen',{detail:" + state + "}))")
+        return False
+
+    def window_state_changed(self, _window, event):
+        if event.changed_mask & Gdk.WindowState.FULLSCREEN:
+            self.titlebar.set_visible(not bool(event.new_window_state & Gdk.WindowState.FULLSCREEN))
+            self.report_fullscreen()
+        return False
+
+    def toggle_fullscreen(self):
+        if self.is_fullscreen():
+            self.window.unfullscreen()
+        else:
+            self.window.fullscreen()
+        # The window manager owns the transition. Recheck if it declined or
+        # coalesced a request and sent no window-state-event.
+        GLib.timeout_add(600, self.report_fullscreen)
+
     def build_cover(self):
         css = Gtk.CssProvider()
         css.load_from_data(b"""
+        #studio-trim { background: #141518; color: #e3e5e8; border: none;
+            border-bottom: 1px solid #282a2e; box-shadow: none; padding: 2px 8px; }
+        #studio-trim .title { font-size: 13px; font-weight: 600; text-shadow: none; }
+        #studio-trim button { background: transparent; color: #d8dce1; border: none;
+            box-shadow: none; text-shadow: none; border-radius: 7px; }
+        #studio-trim button:hover { background: #33363c; color: white; }
+        #studio-trim button.close:hover { background: #b33b4e; }
         #studio { background: #111214; color: #f3f4f6; }
         #title { font-size: 24px; font-weight: 600; }
         #message { color: #c4c7ce; font-size: 14px; }
@@ -281,6 +345,12 @@ class Studio:
             border-radius: 9px; padding: 8px 13px; box-shadow: none; text-shadow: none; }
         #studio button:hover { background: #34373e; }
         #studio button#primary { color: #161a0f; background: #d0fa65; font-weight: 600; }
+        #ready { background: #1b1d20; color: white; border: 1px solid #414448; }
+        #ready button { background: transparent; border: none; box-shadow: none; text-shadow: none;
+            border-radius: 7px; padding: 6px 9px; color: #f1f3f6; font-size: 14px; font-weight: 600; }
+        #ready button:hover { background: #303337; }
+        #ready #check { color: #cff874; font-size: 21px; }
+        #ready #dismiss { color: #bec2c8; font-size: 20px; }
         """)
         Gtk.StyleContext.add_provider_for_screen(self.window.get_screen(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         cover = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
@@ -313,6 +383,7 @@ class Studio:
     def show(self, title, message, *buttons, wait=True):
         if self.closed:
             return
+        self.clear_ready()
         self.online = False
         self.stack.set_visible_child_name("setup")
         self.title.set_text(title)
@@ -512,7 +583,7 @@ class Studio:
         try:
             if self.web is None:
                 self.create_view()
-            self.web.load_uri(f"http://127.0.0.1:{port}{STUDIO}?desktop=1&linux=1")
+            self.web.load_uri(f"http://127.0.0.1:{port}{STUDIO}?desktop=1&linux=1&v={secrets.token_hex(8)}")
             GLib.timeout_add_seconds(35, self.load_timeout, self.sequence)
         except (AttributeError, RuntimeError, GLib.Error) as error:
             self.view_error(str(error))
@@ -541,6 +612,9 @@ class Studio:
         return True
 
     def load_changed(self, web, event):
+        if event == WebKit2.LoadEvent.STARTED:
+            self.clear_ready()
+            self.online = False
         if (not self.closed and event == WebKit2.LoadEvent.FINISHED and
                 local_url(web.get_uri(), self.port)):
             self.test_ready(self.sequence, time.monotonic() + 15)
@@ -579,14 +653,112 @@ class Studio:
         else:
             self.view_error("The Studio scripts did not start. Update WebKitGTK and rerun Setup, then restart your ComfyUI build.")
 
-    def bridge(self, _manager, result):
+    def send_event(self, script):
+        if self.closed or not local_url(self.web.get_uri(), self.port):
+            return
+        if hasattr(self.web, "evaluate_javascript"):
+            self.web.evaluate_javascript(script, -1, None, None, None, None, None)
+        else:
+            self.web.run_javascript(script, None, None, None)
+
+    def clear_ready(self, *_):
+        if self.ready_timer is not None:
+            GLib.source_remove(self.ready_timer)
+            self.ready_timer = None
+        if self.ready_window is not None:
+            self.ready_window.destroy()
+            self.ready_window = None
+
+    def expire_ready(self):
+        self.ready_timer = None
+        self.clear_ready()
+        return False
+
+    def click_ready(self, _button, popup, token):
+        if self.ready_window is not popup:
+            return
+        self.clear_ready()
         if self.closed or not self.online or not local_url(self.web.get_uri(), self.port):
+            return
+        self.window.deiconify()
+        self.window.present()
+        self.web.grab_focus()
+        self.send_event("window.dispatchEvent(new CustomEvent('studio-ready-click',{detail:" +
+                        json.dumps(token) + "}))")
+
+    def show_ready(self, token, kind, jpeg):
+        self.clear_ready()
+        popup = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
+        popup.set_name("ready")
+        popup.set_title(NAME)
+        popup.set_decorated(False)
+        popup.set_resizable(False)
+        popup.set_type_hint(Gdk.WindowTypeHint.NOTIFICATION)
+        popup.set_skip_taskbar_hint(True)
+        popup.set_skip_pager_hint(True)
+        popup.set_focus_on_map(False)
+        popup.set_accept_focus(False)
+        popup.set_keep_above(True)
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        row.set_border_width(7)
+        popup.add(row)
+        open_result = Gtk.Button()
+        open_result.connect("clicked", self.click_ready, popup, token)
+        content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        content.set_size_request(176, 48)
+        open_result.add(content)
+        if jpeg:
+            from gi.repository import GdkPixbuf
+            try:
+                memory = Gio.MemoryInputStream.new_from_bytes(GLib.Bytes.new(jpeg))
+                image = GdkPixbuf.Pixbuf.new_from_stream_at_scale(memory, 48, 48, True, None)
+                content.pack_start(Gtk.Image.new_from_pixbuf(image), False, False, 0)
+            except GLib.Error:
+                pass
+        check = Gtk.Label(label="✓")
+        check.set_name("check")
+        content.pack_start(check, False, False, 0)
+        content.pack_start(Gtk.Label(label=kind.capitalize() + " ready"), False, False, 0)
+        row.pack_start(open_result, True, True, 0)
+        dismiss = Gtk.Button(label="×")
+        dismiss.set_name("dismiss")
+        dismiss.set_tooltip_text("Dismiss")
+        dismiss.connect("clicked", self.clear_ready)
+        row.pack_start(dismiss, False, False, 0)
+        row.show_all()
+        monitor = self.window.get_display().get_monitor_at_window(self.window.get_window())
+        if monitor:
+            area = monitor.get_workarea()
+            # An unmapped top-level window can report zero size. The visible
+            # content already has its natural size before the first frame.
+            _, size = row.get_preferred_size()
+            popup.move(area.x + area.width - size.width - 22, area.y + area.height - size.height - 22)
+        self.ready_window = popup
+        popup.show()
+        self.ready_timer = GLib.timeout_add(7000, self.expire_ready)
+
+    def bridge(self, _manager, result):
+        if self.closed or not local_url(self.web.get_uri(), self.port):
             return
         value = result.get_js_value()
         if not value.is_string():
             return
         command = value.to_string()
-        if command == "studio:models":
+        if command == "studio:fullscreen-state":
+            self.report_fullscreen()
+        elif command == "studio:ready-support":
+            self.send_event("window.dispatchEvent(new Event('studio-ready-supported'))")
+        elif command == "studio:clear-ready":
+            self.clear_ready()
+        elif not self.online:
+            return
+        elif command == "studio:fullscreen":
+            self.toggle_fullscreen()
+        elif command.startswith("studio:ready:"):
+            notice = ready_message(command)
+            if notice:
+                self.show_ready(*notice)
+        elif command == "studio:models":
             self.show_models()
         elif command == "studio:setup":
             self.setup()

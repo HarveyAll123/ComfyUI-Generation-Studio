@@ -1,0 +1,133 @@
+import {$,el,icon} from './ui.mjs?v=f62aa90d9e34';
+import {displayTags,normalizeMentions} from './graph.mjs?v=ce2428e45a8f';
+
+const key=text=>text.toLowerCase().replace(/[-_]/g,'');
+function partial(t){
+  if(t.selectionStart!==t.selectionEnd)return null;
+  const head=t.value.slice(0,t.selectionStart);
+  const token=head.match(/(?:^|[^\p{L}\p{M}\p{N}_.@+%/\\-])(@[\w-]*)$/u)?.[1];
+  if(!token)return null;
+  return {start:head.length-token.length,end:head.length,token};
+}
+
+// Approximate caret position in the textarea, accounting for line wrap and scroll.
+function caret(t,end){
+  const rect=t.getBoundingClientRect(),style=getComputedStyle(t);
+  const mirror=el('div'),marker=el('span','','\u200b');
+  mirror.style.cssText='position:fixed;visibility:hidden;white-space:pre-wrap;overflow-wrap:break-word;left:0;top:0;';
+  for(const name of ['font','letterSpacing','lineHeight','padding','tabSize'])mirror.style[name]=style[name];
+  mirror.style.width=t.clientWidth+'px';
+  mirror.append(document.createTextNode(t.value.slice(0,end)),marker);
+  document.body.append(mirror);
+  const y=rect.top+marker.offsetTop-t.scrollTop,x=rect.left+marker.offsetLeft;
+  mirror.remove();
+  return {x,y:Math.max(rect.top,Math.min(y,rect.bottom-18)),h:parseFloat(style.lineHeight)||21};
+}
+export function referenceMenu(getState,hidden){
+  const t=$('prompt'),popup=el('div'),list=el('div','mentionItems');
+  popup.id='mentions';popup.hidden=true;
+  list.id='mentionOptions';list.setAttribute('role','listbox');list.setAttribute('aria-label','Attached references');
+  const header=el('div','mentionHeader');
+  header.append(el('strong','','References'),el('span','','↑ ↓   Navigate   ·   Enter   Select'));
+  popup.append(header,list);document.body.append(popup);
+  t.setAttribute('aria-autocomplete','list');t.setAttribute('aria-controls',list.id);
+  t.setAttribute('aria-haspopup','listbox');
+  let choices=[],index=0;
+  function close(){
+    popup.hidden=true;list.replaceChildren();choices=[];index=0;
+    t.removeAttribute('aria-activedescendant');
+  }
+  function position(){
+    if(popup.hidden)return;
+    const {x,y,h}=caret(t,t.selectionStart);
+    const below=innerHeight-y-h-14,above=y-14;
+    const up=below<Math.min(272,popup.scrollHeight)&&above>below;
+    list.style.maxHeight=Math.max(48,Math.min(226,(up?above:below)-40))+'px';
+    const right=Math.min(innerWidth-10,t.getBoundingClientRect().right);
+    popup.style.left=Math.max(10,Math.min(x-8,right-popup.offsetWidth))+'px';
+    popup.style.top=Math.max(6,up?y-popup.offsetHeight-7:y+h+7)+'px';
+  }
+  function highlight(i,scroll=true){
+    index=(i+choices.length)%choices.length;
+    const active=list.children[index];
+    for(const item of list.children)item.setAttribute('aria-selected',String(item===active));
+    t.setAttribute('aria-activedescendant',active.id);
+    if(scroll)active.scrollIntoView({block:'nearest'});
+  }
+  function insert(tag){
+    const pending=partial(t);
+    let start=t.selectionStart,end=t.selectionEnd;
+    if(pending&&key(tag).startsWith(key(pending.token)))start=pending.start;
+    const before=start&&/[\p{L}\p{N}_]/u.test(t.value[start-1])?' ':'';
+    const after=/^[\s.,!?:;)\]}]/.test(t.value.slice(end))?'':' ';
+    close();t.focus({preventScroll:true});
+    t.setRangeText(before+tag+after,start,end,'end');
+    t.dispatchEvent(new Event('input',{bubbles:true}));
+  }
+  function update(){
+    const s=getState(),pending=partial(t);
+    close();
+    if(!pending||!s||!['edit','omni'].includes(s.mode)||s.profile.tag==='source')return;
+    const query=key(pending.token);
+    for(const [file,aliases] of displayTags(s)){
+      for(const tag of aliases){
+        if(key(tag).startsWith(query))choices.push({file,tag});
+      }
+    }
+    if(!choices.length&&query!=='@')return;
+    for(const [i,{file,tag}] of choices.entries()){
+      const item=el('button','mentionOption'),thumb=el('span','mentionThumb');
+      item.type='button';item.tabIndex=-1;item.id='mention-'+i;item.setAttribute('role','option');
+      const type=tag.startsWith('@Audio')?'audio':file.type;
+      if(hidden()||type==='audio')thumb.append(icon(type));
+      else{
+        const m=el(type==='image'?'img':'video');
+        if(type==='image')m.alt='';
+        else{m.muted=true;m.playsInline=true;m.preload='metadata'}
+        m.src=file.url;thumb.append(m);
+      }
+      const label=el('span','mentionLabel');
+      const nickname=file.nickname?.trim();
+      label.append(el('b','',tag),el('bdi','',nickname?nickname+' · '+file.file.name:file.file.name));
+      const role=s.mode==='edit'&&file===s.refs[0]?'Source':type==='audio'&&file.type==='video'?'Clip audio':type;
+      item.append(thumb,label,el('small','',role));
+      item.onpointermove=()=>highlight(i,false);
+      item.onclick=()=>insert(tag);list.append(item);
+    }
+    if(!choices.length)list.append(el('p','','Attach a reference to mention it here.'));
+    popup.hidden=false;list.scrollTop=0;position();
+    if(choices.length)highlight(0,false);
+  }
+  t.addEventListener('input',e=>{if(!e.isComposing)update()});
+  t.addEventListener('paste',e=>{
+    const text=e.clipboardData?.getData('text/plain');
+    if(!text)return;
+    // Include adjacent characters in boundary checks for a mid-word paste.
+    const left=t.value.slice(Math.max(t.selectionStart-1,0),t.selectionStart);
+    const right=t.value.slice(t.selectionEnd,t.selectionEnd+2);
+    const result=normalizeMentions(left+text+right);
+    const canonical=result.slice(left.length,result.length-right.length);
+    if(text===canonical)return;
+    e.preventDefault();
+    t.setRangeText(canonical,t.selectionStart,t.selectionEnd,'end');
+    t.dispatchEvent(new Event('input',{bubbles:true}));close();
+  });
+  t.addEventListener('keydown',e=>{
+    if(popup.hidden||e.isComposing)return;
+    if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close();return}
+    if(!choices.length||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey)return;
+    if(e.key==='ArrowDown'||e.key==='ArrowUp'){
+      e.preventDefault();highlight(index+(e.key==='ArrowDown'?1:-1));
+    }else if(e.key==='Enter'||e.key==='Tab'){
+      e.preventDefault();insert(choices[index].tag);
+    }else if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key))close();
+  });
+  popup.onmousedown=e=>e.preventDefault();
+  t.addEventListener('blur',close);
+  t.addEventListener('pointerdown',close);
+  t.addEventListener('scroll',position);
+  $('controls').addEventListener('scroll',position);
+  window.addEventListener('resize',position);
+  window.addEventListener('scroll',position);
+  return {close,insert};
+}

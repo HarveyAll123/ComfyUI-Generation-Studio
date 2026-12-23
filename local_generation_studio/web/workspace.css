@@ -85,5 +85,5 @@ dialog.workspace::backdrop{background:#08090ccd;backdrop-filter:blur(10px);anima
 @media(max-height:780px){.stripHead{margin-top:11px}.motion:not(.folded) .stripHead{margin-bottom:6px}}
 @media(max-width:1040px){.stripHead>div{gap:14px}#gallery span{display:none}}
 @media(max-width:760px){#stage{min-height:0}.stripHead>div{gap:12px}.stripHead button{font-size:12px}.stripHead .shelfTools{gap:5px}.shelfTools button{padding:0 7px}#galleryGrid{grid-template-columns:repeat(2,minmax(0,1fr));padding:6px 16px 20px;gap:10px}.galleryControls,.dialogHead{padding:14px 16px}#galleryGrid .creation span{font-size:12px;padding:24px 9px 7px}.creation small{font-size:10px}}
-@media(max-width:480px){#toggleShelf span,#historyCount{display:none}}
+@media(max-width:480px){#historyCount{display:none}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after,*::backdrop{animation:none!important;transition:none!important;scroll-behavior:auto!important}}

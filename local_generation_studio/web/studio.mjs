@@ -1,14 +1,45 @@
-import {models,names,modes,frameCount,dimensions,steps,issue,guideMode,active,soundOut} from './graph.mjs';
-import {library,bridge} from './library.mjs';
-import {el,btn,$,icon,check,error,toast,select,badge,ideas} from './ui.mjs';
-import {mediaTools} from './media.mjs';
-import {historyPanel,label} from './history.mjs';
-import {queue,view} from './queue.mjs';
+import {models,names,modes,ratios,resolveAuto,frameCount,dimensions,steps,issue,guideMode,active,soundOut} from './graph.mjs?v=ce2428e45a8f';
+import {library,bridge} from './library.mjs?v=123504f6dc06';
+import {el,btn,$,icon,check,error,toast,select,badge,ideas} from './ui.mjs?v=f62aa90d9e34';
+import {mediaTools} from './media.mjs?v=a3385325dc35';
+import {historyPanel,label} from './history.mjs?v=08bb8604d766';
+import {queue,view,storage,recentFiles} from './queue.mjs?v=5f2dd6eb71d9';
+import {completionNotices} from './notifications.mjs?v=f746b8ce5a26';
 
 const embedded=window.parent!==window;
+const fullscreen=$('fullscreen');
+let nativeScreen=false,full=false;
+function updateScreen(enabled){
+  full=enabled;
+  const label=full?'Exit full screen':'Full screen';
+  fullscreen.hidden=false;
+  fullscreen.title=label+' (F11)';
+  fullscreen.setAttribute('aria-label',label);
+  fullscreen.setAttribute('aria-pressed',String(full));
+  fullscreen.replaceChildren(icon(full?'windowed':'fullscreen'));
+}
+window.addEventListener('studio-fullscreen',event=>{
+  if(typeof event.detail!=='boolean')return;
+  nativeScreen=true;updateScreen(event.detail);
+});
+document.addEventListener('fullscreenchange',()=>{
+  if(!nativeScreen)updateScreen(!!document.fullscreenElement);
+});
+async function toggleScreen(){
+  if(nativeScreen){bridge('fullscreen');return}
+  try{
+    if(document.fullscreenElement)await document.exitFullscreen();
+    else await document.documentElement.requestFullscreen();
+  }catch{toast('Full screen is unavailable in this window.')}
+}
+fullscreen.onclick=toggleScreen;
+if(!bridge('fullscreen-state')&&document.fullscreenEnabled)updateScreen(!!document.fullscreenElement);
 const states=new Map(), lastMode={image:'text',video:'text'}, lastModel={image:'h3',video:'h3'};
 let s,idea=0,preview,previewKind,inventory={ready:[],entries:[],hw:{}},audioPref=true;
-const media=mediaTools(()=>s,refresh,insert,zoom);
+const media=mediaTools(()=>s,refresh,zoom,updateAuto);
+let privacy=!!storage.get('privacy',false),concealed=privacy||!!storage.get('hideResult',false);
+let selectedResult=null;
+const notices=completionNotices(openCompletion);
 const supported=(kind,mode)=>inventory.ready.filter(p=>p.kind===kind&&(!mode||p.modes.includes(mode)));
 const entry=(kind,id)=>supported(kind).find(p=>p.id===id);
 function adopt(data,initial){
@@ -39,7 +70,7 @@ function choose(kind,mode,model){
   const key=kind+'-'+mode;
   if(!states.has(key)){
     const hw=inventory.hw,compact=hw.device==='cpu'||!!hw.vram&&hw.vram<16*1073741824;
-    states.set(key,{kind,mode,model,ratio:kind==='video'?'16:9':'1:1',seconds:5,draft:compact,
+    states.set(key,{kind,mode,model,autoRatio:mode!=='edit',autoDuration:kind==='video',ratio:kind==='video'?'16:9':'1:1',seconds:5,draft:compact,
       steps:mode==='omni'?25:50,pixels:compact?1024:2048,editResolution:0,random:true,seed:1,
       refs:[],guides:[],first:null,last:null,detail:false,prompt:'',denoise:0.65});
   }
@@ -69,6 +100,7 @@ function press(button,yes){button.classList.toggle('active',yes);button.setAttri
 const titles={text:'Text',edit:'Edit image',frames:'Frames',omni:'Omni'};
 function refresh(){
   if(!s)return;
+  Object.assign(s,resolveAuto(s));
   error();
   const video=s.kind==='video',h3=s.model==='h3',edit=s.mode==='edit';
   for(const b of document.querySelectorAll('button[data-kind]'))press(b,b.dataset.kind===s.kind);
@@ -92,9 +124,10 @@ function refresh(){
     ar.title=s.profile.audio?'Include a soundtrack in the exported video. Reference sound is separate.':s.profile.audioIssue?'Missing '+s.profile.audioIssue:'This workflow has no audio output.';
   }
   $('promptLabel').textContent=edit?'Edit instructions':'Prompt';
-  $('prompt').placeholder=edit?'Describe what should change and what should stay the same…':s.mode==='omni'?'Describe the scene using the reference tags below…':video?(soundOut(s)?'Describe the scene, movement, camera angle and sounds…':'Describe the scene, movement and camera angle…'):'Describe your image, including the subject, lighting and style…';
+  $('prompt').placeholder=edit?'Describe what should change and what should stay the same…':s.mode==='omni'?'Describe the scene and any references, or type @ to pick a file…':video?(soundOut(s)?'Describe the scene, movement, camera angle and sounds…':'Describe the scene, movement and camera angle…'):'Describe your image, including the subject, lighting and style…';
   $('generate').dataset.kind=edit?'edit':s.kind;
   $('generate').dispatchEvent(new Event('sync-label'));
+  if($('prompt').value!==s.prompt)$('prompt').value=s.prompt;
   media.show(s);settings();count();
   $('random').checked=s.random;$('seed').hidden=s.random;$('seed').value=s.seed;
 }
@@ -105,10 +138,14 @@ function settings(){
     area.append(select(name,id,opts,value,v=>{change(v);refresh();error(issue(s,false))},symbol,wide));
   }
   if(s.mode!=='edit'){
-    const ratios=['1:1','16:9','9:16','4:3','3:4','3:2','2:3','21:9'];
-    setting('Aspect ratio','ratio',ratios.map(r=>[r,r]),s.ratio,v=>s.ratio=v,'aspect');
+    const auto=resolveAuto({...s,autoRatio:true,autoDuration:video});
+    setting('Aspect ratio','ratio',[['auto','Auto · '+auto.ratio],...ratios.map(r=>[r,r])],s.autoRatio?'auto':s.ratio,
+      v=>{s.autoRatio=v==='auto';if(!s.autoRatio)s.ratio=v},s.autoRatio?'spark':'aspect');
+    $('ratio').title='Auto uses the prompt, then the first visual reference. Current suggestion from '+auto.ratioSource.toLowerCase()+'.';
     if(video){
-      setting('Duration','duration',s.profile.seconds.map(n=>[n,n+' second'+(n===1?'':'s')]),s.seconds,v=>s.seconds=+v,'clock');
+      setting('Duration','duration',[['auto','Auto · '+auto.seconds+' s'],...s.profile.seconds.map(n=>[n,n+' second'+(n===1?'':'s')])],
+        s.autoDuration?'auto':s.seconds,v=>{s.autoDuration=v==='auto';if(!s.autoDuration)s.seconds=+v},s.autoDuration?'spark':'clock');
+      $('duration').title='Auto uses the prompt, then the longest reference clip. Current suggestion from '+auto.durationSource.toLowerCase()+'.';
       setting('Resolution','res',[[0,'Native'],[1,'Draft']],+s.draft,v=>s.draft=!!+v,'image',!h3);
       if(h3)setting('Quality','quality',[[16,'Quick · 16'],[25,'Balanced · 25'],[50,'Fine · 50']],s.steps,v=>s.steps=+v,'layers');
     }else{
@@ -116,11 +153,26 @@ function settings(){
       setting('Resolution','res',sizes.map(n=>[n,n===512?'512 px':n===1536?'1.5K':n/1024+'K']),s.pixels,v=>s.pixels=+v,'image');
     }
     const foot=el('div','formfoot');
-    foot.append(el('span','',dimensions(s).join(' × ')),el('span','',video?frameCount(s)+' frames · '+s.profile.fps+' fps':'PNG'));area.append(foot);
-  }else if(s.profile.tag==='source')setting('Edit strength','denoise',[[0.35,'Subtle'],[0.65,'Balanced'],[0.85,'Strong']],s.denoise,v=>s.denoise=+v,'sliders',true);
-  else if(s.profile.tag==='image')area.append(el('div','sub wide','The first picture sets the aspect ratio. Klein uses an approximately 1 MP canvas.'));
-  else if(!h3)setting('Edit resolution','editRes',[[0,'Match source'],[1024,'1K · Reduced memory'],[2048,'2K · Detailed']],s.editResolution,v=>s.editResolution=+v,'image',true);
-  else area.append(el('div','sub wide','The edit follows the source aspect ratio. The short edge is sized to 1024–2048 px.'));
+    foot.append(el('span','',dimensions(s).join(' × ')),el('span','',video?frameCount(s)+' frames · '+s.profile.fps+' fps · '+(frameCount(s)/s.profile.fps).toFixed(2)+' s':'PNG'));area.append(foot);
+    if(s.autoRatio||s.autoDuration){
+      const hints=[];
+      if(s.autoRatio)hints.push('Ratio · '+s.ratioSource);
+      if(s.autoDuration)hints.push('Duration · '+s.durationSource);
+      const hint=el('div','wide autoHint');
+      hint.setAttribute('aria-live','polite');
+      hint.append(icon('spark'),el('span','',hints.join('   /   ')));
+      area.append(hint);
+    }
+  }else{
+    const source=s.refs[0],size=source?.width?' · '+source.width+' × '+source.height:'';
+    const match=el('div','wide autoHint');
+    match.append(icon('spark'),el('span','','Aspect ratio · Auto · Match source'+size));
+    area.append(match);
+    if(s.profile.tag==='source')setting('Edit strength','denoise',[[0.35,'Subtle'],[0.65,'Balanced'],[0.85,'Strong']],s.denoise,v=>s.denoise=+v,'sliders',true);
+    else if(s.profile.tag==='image')area.append(el('div','sub wide','Klein uses an approximately 1 MP canvas.'));
+    else if(!h3)setting('Edit resolution','editRes',[[0,'Match source'],[1024,'1K · Reduced memory'],[2048,'2K · Detailed']],s.editResolution,v=>s.editResolution=+v,'image',true);
+    else area.append(el('div','sub wide','The short edge of the edit is sized to 1024–2048 px.'));
+  }
   if(s.mode==='omni'){
     advanced.append(check('Maximize picture detail',s.detail,v=>{s.detail=v;updateWarning()}),el('div','fine','Preserves up to 2048 px on the short edge. Uses more memory and can take much longer.'));
   }
@@ -138,8 +190,22 @@ function count(){
   const n=s.prompt.length;$('count').textContent=n+' character'+(n===1?'':'s');$('clear').disabled=!n;
 }
 $('model').onchange=e=>choose(s.kind,s.mode,e.target.value);
-$('prompt').oninput=()=>{s.prompt=$('prompt').value;count();error()};
-$('clear').onclick=()=>{s.prompt=$('prompt').value='';count();error();$('prompt').focus()};
+function updateAuto(){
+  if(s.mode==='edit')return;
+  const next=resolveAuto(s);
+  // Keep the Auto choice current in the menu even when a manual value is selected.
+  const suggestion=resolveAuto({...s,autoRatio:true,autoDuration:s.kind==='video'});
+  if(!s.autoRatio)$('ratio').options[0].text='Auto · '+suggestion.ratio;
+  if(s.kind==='video'&&!s.autoDuration)$('duration').options[0].text='Auto · '+suggestion.seconds+' s';
+  const timeline=next.seconds!==s.seconds&&guideMode(s);
+  if(Object.keys(next).some(k=>s[k]!==next[k])){
+    Object.assign(s,next);
+    settings();
+    if(timeline)media.timeline(s);
+  }
+}
+$('prompt').oninput=()=>{s.prompt=$('prompt').value;count();error();media.referenceHint(s);updateAuto()};
+$('clear').onclick=()=>{$('prompt').value='';$('prompt').oninput();$('prompt').focus()};
 $('random').onchange=e=>{s.random=e.target.checked;$('seed').hidden=s.random;error()};
 $('seed').oninput=e=>{s.seed=e.target.value;error()};
 function insert(text){
@@ -151,15 +217,21 @@ function insert(text){
 function useIdea(){
   if(!s){catalog.open();return}
   const item=ideas[idea];
-  const ref=({picture:'<Picture 1>',qwen:'<image1>',image:'image1',source:'the original picture'})[s.profile.tag];
+  const ref=s.profile.tag==='source'?'the original picture':'@Image-1';
   const motion=soundOut(s)?item[4]:item[4].split('.')[0]+'.';
   const text=s.mode==='edit'?'In '+ref+', preserve the main subject, its proportions and pose. Restyle the background and lighting to match this scene. '+item[3]:
-    s.mode==='omni'?'Use '+(s.refs.some(r=>r.type==='image')||!s.refs.some(r=>r.type==='video')?'<Picture 1>':'<Video 1>')+' as the visual reference. Preserve the subject’s appearance. '+item[3]+' '+motion:
+    s.mode==='omni'?'Use '+(s.refs.some(r=>r.type==='image')||!s.refs.some(r=>r.type==='video')?'@Image-1':'@Video-1')+' as the visual reference. Preserve the subject’s appearance. '+item[3]+' '+motion:
     item[3]+(s.kind==='video'?' '+motion:'');
   if(s.prompt.trim()){$('prompt').selectionStart=$('prompt').selectionEnd=s.prompt.length;insert('\n'+text)}
   else insert(text);
 }
-$('idea').onclick=()=>{if(s.prompt.trim())selectIdea((idea+1)%ideas.length);useIdea()};
+$('idea').onclick=()=>{
+  if(s.prompt.trim()){
+    const next=(idea+1)%ideas.length;
+    if(concealed||privacy)idea=next;else selectIdea(next);
+  }
+  useIdea();
+};
 $('use').onclick=useIdea;
 function displayMedia(url,kind,art=false){
   const x=el(kind==='image'?'img':kind,art?'art':'');
@@ -173,8 +245,10 @@ function zoom(url,kind){
 function pause(){for(const a of document.querySelectorAll('video,audio'))a.pause()}
 $('zoom').querySelector('button').onclick=()=>$('zoom').close();
 $('zoom').onclose=()=>{$('zoom').querySelector('div').replaceChildren()};
-$('expand').onclick=()=>zoom(preview,previewKind);
+$('expand').onclick=()=>{if(!concealed)zoom(preview,previewKind)};
 function selectIdea(i){
+  if(concealed||privacy)return;
+  selectedResult=null;
   idea=i;preview='./art/'+ideas[i][0]+'.svg';previewKind='image';
   $('shot').classList.remove('result');$('actions').hidden=true;
   $('visual').replaceChildren(displayMedia(preview,'image',true));
@@ -198,7 +272,7 @@ async function reuse(r,kind){
     $('prompt').focus();
   }catch{toast('Could not read this creation from the ComfyUI output folder.')}
 }
-function showResult(r){
+function renderResult(r){
   preview=view(r.file);previewKind=r.kind;
   const x=displayMedia(preview,previewKind);
   x.onerror=()=>toast('Preview unavailable. Check the original file in the output folder.');
@@ -208,14 +282,130 @@ function showResult(r){
   if(r.kind==='image')a.append(btn('Edit',()=>reuse(r,'image'),'','image'),btn('Animate',()=>reuse(r,'video'),'','video'));
   if(r.seed!=null)a.append(btn('Use seed',()=>{if(!s){catalog.open();return} s.seed=r.seed;s.random=false;$('advanced').open=true;refresh();toast('Fixed seed set for this mode.')}));
   a.append(dl);
-  history.update('recent',r);
+  return x;
 }
+function clearZoom(){
+  const dialog=$('zoom');
+  if(dialog.open)dialog.close();
+  dialog.querySelector('div').replaceChildren();
+}
+function paint(){
+  pause();clearZoom();
+  const stage=$('stage');
+  stage.classList.toggle('private',privacy);
+  stage.classList.toggle('covered',concealed);
+  $('privacy').setAttribute('aria-pressed',String(privacy));
+  $('privacy').title=privacy?'Turn off Privacy mode. Previews will stay hidden until you show them.':'Privacy mode · Hide results, library and attachment previews (Alt + Shift + H)';
+  $('privacy').querySelector('span').textContent=privacy?'Privacy on':'Privacy';
+  $('shot').hidden=concealed;
+  $('cover').hidden=!concealed;
+  $('visual').hidden=concealed;
+  $('actions').hidden=true;
+  $('actions').replaceChildren();
+  $('visual').replaceChildren();
+  if(concealed){
+    preview=previewKind=null;
+    $('coverTitle').textContent=selectedResult?(selectedResult.kind==='video'?'Video ready':'Image ready'):'Results hidden';
+    $('coverNote').textContent=privacy?'Privacy mode is on. New results stay hidden.':'Results stay covered until you show them.';
+    $('reveal').hidden=privacy&&!selectedResult;
+    $('reveal').title=privacy?'Show this result only':'Show results';
+    return null;
+  }
+  if(selectedResult)return renderResult(selectedResult);
+  selectIdea(idea);
+  return null;
+}
+function setVisibility(master,hide,{save=true,focus=false,shield=false}={}){
+  notices.clear();
+  if(master!==privacy||shield)history.protect(master);
+  privacy=master;concealed=hide;
+  if(save){
+    // A one-result reveal never changes the persistent privacy preference.
+    storage.set('hideResult',privacy||concealed);
+    storage.set('privacy',privacy);
+  }
+  media.setPrivate(privacy);
+  if(!concealed)history.reveal(selectedResult);
+  paint();
+  if(focus)(concealed?$('viewer'):$('hideResult')).focus({preventScroll:true});
+}
+function showResult(record,masked=false,generated=false){
+  selectedResult=record;
+  if(privacy||masked)concealed=true;
+  const mediaElement=paint();
+  history.update('recent',record,generated&&concealed);
+  return mediaElement;
+}
+function generated(record){
+  const mediaElement=showResult(record,false,true);
+  notices.complete(record,mediaElement,privacy||concealed);
+}
+function openCompletion(record,wasHidden){
+  for(const dialog of document.querySelectorAll('dialog[open]'))dialog.close();
+  if(wasHidden||privacy||concealed){
+    concealed=true;
+  }
+  if(selectedResult!==record||concealed)showResult(record);
+  const viewer=$('viewer');
+  // Focus the region, never the reveal button. A second click is required.
+  viewer.focus({preventScroll:true});
+  viewer.scrollIntoView({behavior:matchMedia('(prefers-reduced-motion:reduce)').matches?'instant':'smooth',block:'center'});
+  viewer.classList.remove('located');
+  void viewer.offsetWidth;
+  viewer.classList.add('located');
+}
+$('hideResult').onclick=()=>setVisibility(privacy,true,{focus:true});
+$('reveal').onclick=()=>{if(!privacy||selectedResult)setVisibility(privacy,false,{focus:true})};
+$('privacy').onclick=()=>setVisibility(!privacy,true);
+function shield(){
+  setVisibility(true,true,{focus:true,shield:true});
+}
+const needsCover=()=>privacy&&(!concealed||history.isOpen());
+for(const button of document.querySelectorAll('[data-shield]'))button.onclick=shield;
+function syncPrivacy(){
+  const master=!!storage.get('privacy',privacy),hide=master||!!storage.get('hideResult',concealed);
+  // Showing on another display never uncovers this window.
+  if(privacy!==master||hide&&!concealed)setVisibility(master,true,{save:false});
+}
+window.addEventListener('storage',event=>{
+  if(event.key==='studio1:privacy'||event.key==='studio1:hideResult')syncPrivacy();
+});
+window.addEventListener('pageshow',syncPrivacy);
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden&&needsCover())setVisibility(true,true,{shield:true});
+});
+document.addEventListener('keydown',event=>{
+  if(event.key==='F11'&&!fullscreen.hidden&&!event.altKey&&!event.ctrlKey&&!event.metaKey){
+    event.preventDefault();
+    if(!event.repeat)toggleScreen();
+    return;
+  }
+  if(event.key==='Escape'&&full&&!document.querySelector('dialog[open]')&&!document.fullscreenElement&&!needsCover()){
+    event.preventDefault();event.stopImmediatePropagation();
+    if(!event.repeat)toggleScreen();
+    return;
+  }
+  if(event.key.toLowerCase()==='h'&&event.altKey&&event.shiftKey&&!event.ctrlKey&&!event.metaKey){
+    event.preventDefault();event.stopImmediatePropagation();shield();return;
+  }
+  if(event.key==='Escape'&&needsCover()&&!document.querySelector('dialog[open]')){
+    event.stopImmediatePropagation();setVisibility(true,true,{shield:true});
+  }
+});
 function back(){pause();if(embedded)window.parent.postMessage('local-studio:close',location.origin);else if(!bridge('open-comfy'))window.open('/','_blank','noopener')}
 $('back').onclick=back;
-window.addEventListener('message',e=>{if(e.origin===location.origin&&e.source===parent&&e.data==='local-studio:pause')pause()});
+window.addEventListener('message',e=>{
+  if(e.origin!==location.origin||e.source!==parent||e.data!=='local-studio:pause')return;
+  pause();if(needsCover())setVisibility(true,true,{shield:true});
+});
 window.addEventListener('keydown',e=>{if(e.key==='Escape'&&embedded&&!document.querySelector('dialog[open]'))back()});
 $('controls').inert=true;
 if(/Mac/.test(navigator.platform))$('generate').querySelector('kbd').textContent='⌘ ↵';
-const history=historyPanel(selectIdea,showResult);
+const history=historyPanel(selectIdea,showResult,privacy);
 const catalog=library(adopt,choose);
-selectIdea(0);queue(()=>s,showResult);
+if(concealed){
+  selectedResult=recentFiles().find(r=>r.file.subfolder==='H3_Studio'&&['image','video'].includes(r.kind))||null;
+  if(selectedResult)history.update('recent',selectedResult);
+}
+setVisibility(privacy,concealed,{save:false});
+queue(()=>s,generated);

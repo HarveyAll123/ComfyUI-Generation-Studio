@@ -10,6 +10,10 @@ Install ComfyUI and start a local build once. Choose the folder containing model
 
 Open Generation Studio. Choose Models, then Scan models. This download includes the interface and workflows. Model files and the engine are installed separately on each machine. See README.md for links and setup details.
 
-Select Outputs to request variations. The list beside Generate opens the queue. Choose History below the preview to see recent work, Hide or Show to change its size, or Library for a searchable grid.
+Leave Auto on for aspect ratio and video duration to follow prompts like “vertical, 8 seconds.” In supported edits and Omni, type @ to pick files, describe “the second image” or simply describe your idea. All active references are included.
+
+Select Outputs to request variations. The list beside Generate opens the queue. Choose Library and then Expand to search, filter and sort your images and videos.
+
+Use Privacy or Alt+Shift+H to hide results, Library and attachment previews. Click Show result to see a finished creation. Show library and Hide library work independently underneath it. Prompts and filenames stay visible.
 
 On Windows, the executables are locally built and unsigned. The macOS installer compiles the app on the Mac and may prompt for Apple Command Line Tools. On Linux, the setup wizard checks for the system GTK and WebKitGTK packages. For model and hardware compatibility, visit https://docs.comfy.org/installation/system_requirements

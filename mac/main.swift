@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import ImageIO
 import WebKit
 
 private let studioPath = "/extensions/local_generation_studio/index.html"
@@ -7,6 +8,11 @@ private let modelsGuide = "https://docs.comfy.org/installation/system_requiremen
 private let downloadPage = "https://www.comfy.org/download"
 private let buildsGuide = "https://docs.comfy.org/installation/desktop/usage/instance-management"
 private let extensionName = "local_generation_studio"
+
+@MainActor
+private final class ReadyButton: NSButton {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
 
 final class DirectRequests: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask,
@@ -18,7 +24,7 @@ final class DirectRequests: NSObject, URLSessionTaskDelegate {
 }
 
 @MainActor
-final class Studio: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate,
+final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate,
                     WKScriptMessageHandler, WKDownloadDelegate {
     let fm = FileManager.default
     let prefs = UserDefaults.standard
@@ -32,6 +38,9 @@ final class Studio: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
     private var spinner: NSProgressIndicator!
     private var buttons: NSStackView!
     private var selectedPort: Int?
+    private var readyPanel: NSPanel?
+    private var readyTimer: Timer?
+    private var readyToken: String?
     private var attempt = 0
     private var launched = false
     private var offeredHelp = false
@@ -106,7 +115,11 @@ final class Studio: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
         window.title = "Generation Studio"
+        window.delegate = self
+        window.collectionBehavior.insert(.fullScreenPrimary)
         window.appearance = NSAppearance(named: .darkAqua)
+        window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
         window.backgroundColor = NSColor(calibratedWhite: 0.075, alpha: 1)
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 850, height: 590)
@@ -154,8 +167,10 @@ final class Studio: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
         retry()
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationWillTerminate(_ notification: Notification) { clearReady() }
 
     private func show(_ title: String, _ text: String, waiting: Bool = false, _ actions: [(String, Selector)] = []) {
+        clearReady()
         cover.isHidden = false
         view.isHidden = true
         titleLabel.stringValue = title
@@ -346,7 +361,7 @@ final class Studio: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
                 guard current == attempt else { return }
                 selectedPort = port
                 show("Opening Studio", "Connected to ComfyUI on this Mac.", waiting: true)
-                let target = URL(string: "http://127.0.0.1:\(port)" + studioPath + "?desktop=1")!
+                let target = URL(string: "http://127.0.0.1:\(port)" + studioPath + "?desktop=1&v=\(UUID().uuidString)")!
                 view.load(URLRequest(url: target, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20))
                 return
             }
@@ -394,6 +409,9 @@ final class Studio: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
         if url.path == "/api/view" { return .download }
         return url.path == studioPath ? .allow : .cancel
     }
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        clearReady()
+    }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard isLocal(webView.url), webView.url?.path == studioPath else { return }
         let current = attempt
@@ -424,11 +442,141 @@ final class Studio: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { loadFailed(error) }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { loadFailed(error) }
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { retry() }
+
+    private func reportFullscreen() {
+        guard isLocal(view.url), view.url?.path == studioPath else { return }
+        let state = window.styleMask.contains(.fullScreen) ? "true" : "false"
+        view.evaluateJavaScript("window.dispatchEvent(new CustomEvent('studio-fullscreen',{detail:\(state)}))",
+                                completionHandler: nil)
+    }
+    func windowDidEnterFullScreen(_ notification: Notification) { reportFullscreen() }
+    func windowDidExitFullScreen(_ notification: Notification) { reportFullscreen() }
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) { reportFullscreen() }
+    func windowDidFailToExitFullScreen(_ window: NSWindow) { reportFullscreen() }
+
+    @objc private func clearReady() {
+        readyTimer?.invalidate()
+        readyTimer = nil
+        readyPanel?.orderOut(nil)
+        readyPanel?.contentView = nil
+        readyPanel = nil
+        readyToken = nil
+    }
+
+    @objc private func openReady() {
+        guard let token = readyToken else { return }
+        clearReady()
+        guard !view.isHidden, isLocal(view.url), view.url?.path == studioPath else { return }
+        NSApp.unhide(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(view)
+        view.evaluateJavaScript("window.dispatchEvent(new CustomEvent('studio-ready-click',{detail:'\(token)'}))",
+                                completionHandler: nil)
+    }
+
+    private func readyThumbnail(_ payload: Substring) -> NSImage? {
+        guard let data = Data(base64Encoded: String(payload)),
+              data.starts(with: [0xff, 0xd8, 0xff]), data.suffix(2).elementsEqual([0xff, 0xd9]),
+              let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                        kCGImageSourceThumbnailMaxPixelSize: 96]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        return NSImage(cgImage: image, size: NSSize(width: 48, height: 48))
+    }
+
+    private func showReady(_ command: String) {
+        guard command.utf8.count <= 180068, !view.isHidden,
+              let screen = window.screen ?? NSScreen.main else { return }
+        let fields = command.split(separator: ":", maxSplits: 4, omittingEmptySubsequences: false)
+        guard fields.count == 5, (1...48).contains(fields[2].utf8.count),
+              fields[2].utf8.allSatisfy({ byte in
+                  (65...90).contains(byte) || (97...122).contains(byte) ||
+                  (48...57).contains(byte) || byte == 45
+              }),
+              fields[3] == "image" || fields[3] == "video", fields[4].utf8.count <= 180000 else { return }
+        let image = fields[4].isEmpty ? nil : readyThumbnail(fields[4])
+        guard fields[4].isEmpty || image != nil else { return }
+        clearReady()
+        let width: CGFloat = image == nil ? 228 : 276
+        let area = screen.visibleFrame
+        let frame = NSRect(x: area.maxX - width - 20, y: area.minY + 20, width: width, height: 76)
+        let popup = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
+                            backing: .buffered, defer: false)
+        popup.isReleasedWhenClosed = false
+        popup.isRestorable = false
+        popup.isOpaque = false
+        popup.backgroundColor = .clear
+        popup.hasShadow = true
+        popup.hidesOnDeactivate = false
+        popup.level = .floating
+        popup.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
+        popup.isExcludedFromWindowsMenu = true
+        guard let host = popup.contentView else { return }
+        host.wantsLayer = true
+        host.layer?.cornerRadius = 14
+        host.layer?.backgroundColor = NSColor(calibratedWhite: 0.115, alpha: 1).cgColor
+
+        if let image = image {
+            let preview = NSImageView(frame: NSRect(x: 14, y: 14, width: 48, height: 48))
+            preview.image = image
+            preview.wantsLayer = true
+            preview.layer?.cornerRadius = 7
+            preview.layer?.masksToBounds = true
+            host.addSubview(preview)
+        }
+        let text = fields[3] == "image" ? "Image ready" : "Video ready"
+        let check = NSTextField(labelWithString: "✓")
+        check.font = .systemFont(ofSize: 20, weight: .bold)
+        check.textColor = NSColor(calibratedRed: 0.8, green: 0.97, blue: 0.45, alpha: 1)
+        check.frame = NSRect(x: width - 208, y: 25, width: 26, height: 26)
+        host.addSubview(check)
+        let title = NSTextField(labelWithString: text)
+        title.font = .systemFont(ofSize: 15, weight: .semibold)
+        title.textColor = .white
+        title.frame = NSRect(x: width - 178, y: 27, width: 130, height: 21)
+        host.addSubview(title)
+        let open = ReadyButton(frame: NSRect(x: 0, y: 0, width: width - 44, height: 76))
+        open.isBordered = false
+        open.title = ""
+        open.setAccessibilityLabel(text)
+        open.target = self
+        open.action = #selector(openReady)
+        host.addSubview(open)
+        let dismiss = ReadyButton(frame: NSRect(x: width - 44, y: 18, width: 36, height: 40))
+        dismiss.isBordered = false
+        dismiss.attributedTitle = NSAttributedString(string: "×", attributes: [
+            .foregroundColor: NSColor.lightGray, .font: NSFont.systemFont(ofSize: 22)])
+        dismiss.toolTip = "Dismiss"
+        dismiss.target = self
+        dismiss.action = #selector(clearReady)
+        host.addSubview(dismiss)
+        readyToken = String(fields[2])
+        readyPanel = popup
+        popup.orderFrontRegardless()
+        let timer = Timer(timeInterval: 7, target: self, selector: #selector(readyExpired(_:)),
+                          userInfo: nil, repeats: false)
+        readyTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    @objc private func readyExpired(_ sender: Timer) {
+        if readyTimer === sender { clearReady() }
+    }
+
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.name == "studio", message.frameInfo.isMainFrame,
               isLocal(message.frameInfo.request.url), message.frameInfo.request.url?.path == studioPath,
               let command = message.body as? String else { return }
         switch command {
+        case "studio:fullscreen-state": reportFullscreen()
+        case "studio:fullscreen":
+            if !view.isHidden { window.toggleFullScreen(nil) }
+        case "studio:ready-support":
+            view.evaluateJavaScript("window.dispatchEvent(new Event('studio-ready-supported'))", completionHandler: nil)
+        case "studio:clear-ready": clearReady()
+        case let value where value.hasPrefix("studio:ready:"): showReady(value)
         case "studio:open-comfy": openComfy()
         case "studio:models": showModels()
         case "studio:guide": workspace.open(URL(string: modelsGuide)!)

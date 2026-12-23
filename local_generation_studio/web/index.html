@@ -3,14 +3,22 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <title>Studio · ComfyUI</title>
-<link rel="stylesheet" href="./studio.css">
-<link rel="stylesheet" href="./workspace.css">
+<link rel="stylesheet" href="./studio.css?v=d71763b8c923">
+<link rel="stylesheet" href="./workspace.css?v=5ad60d581c87">
+<link rel="stylesheet" href="./privacy.css?v=e2a9096e06c4">
+<link rel="stylesheet" href="./library-filters.css?v=35c5929fd3ae">
+<link rel="stylesheet" href="./attachment-privacy.css?v=e8fdf9f54841">
 <link rel="icon" href="./logo.svg">
 </head><body>
 <header>
   <div class="brand"><img src="./logo.svg" alt="" width="30" height="30"><strong>Studio</strong><span>ComfyUI</span></div>
   <nav class="segment" aria-label="Creation type"><button data-kind="image"><i data-icon="image"></i>Image</button><button data-kind="video"><i data-icon="video"></i>Video</button></nav>
-  <div class="right"><span id="gpu" class="offline" role="status">Connecting</span><button id="library" title="Models and setup"><i data-icon="layers"></i><span>Models</span><b id="attention" hidden></b></button><button id="back" title="Back to ComfyUI"><i data-icon="graph"></i><span>Workflow</span></button></div>
+  <div class="right"><span id="gpu" class="offline" role="status">Connecting</span>
+    <button id="privacy" aria-label="Privacy mode" aria-pressed="false" aria-keyshortcuts="Alt+Shift+H"><i data-icon="shield"></i><span>Privacy</span></button>
+    <button id="library" title="Models and setup"><i data-icon="layers"></i><span>Models</span><b id="attention" hidden></b></button>
+    <button id="back" title="Back to ComfyUI"><i data-icon="graph"></i><span>Workflow</span></button>
+    <button id="fullscreen" aria-label="Full screen" aria-keyshortcuts="F11" aria-pressed="false" title="Full screen (F11)" hidden><i data-icon="fullscreen"></i></button>
+  </div>
 </header>
 <main>
   <section id="panel" aria-label="Generation controls">
@@ -48,18 +56,28 @@
     </div>
   </section>
   <section id="stage" aria-label="Preview and results">
-    <div id="viewer">
+    <div id="viewer" tabindex="-1">
       <div id="visual"></div>
+      <div id="cover" hidden>
+        <div class="seal"><i data-icon="conceal"></i></div>
+        <strong id="coverTitle">Result hidden</strong>
+        <span id="coverNote"></span>
+        <button id="reveal" aria-controls="visual"><i data-icon="eye"></i>Show result</button>
+      </div>
       <div id="shot">
-        <div class="row top"><span class="badge"><i data-icon="spark"></i>Prompt idea</span><button id="expand" class="glass" title="Expand preview" aria-label="Expand preview"><i data-icon="expand"></i></button></div>
+        <div class="row top"><span class="badge"><i data-icon="spark"></i>Prompt idea</span>
+          <div class="resultTools">
+            <button id="hideResult" class="glass" aria-controls="visual" title="Hide result"><i data-icon="conceal"></i>Hide result</button>
+            <button id="expand" class="glass" title="Expand preview" aria-label="Expand preview"><i data-icon="expand"></i></button>
+          </div></div>
         <div id="caption" class="row"><div><span id="genre"></span><h1 id="title"></h1></div>
         <button id="use" class="glass"><i data-icon="plus"></i>Use prompt</button></div>
       </div>
     </div>
     <div id="actions" hidden></div>
     <div class="row stripHead">
-      <div><button id="ideas" aria-controls="shelf">Prompt ideas</button><button id="recent" aria-controls="shelf"><i data-icon="history"></i>History<span id="historyCount" hidden></span></button></div>
-      <div class="shelfTools"><button id="gallery" aria-haspopup="dialog" title="Open creation library" aria-label="Open creation library"><i data-icon="grid"></i><span>Library</span></button>
+      <div><button id="ideas" aria-controls="shelf">Prompt ideas</button><button id="recent" aria-controls="shelf"><i data-icon="grid"></i>Library<span id="historyCount" hidden></span></button></div>
+      <div class="shelfTools"><button id="gallery" aria-haspopup="dialog" title="Search and filter the library" aria-label="Expand library" hidden><i data-icon="expand"></i><span>Expand</span></button>
         <button id="toggleShelf" aria-controls="shelf" aria-expanded="true"><span>Hide</span><i data-icon="down"></i></button></div>
     </div>
     <div id="shelf"><div id="rail"></div></div>
@@ -68,11 +86,33 @@
 <div id="toast" role="status" hidden></div>
 <input type="file" id="picker" hidden>
 <dialog class="workspace" id="galleryView" aria-labelledby="historyTitle">
-  <div class="row dialogHead"><div><h2 id="historyTitle">Creation library</h2><span id="historyHint" class="sub"></span></div>
+  <div class="row dialogHead"><div><h2 id="historyTitle">Library</h2><span id="historyHint" class="sub"></span></div>
+    <button data-shield title="Hide previews in Privacy mode" aria-label="Enable Privacy mode" class="closeButton"><i data-icon="shield"></i></button>
     <button id="closeGallery" aria-label="Close library" class="closeButton"><i data-icon="close"></i></button></div>
   <div class="row galleryControls">
-    <div class="segment"><button data-filter="all">All</button><button data-filter="image">Images</button><button data-filter="video">Videos</button></div>
-    <div class="row"><input id="filterHistory" type="search" placeholder="Search model or file" aria-label="Search model or filename"><button id="syncHistory" title="Refresh library" aria-label="Refresh library"><i data-icon="sync"></i></button></div>
+    <div class="segment libraryKinds" role="group" aria-label="Media type">
+      <button data-filter="all" aria-pressed="true"><span aria-hidden="true">✓</span>All</button>
+      <button data-filter="image" aria-pressed="false"><span aria-hidden="true">✓</span>Images</button>
+      <button data-filter="video" aria-pressed="false"><span aria-hidden="true">✓</span>Videos</button>
+    </div>
+    <div class="librarySearch">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></svg>
+      <input id="filterHistory" type="search" placeholder="Search model or file" aria-label="Search model or filename" autocomplete="off">
+    </div>
+    <div class="librarySort">
+      <select id="sortHistory" aria-label="Sort library">
+        <option value="newest">Newest first</option><option value="oldest">Oldest first</option>
+        <option value="name-asc">Filename A–Z</option><option value="name-desc">Filename Z–A</option>
+      </select>
+      <i data-icon="down"></i>
+    </div>
+    <button id="resetHistory" class="quiet" title="Clear filters and restore newest first" disabled>Reset</button>
+    <button id="syncHistory" title="Refresh library" aria-label="Refresh library"><i data-icon="sync"></i></button>
+    <nav id="libraryPages" aria-label="Library pages" hidden>
+      <button id="prevHistory" aria-label="Previous page"><i data-icon="down"></i></button>
+      <span id="libraryPage" aria-live="polite"></span>
+      <button id="nextHistory" aria-label="Next page"><i data-icon="down"></i></button>
+    </nav>
   </div>
   <div id="galleryGrid"></div>
 </dialog>
@@ -88,5 +128,5 @@
   <div id="libContent"></div>
   <div class="row controlsBar"><button id="help">Setup guide</button><button id="folder" hidden>Model folder</button><button id="repair" hidden>Repair</button><button id="scan" class="primary">Scan models</button></div>
 </dialog>
-<dialog id="zoom"><button title="Close preview" aria-label="Close preview" class="glass"><i data-icon="close"></i></button><div></div></dialog>
-<script type="module" src="./studio.mjs"></script></body></html>
+<dialog id="zoom"><button title="Close preview" aria-label="Close preview" class="glass"><i data-icon="close"></i></button><button data-shield title="Hide previews in Privacy mode" aria-label="Enable Privacy mode" class="glass"><i data-icon="shield"></i></button><div></div></dialog>
+<script type="module" src="./studio.mjs?v=1ad1aed8108c"></script></body></html>
