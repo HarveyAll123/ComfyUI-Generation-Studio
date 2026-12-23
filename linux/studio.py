@@ -112,6 +112,32 @@ def fetch(port, path, *, page=False):
         return None
 
 
+def library_path(port, root, get=fetch):
+    """Use the live output directory, with a fallback for older extensions."""
+    info = get(port, "/api/generation-studio/library-folder")
+    if info is not None:
+        value = info.get("directory") if isinstance(info, dict) else None
+    else:
+        summary = get(port, "/api/system_stats")
+        system = summary.get("system") if isinstance(summary, dict) else None
+        argv = system.get("argv") if isinstance(system, dict) else None
+        options = {}
+        if isinstance(argv, list) and all(isinstance(arg, str) for arg in argv):
+            for i, arg in enumerate(argv):
+                key, sep, value = arg.partition("=")
+                if key in ("--output-directory", "--base-directory"):
+                    options[key] = value if sep else argv[i + 1] if i + 1 < len(argv) else ""
+        base = options.get("--base-directory", root)
+        output = options.get("--output-directory", os.path.join(base, "output") if base else "")
+        value = os.path.join(output, "H3_Studio") if output else None
+    if not isinstance(value, str) or "\0" in value or value.startswith(("//", "\\\\")):
+        return None
+    folder = Path(value)
+    if not folder.is_absolute() or folder.name != "H3_Studio" or ".." in folder.parts:
+        return None
+    return folder
+
+
 def discover(config, get=fetch):
     status = ("waiting", None)
     for port in ports(config):
@@ -256,6 +282,7 @@ class Studio:
         self.port = None
         self.sequence = 0
         self.pending = False
+        self.library_pending = False
         self.launch_attempted = False
         self.launch_error = ""
         self.launched = None
@@ -264,7 +291,9 @@ class Studio:
         self.web = None
         self.closed = False
         self.ready_window = None
+        self.pending_notice = None
         self.ready_timer = None
+        self.watch_timer = None
         self.last_status = None
         self.window = Gtk.ApplicationWindow(application=app, title=NAME)
         self.window.set_wmclass("GenerationStudio", "GenerationStudio")
@@ -290,6 +319,7 @@ class Studio:
 
     def destroy(self, *_):
         self.closed = True
+        self.watch_ready(False)
         self.clear_ready()
         self.sequence += 1
         self.app.quit()
@@ -383,6 +413,7 @@ class Studio:
     def show(self, title, message, *buttons, wait=True):
         if self.closed:
             return
+        self.watch_ready(False)
         self.clear_ready()
         self.online = False
         self.stack.set_visible_child_name("setup")
@@ -456,6 +487,38 @@ class Studio:
                 return
         self.alert("Choose your ComfyUI folder", "Open Setup and select the build folder containing models and custom_nodes. Shared model folders can also be managed in Comfy Desktop.")
         self.setup()
+
+    def show_library(self):
+        if self.library_pending:
+            return
+        self.library_pending = True
+        token, port, root = self.sequence, self.port, self.config.get("root")
+
+        def finish(folder, available):
+            self.library_pending = False
+            if (self.closed or not self.online or token != self.sequence or port != self.port or
+                    not local_url(self.web.get_uri(), port)):
+                return False
+            if available:
+                self.open_uri(folder.as_uri())
+            else:
+                self.alert("Library folder unavailable",
+                           "Studio saves the first image or video in H3_Studio inside your ComfyUI output folder. "
+                           "If you already have creations, check the active build’s output location." +
+                           (f"\n\n{folder}" if folder else ""))
+            return False
+
+        def locate():
+            folder, available = None, False
+            try:
+                folder = library_path(port, root)
+                if folder is not None:
+                    available = all(stat.S_ISDIR(path.lstat().st_mode) for path in (folder.parent, folder))
+            except (OSError, RuntimeError, ValueError):
+                pass
+            GLib.idle_add(finish, folder, available)
+
+        threading.Thread(target=locate, name="Studio library folder", daemon=True).start()
 
     def open_comfy(self, automatic=False):
         if self.launched is not None and self.launched.poll() is None:
@@ -613,6 +676,7 @@ class Studio:
 
     def load_changed(self, web, event):
         if event == WebKit2.LoadEvent.STARTED:
+            self.watch_ready(False)
             self.clear_ready()
             self.online = False
         if (not self.closed and event == WebKit2.LoadEvent.FINISHED and
@@ -648,6 +712,9 @@ class Studio:
             self.stack.set_visible_child_name("studio")
             self.online = True
             web.grab_focus()
+            # A restored job can finish before WebKit reports the page ready.
+            if self.pending_notice is not None:
+                self.show_ready(*self.pending_notice)
         elif time.monotonic() < deadline:
             GLib.timeout_add(400, self.test_ready, token, deadline)
         else:
@@ -661,7 +728,28 @@ class Studio:
         else:
             self.web.run_javascript(script, None, None, None)
 
+    def in_background(self):
+        native = self.window.get_window()
+        return not self.window.is_active() or bool(native and native.get_state() & Gdk.WindowState.ICONIFIED)
+
+    def watch_ready(self, active):
+        # A minimized WebKit view may freeze its JavaScript polling timers.
+        if active and self.watch_timer is None:
+            self.watch_timer = GLib.timeout_add(3000, self.background_tick)
+        elif not active and self.watch_timer is not None:
+            GLib.source_remove(self.watch_timer)
+            self.watch_timer = None
+
+    def background_tick(self):
+        if self.closed or self.watch_timer is None or not local_url(self.web.get_uri(), self.port):
+            self.watch_timer = None
+            return False
+        if self.online and self.in_background():
+            self.send_event("window.dispatchEvent(new Event('studio-background-tick'))")
+        return True
+
     def clear_ready(self, *_):
+        self.pending_notice = None
         if self.ready_timer is not None:
             GLib.source_remove(self.ready_timer)
             self.ready_timer = None
@@ -699,6 +787,8 @@ class Studio:
         popup.set_focus_on_map(False)
         popup.set_accept_focus(False)
         popup.set_keep_above(True)
+        if self.in_background():
+            popup.stick()
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         row.set_border_width(7)
         popup.add(row)
@@ -735,7 +825,7 @@ class Studio:
             popup.move(area.x + area.width - size.width - 22, area.y + area.height - size.height - 22)
         self.ready_window = popup
         popup.show()
-        self.ready_timer = GLib.timeout_add(7000, self.expire_ready)
+        self.ready_timer = GLib.timeout_add(15000 if self.in_background() else 7000, self.expire_ready)
 
     def bridge(self, _manager, result):
         if self.closed or not local_url(self.web.get_uri(), self.port):
@@ -748,18 +838,26 @@ class Studio:
             self.report_fullscreen()
         elif command == "studio:ready-support":
             self.send_event("window.dispatchEvent(new Event('studio-ready-supported'))")
+        elif command == "studio:library-support":
+            self.send_event("window.dispatchEvent(new Event('studio-library-supported'))")
+        elif command in ("studio:watch-ready", "studio:unwatch-ready"):
+            self.watch_ready(command == "studio:watch-ready")
         elif command == "studio:clear-ready":
             self.clear_ready()
+        elif command.startswith("studio:ready:"):
+            notice = ready_message(command)
+            if notice and self.online:
+                self.show_ready(*notice)
+            elif notice:
+                self.pending_notice = notice
         elif not self.online:
             return
         elif command == "studio:fullscreen":
             self.toggle_fullscreen()
-        elif command.startswith("studio:ready:"):
-            notice = ready_message(command)
-            if notice:
-                self.show_ready(*notice)
         elif command == "studio:models":
             self.show_models()
+        elif command == "studio:open-library":
+            self.show_library()
         elif command == "studio:setup":
             self.setup()
         elif command == "studio:guide":

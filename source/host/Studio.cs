@@ -43,6 +43,8 @@ internal static class Studio {
     [DllImport("user32.dll")] internal static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")] internal static extern bool ShowWindowAsync(IntPtr h, int n);
     [DllImport("user32.dll")] internal static extern bool ShowWindow(IntPtr h, int n);
+    [DllImport("user32.dll")] internal static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] internal static extern int GetDpiForWindow(IntPtr h);
     [DllImport("user32.dll")] internal static extern bool AllowSetForegroundWindow(int pid);
     // Keep Windows' workspace coordinates intact across normal and maximized states.
     [StructLayout(LayoutKind.Sequential)]
@@ -166,6 +168,68 @@ internal sealed class Probe:IDisposable {
     };
     internal int Port;
     internal static string Address(int p){return "http://127.0.0.1:"+p;}
+    // Never expand shell variables, accept network paths, or follow a junction to another location.
+    internal static string LibraryPath(string directory){
+        if(String.IsNullOrWhiteSpace(directory)||directory.Length<4)return null;
+        string path=directory.Replace('/','\\').TrimEnd('\\');
+        if(path.Length<4||!((path[0]>='A'&&path[0]<='Z')||(path[0]>='a'&&path[0]<='z'))||
+           path[1]!=':'||path[2]!='\\'||!path.EndsWith(@"\H3_Studio",StringComparison.OrdinalIgnoreCase))return null;
+        foreach(string part in path.Substring(3).Split('\\')){
+            if(part.Length==0||part.EndsWith(".")||part.EndsWith(" ")||part.IndexOfAny(Path.GetInvalidFileNameChars())>=0)return null;
+        }
+        try{
+            path=Path.GetFullPath(path);
+            var drive=new DriveInfo(path.Substring(0,3)).DriveType;
+            if(drive!=DriveType.Fixed&&drive!=DriveType.Removable&&drive!=DriveType.Ram)return null;
+            return path;
+        }catch(ArgumentException){}catch(IOException){}catch(NotSupportedException){}catch(UnauthorizedAccessException){}
+        return null;
+    }
+    internal static bool LibraryExists(string path){
+        if(path==null||!String.Equals(path,LibraryPath(path),StringComparison.OrdinalIgnoreCase))return false;
+        try{
+            string current=path.Substring(0,3);
+            foreach(string part in path.Substring(3).Split('\\')){
+                current=Path.Combine(current,part);
+                var flags=File.GetAttributes(current);
+                if((flags&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=FileAttributes.Directory)return false;
+            }
+            return true;
+        }catch(IOException){}catch(UnauthorizedAccessException){}
+        return false;
+    }
+    static string Argument(object[] argv,string key){
+        if(argv!=null)for(int i=argv.Length-1;i>=0;i--){
+            string arg=argv[i] as string;
+            if(arg==key&&i+1<argv.Length)return argv[i+1] as string;
+            if(arg!=null&&arg.StartsWith(key+"=",StringComparison.Ordinal))return arg.Substring(key.Length+1);
+        }
+        return null;
+    }
+    static string Under(string directory,string subfolder){
+        if(String.IsNullOrEmpty(directory)||directory.Length<3)return null;
+        return LibraryPath(directory.TrimEnd('\\','/')+"\\"+subfolder);
+    }
+    async Task<Dictionary<string,object>> LibraryInfo(string endpoint,CancellationToken token){
+        try{
+            using(var res=await client.GetAsync(Address(Port)+endpoint,token)){
+                if(!res.IsSuccessStatusCode)return null;
+                return new JavaScriptSerializer().DeserializeObject(await res.Content.ReadAsStringAsync()) as Dictionary<string,object>;
+            }
+        }catch(Exception){token.ThrowIfCancellationRequested();return null;}
+    }
+    internal async Task<string> LibraryFolder(string defaultRoot,CancellationToken token){
+        object value;
+        var info=await LibraryInfo("/api/generation-studio/library-folder",token);
+        if(info!=null&&info.TryGetValue("directory",out value))return LibraryPath(value as string);
+        // A backend started before the extension was updated may not yet expose the route.
+        var stats=await LibraryInfo("/api/system_stats",token);
+        var sys=stats!=null&&stats.TryGetValue("system",out value)?value as Dictionary<string,object>:null;
+        var argv=sys!=null&&sys.TryGetValue("argv",out value)?value as object[]:null;
+        return Under(Argument(argv,"--output-directory"),"H3_Studio")??
+               Under(Argument(argv,"--base-directory"),@"output\H3_Studio")??
+               Under(defaultRoot,@"output\H3_Studio");
+    }
     async Task<Ready> Inspect(int p,CancellationToken token){
         Ready state=Ready.Offline;
         try{
@@ -224,11 +288,13 @@ internal sealed class StudioWindow : Form {
     readonly CancellationTokenSource stop=new CancellationTokenSource();
     readonly Probe probe=new Probe();
     readonly EventWaitHandle wake;
+    readonly ReadyWatch readyWatch;
     Settings config;
     WebView2 browser;
     ReadyPopup popup;
     CoreWebView2Environment engine;
     bool connecting,runtimeIssue,active;
+    bool openingLibrary;
     bool fullscreen;
     Studio.Placement windowed;
     string lastLaunched="";
@@ -271,8 +337,11 @@ internal sealed class StudioWindow : Form {
         splash.Controls.AddRange(new Control[]{logo,heading,detail,onDisk,line,setup,retry,guide,download,runtime,showComfy});
         splash.SizeChanged+=delegate{LayoutSplash();};
         timer.Tick+=Tick;
+        readyWatch=new ReadyWatch(BackgroundTick);
+        Resize+=delegate{if(!closing)readyWatch.Background(InBackground);};
+        VisibleChanged+=delegate{if(!closing)readyWatch.Background(InBackground);};
         Shown+=delegate{timer.Start();LayoutSplash();Connect();};
-        FormClosing+=delegate{timer.Stop();stop.Cancel();ClearPopup();};
+        FormClosing+=delegate{timer.Stop();stop.Cancel();readyWatch.Dispose();ClearPopup();};
         FormClosed+=delegate{timer.Dispose();probe.Dispose();if(logo.Image!=null)logo.Image.Dispose();};
     }
     protected override void OnHandleCreated(EventArgs e){
@@ -359,6 +428,7 @@ internal sealed class StudioWindow : Form {
     }
     void Help(string title,string message,bool needRuntime=false){
         if(closing)return;
+        readyWatch.Track(false);
         ClearPopup();
         SetFullscreen(false);
         Studio.Log(title+" · "+message);
@@ -376,6 +446,27 @@ internal sealed class StudioWindow : Form {
     void OpenLink(string target){
         try{Studio.StartFile(target,false);}catch(Exception e){MessageBox.Show(this,e.Message,Text,MessageBoxButtons.OK,MessageBoxIcon.Warning);}
     }
+    async void LibraryMessage(WebView2 view,bool open){
+        if(closing||view!=browser)return;
+        try{
+            var core=view.CoreWebView2;
+            if(!LocalUrl(core.Source,true))return;
+            if(!open){
+                await core.ExecuteScriptAsync("window.dispatchEvent(new Event('studio-library-supported'))");
+                return;
+            }
+            if(Studio.Verify||openingLibrary)return;
+            openingLibrary=true;
+            try{
+                string folder=await probe.LibraryFolder(config.Root,stop.Token);
+                if(closing||view!=browser||!LocalUrl(core.Source,true))return;
+                if(Probe.LibraryExists(folder)){OpenLink(folder);return;}
+                string message=folder==null?"Studio can open a local H3_Studio folder only. Check your ComfyUI output directory.":
+                    "Studio couldn't find an accessible local library here.\n\n"+folder+"\n\nGenerate your first image or video to create the folder. If you already have results, check the ComfyUI output directory.";
+                MessageBox.Show(this,message,Text,MessageBoxButtons.OK,MessageBoxIcon.Information);
+            }finally{openingLibrary=false;}
+        }catch(OperationCanceledException){}catch(InvalidOperationException){}catch(COMException){}
+    }
     void OpenSetup(){
         if(!File.Exists(Studio.Setup)){OpenLink(runtimeIssue?Studio.Runtime:Studio.Guide);return;}
         if(!Studio.FocusProcess(Studio.Setup,true))OpenLink(Studio.Setup);
@@ -390,6 +481,15 @@ internal sealed class StudioWindow : Form {
         var old=popup;
         popup=null;
         old.Close();
+    }
+    bool InBackground{get{return WindowState==FormWindowState.Minimized||!Visible;}}
+    async Task BackgroundTick(){
+        if(closing||!active||browser==null||!InBackground)return;
+        try{
+            var core=browser.CoreWebView2;
+            if(core!=null&&LocalUrl(core.Source,true))
+                await core.ExecuteScriptAsync("window.dispatchEvent(new Event('studio-background-tick'))");
+        }catch(OperationCanceledException){}catch(InvalidOperationException){}catch(COMException){}
     }
     async void ReadyEvent(WebView2 view,string token){
         if(closing||view!=browser||Studio.Verify)return;
@@ -412,7 +512,12 @@ internal sealed class StudioWindow : Form {
         if(action=="studio:ready-support"){ReadyEvent(view,null);return;}
         ClearPopup();
         if(action=="studio:clear-ready")return;
-        var next=ReadyPopup.Parse(action,Screen.FromHandle(Handle).WorkingArea,DeviceDpi);
+        // A minimized HWND can be off the virtual desktop. Use the active display instead.
+        bool background=InBackground;
+        var anchor=background?Studio.GetForegroundWindow():Handle;
+        var screen=anchor==IntPtr.Zero?Screen.FromPoint(Cursor.Position):Screen.FromHandle(anchor);
+        int dpi=background&&anchor!=IntPtr.Zero?Studio.GetDpiForWindow(anchor):DeviceDpi;
+        var next=ReadyPopup.Parse(action,screen.WorkingArea,dpi>0?dpi:DeviceDpi,background);
         if(next==null)return;
         popup=next;
         next.FormClosed+=delegate{if(popup==next)popup=null;};
@@ -421,6 +526,7 @@ internal sealed class StudioWindow : Form {
     }
     async void Connect(){
         if(connecting||closing)return;
+        readyWatch.Track(false);
         ClearPopup();
         connecting=true;active=false;runtimeIssue=false;offlineCount=0;
         var token=stop.Token;
@@ -528,7 +634,7 @@ internal sealed class StudioWindow : Form {
         view.AllowExternalDrop=true;
         core.NavigationStarting+=(sender,e)=>{
             if(!LocalUrl(e.Uri,true))e.Cancel=true;
-            else if(view==browser)ClearPopup();
+            else if(view==browser){readyWatch.Track(false);ClearPopup();}
         };
         core.FrameNavigationStarting+=(sender,e)=>e.Cancel=true;
         core.NewWindowRequested+=(sender,e)=>e.Handled=true;
@@ -557,6 +663,15 @@ internal sealed class StudioWindow : Form {
             if(closing||browser!=view||!LocalUrl(e.Source,true)||!LocalUrl(core.Source,true))return;
             string action;
             try{action=e.TryGetWebMessageAsString();}catch{return;}
+            if(action=="studio:watch-ready"||action=="studio:unwatch-ready"){
+                readyWatch.Background(InBackground);
+                readyWatch.Track(!Studio.Verify&&action=="studio:watch-ready");
+                return;
+            }
+            if(action=="studio:library-support"||action=="studio:open-library"){
+                BeginInvoke(new Action(()=>LibraryMessage(view,action=="studio:open-library")));
+                return;
+            }
             if(action=="studio:fullscreen"||action=="studio:fullscreen-state"){
                 BeginInvoke(new Action(()=>FullscreenMessage(view,action=="studio:fullscreen")));
                 return;

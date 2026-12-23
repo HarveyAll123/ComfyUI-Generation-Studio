@@ -38,9 +38,12 @@ final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
     private var spinner: NSProgressIndicator!
     private var buttons: NSStackView!
     private var selectedPort: Int?
+    private var openingLibrary = false
     private var readyPanel: NSPanel?
     private var readyTimer: Timer?
+    private var watchTimer: Timer?
     private var readyToken: String?
+    private var pendingNotice: String?
     private var attempt = 0
     private var launched = false
     private var offeredHelp = false
@@ -167,9 +170,13 @@ final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
         retry()
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
-    func applicationWillTerminate(_ notification: Notification) { clearReady() }
+    func applicationWillTerminate(_ notification: Notification) {
+        watchReady(false)
+        clearReady()
+    }
 
     private func show(_ title: String, _ text: String, waiting: Bool = false, _ actions: [(String, Selector)] = []) {
+        watchReady(false)
         clearReady()
         cover.isHidden = false
         view.isHidden = true
@@ -243,6 +250,53 @@ final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
     @objc private func showModels() {
         if let folder = root?.appendingPathComponent("models"), has(folder) { workspace.open(folder); return }
         if alert("Locate the model library", "Choose the ComfyUI data folder containing models and custom_nodes. Comfy Desktop may also use a shared model library. Find its location under the build's folder settings.", ["Choose folder", "Cancel"]) == 0 { chooseRoot() }
+    }
+    private func libraryFolder(_ port: Int) async -> URL? {
+        let path: String
+        if let data = await request(port, "/api/generation-studio/library-folder") {
+            guard let info = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let directory = info["directory"] as? String else { return nil }
+            path = directory
+        } else {
+            // An older running extension may still be serving the previous API.
+            var base = root?.path
+            var output: String?
+            if let data = await request(port, "/api/system_stats"),
+               let info = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let system = info["system"] as? [String: Any], let args = system["argv"] as? [String] {
+                for (index, arg) in args.enumerated() {
+                    let key = arg.prefix { $0 != "=" }
+                    guard key == "--output-directory" || key == "--base-directory" else { continue }
+                    let value = arg.contains("=") ? String(arg.dropFirst(key.count + 1)) :
+                        (index + 1 < args.count ? args[index + 1] : "")
+                    if key == "--output-directory" { output = value } else { base = value }
+                }
+            }
+            guard let directory = output ?? base.map({ $0 + "/output" }), !directory.isEmpty else { return nil }
+            path = directory + "/H3_Studio"
+        }
+        guard path.hasPrefix("/"), !path.hasPrefix("//"), !path.contains("\0"),
+              !path.split(separator: "/").contains(".."), path.hasSuffix("/H3_Studio") else { return nil }
+        return URL(fileURLWithPath: path, isDirectory: true)
+    }
+    private func showLibrary() async {
+        guard !openingLibrary, !view.isHidden, let port = selectedPort else { return }
+        openingLibrary = true
+        defer { openingLibrary = false }
+        let current = attempt
+        let folder = await libraryFolder(port)
+        let available = await Task.detached {
+            guard let folder = folder else { return false }
+            return [folder.deletingLastPathComponent(), folder].allSatisfy { url in
+                let info = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                return info?.isDirectory == true && info?.isSymbolicLink == false
+            }
+        }.value
+        guard current == attempt, selectedPort == port, !view.isHidden,
+              isLocal(view.url), view.url?.path == studioPath else { return }
+        if let folder = folder, available, workspace.open(folder) { return }
+        let location = folder.map { "\n\n" + $0.path } ?? ""
+        alert("Library folder unavailable", "Studio saves the first image or video in H3_Studio inside your ComfyUI output folder. If you already have creations, check the active build’s output location." + location)
     }
     @objc private func chooseRoot() {
         if inSetup { return }
@@ -410,6 +464,7 @@ final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
         return url.path == studioPath ? .allow : .cancel
     }
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        watchReady(false)
         clearReady()
     }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -425,6 +480,10 @@ final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
                     cover.isHidden = true
                     view.isHidden = false
                     window.makeFirstResponder(view)
+                    if let notice = pendingNotice {
+                        pendingNotice = nil
+                        showReady(notice)
+                    }
                     return
                 }
                 try? await Task.sleep(nanoseconds: 250_000_000)
@@ -454,7 +513,32 @@ final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
     func windowDidFailToEnterFullScreen(_ window: NSWindow) { reportFullscreen() }
     func windowDidFailToExitFullScreen(_ window: NSWindow) { reportFullscreen() }
 
+    private var inBackground: Bool {
+        window.isMiniaturized || !NSApp.isActive || !window.occlusionState.contains(.visible)
+    }
+
+    private func watchReady(_ active: Bool) {
+        guard active else {
+            watchTimer?.invalidate()
+            watchTimer = nil
+            return
+        }
+        guard watchTimer == nil else { return }
+        // A minimized WKWebView may suspend the page's polling timers.
+        let timer = Timer(timeInterval: 3, target: self, selector: #selector(backgroundTick(_:)),
+                          userInfo: nil, repeats: true)
+        watchTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    @objc private func backgroundTick(_ sender: Timer) {
+        guard sender === watchTimer, inBackground, !view.isHidden,
+              isLocal(view.url), view.url?.path == studioPath else { return }
+        view.evaluateJavaScript("window.dispatchEvent(new Event('studio-background-tick'))", completionHandler: nil)
+    }
+
     @objc private func clearReady() {
+        pendingNotice = nil
         readyTimer?.invalidate()
         readyTimer = nil
         readyPanel?.orderOut(nil)
@@ -487,8 +571,10 @@ final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
     }
 
     private func showReady(_ command: String) {
-        guard command.utf8.count <= 180068, !view.isHidden,
-              let screen = window.screen ?? NSScreen.main else { return }
+        guard command.utf8.count <= 180068 else { return }
+        // Restored jobs may complete before the desktop window finishes loading.
+        if view.isHidden { pendingNotice = command; return }
+        guard let screen = window.screen ?? NSScreen.main else { return }
         let fields = command.split(separator: ":", maxSplits: 4, omittingEmptySubsequences: false)
         guard fields.count == 5, (1...48).contains(fields[2].utf8.count),
               fields[2].utf8.allSatisfy({ byte in
@@ -510,6 +596,7 @@ final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
         popup.backgroundColor = .clear
         popup.hasShadow = true
         popup.hidesOnDeactivate = false
+        popup.canHide = false
         popup.level = .floating
         popup.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
         popup.isExcludedFromWindowsMenu = true
@@ -555,7 +642,7 @@ final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
         readyToken = String(fields[2])
         readyPanel = popup
         popup.orderFrontRegardless()
-        let timer = Timer(timeInterval: 7, target: self, selector: #selector(readyExpired(_:)),
+        let timer = Timer(timeInterval: inBackground ? 15 : 7, target: self, selector: #selector(readyExpired(_:)),
                           userInfo: nil, repeats: false)
         readyTimer = timer
         RunLoop.main.add(timer, forMode: .common)
@@ -575,10 +662,15 @@ final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
             if !view.isHidden { window.toggleFullScreen(nil) }
         case "studio:ready-support":
             view.evaluateJavaScript("window.dispatchEvent(new Event('studio-ready-supported'))", completionHandler: nil)
+        case "studio:library-support":
+            view.evaluateJavaScript("window.dispatchEvent(new Event('studio-library-supported'))", completionHandler: nil)
+        case "studio:watch-ready": watchReady(true)
+        case "studio:unwatch-ready": watchReady(false)
         case "studio:clear-ready": clearReady()
         case let value where value.hasPrefix("studio:ready:"): showReady(value)
         case "studio:open-comfy": openComfy()
         case "studio:models": showModels()
+        case "studio:open-library": Task { await self.showLibrary() }
         case "studio:guide": workspace.open(URL(string: modelsGuide)!)
         default: break
         }

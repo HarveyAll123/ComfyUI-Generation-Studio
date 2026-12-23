@@ -14,7 +14,7 @@
 #media .ref.drag{outline:1px dashed var(--lime);outline-offset:2px;border-radius:10px}
 .ref .replace{gap:4px;font-size:11.5px;color:#ced0d4}
 .ref .replace :is(i,svg){width:13px;height:13px}
-#media:not(.attachments-private) .ref .replace{
+#media:not(.attachments-private) .ref:not(.missing) .replace{
   position:absolute;left:4px;top:4px;width:22px;height:22px;border-radius:50%;background:#0e0f12cc;color:white
 }
 #media .ref :is(.replace,.remove):hover{background:#34373b;color:white}
@@ -24,17 +24,20 @@
 .attachments-private .frameRow{margin-top:9px}
 .attachments-private .frameRow :is(.ref,.drop){margin-top:0}
 .attachments-private .guide{gap:3px;margin-top:12px}
-.attachments-private .ref{
+.attachments-private .ref,.ref.missing{
   min-width:0;display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;
   padding:8px 9px 7px 11px;border-radius:10px;border:1px solid var(--edge);background:var(--card)
 }
 .attachment-details{min-width:0;flex:1 1 0;display:grid;gap:2px}
 .attachment-role{font-size:11px;font-weight:520;color:var(--muted)}
 .attachment-name{font-size:12.5px;font-weight:530;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.attachments-private .ref :is(.remove,.replace,.quiet),.attachment-order button{
+.attachments-private .ref :is(.remove,.replace,.quiet),.ref.missing :is(.remove,.replace),.attachment-order button{
   position:static;min-height:26px;flex:none;border-radius:7px;padding:0 5px;color:#c9ccd1
 }
-.attachments-private .ref .remove,.attachment-order button{width:26px;background:#ffffff07}
+.attachments-private .ref .remove,.ref.missing .remove,.attachment-order button{width:26px;background:#ffffff07}
+#media .ref.missing{grid-column:1/-1;border-color:#ff777766}
+#media .ref.missing .attachment-role{color:#ff989d}
+#media .guide:has(.ref.missing){grid-template-columns:minmax(0,1fr);gap:4px}
 .attachments-private .ref :is(.check,.fine){margin:0}
 .attachments-private .ref .check{font-size:11.5px;gap:6px;padding:6px 0}
 .attachments-private .refs .attachment-details{flex-basis:calc(100% - 125px)}
@@ -79,6 +82,26 @@
 .nameRow input::placeholder{color:#999fa6;text-overflow:ellipsis}
 .nameRow input:focus{outline:1px solid var(--lime)}
 #referenceHint span{line-height:1.6;overflow-wrap:anywhere;white-space:pre-line}
+/* The mirror follows #prompt's content box, excluding its native scrollbar. */
+.promptbox{position:relative}
+#prompt,#mentionHighlights,.mentionCaret{line-height:1.55;letter-spacing:normal}
+#mentionHighlights{
+  position:absolute;top:0;left:0;overflow:hidden;white-space:pre-wrap;overflow-wrap:break-word;
+  unicode-bidi:plaintext;user-select:none;pointer-events:none
+}
+#mentionHighlights.trailing-break::after{content:"\200b"}
+#mentionHighlights .missing-mention{
+  color:#ff8989;background:#ff55551c;border-radius:3px;
+  text-decoration:underline;text-underline-offset:3px;text-decoration-color:#ff7777aa
+}
+#mentionHighlights:not([hidden]) + #prompt{
+  position:relative;background:transparent;color:transparent;caret-color:#f3f4f6
+}
+#mentionHighlights + #prompt::selection{color:#fff;background:#435966}
+@media(forced-colors:active){
+  #mentionHighlights{display:none}
+  #mentionHighlights:not([hidden]) + #prompt{color:CanvasText;caret-color:CanvasText;outline:1px dashed Highlight;outline-offset:-2px}
+}
 @media(prefers-reduced-motion:no-preference){
   #mentions{animation:mention-open .14s ease-out}
   @keyframes mention-open{from{opacity:0;transform:translateY(4px)}}

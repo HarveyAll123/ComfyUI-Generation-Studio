@@ -1,11 +1,14 @@
+import {resolveDraft,draftSettings} from './drafts.mjs?v=6d020732a888';
+import {restoreMedia} from './reuse-media.mjs?v=6e5ec5f51898';
+import {syncMentionHighlights} from './mentions.mjs?v=c936e93b2a31';
 import {editSize,editPresets,editRatios,editCapabilities,largeImage} from './edit-size.mjs?v=9c77dc9293fb';
-import {models,names,modes,ratios,resolveAuto,frameCount,dimensions,steps,issue,guideMode,active,soundOut} from './graph.mjs?v=858866c07ce9';
-import {library,bridge} from './library.mjs?v=00104dbd3621';
-import {el,btn,$,icon,check,error,toast,select,badge,ideas} from './ui.mjs?v=f62aa90d9e34';
-import {mediaTools} from './media.mjs?v=49de4df1cca8';
-import {historyPanel,label} from './history.mjs?v=491cd0992b4e';
-import {queue,view,storage,recentFiles} from './queue.mjs?v=beaed6dc3a8c';
-import {completionNotices} from './notifications.mjs?v=97ebf1aeee0b';
+import {models,names,modes,ratios,resolveAuto,frameCount,dimensions,steps,issue,guideMode,active,soundOut} from './graph.mjs?v=032cfa629122';
+import {library,bridge} from './library.mjs?v=8ab975130873';
+import {el,btn,$,icon,check,error,toast,select,badge,ideas} from './ui.mjs?v=d8f9f7132bf8';
+import {mediaTools} from './media.mjs?v=8183ab6e9a98';
+import {historyPanel,label} from './history.mjs?v=36b4d3ca13ad';
+import {queue,view,storage,recentFiles} from './queue.mjs?v=5ba6cd16bfa7';
+import {completionNotices} from './notifications.mjs?v=14fc43609645';
 
 const embedded=window.parent!==window;
 const fullscreen=$('fullscreen');
@@ -63,18 +66,19 @@ function adopt(data,initial){
   const kind=s&&supported(s.kind).length?s.kind:(supported('image').length?'image':'video');
   choose(kind,lastMode[kind],lastModel[kind]);
 }
+function blankState(kind,mode,model){
+  const hw=inventory.hw,compact=hw.device==='cpu'||!!hw.vram&&hw.vram<16*1073741824;
+  return {kind,mode,model,autoRatio:true,autoDuration:kind==='video',ratio:kind==='video'?'16:9':'1:1',seconds:5,draft:compact,
+    steps:mode==='omni'?25:50,pixels:compact?1024:2048,editResolution:0,random:true,seed:1,
+    refs:[],guides:[],first:null,last:null,detail:false,prompt:'',denoise:0.65};
+}
 function choose(kind,mode,model){
   const p=entry(kind,model)||supported(kind,mode)[0]||supported(kind)[0];
   if(!p){catalog.open();return}
   model=p.id;
   if(!p.modes.includes(mode))mode=p.modes[0];
   const key=kind+'-'+mode;
-  if(!states.has(key)){
-    const hw=inventory.hw,compact=hw.device==='cpu'||!!hw.vram&&hw.vram<16*1073741824;
-    states.set(key,{kind,mode,model,autoRatio:true,autoDuration:kind==='video',ratio:kind==='video'?'16:9':'1:1',seconds:5,draft:compact,
-      steps:mode==='omni'?25:50,pixels:compact?1024:2048,editResolution:0,random:true,seed:1,
-      refs:[],guides:[],first:null,last:null,detail:false,prompt:'',denoise:0.65});
-  }
+  if(!states.has(key))states.set(key,blankState(kind,mode,model));
   const old=s;s=states.get(key);
   if(s.model!==model){
     if(s.guides.length&&!p.guides)toast('Timeline guides stay in MiniMax. This model will skip them.');
@@ -262,6 +266,9 @@ function updateWarning(){
 }
 function count(){
   const n=s.prompt.length;$('count').textContent=n+' character'+(n===1?'':'s');$('clear').disabled=!n;
+  syncMentionHighlights(s);
+  $('draftStatus').hidden=undo?.next!==s;
+  $('missingHint').hidden=!$('prompt').hasAttribute('aria-invalid')&&!active(s).some(f=>f.missing);
 }
 $('model').onchange=e=>choose(s.kind,s.mode,e.target.value);
 function updateAuto(){
@@ -331,6 +338,7 @@ $('expand').onclick=()=>{if(!concealed)zoom(preview,previewKind)};
 function selectIdea(i){
   if(concealed||privacy)return;
   selectedResult=null;
+  clearPromptPanel();
   idea=i;preview='./art/'+ideas[i][0]+'.svg';previewKind='image';
   $('shot').classList.remove('result');$('actions').hidden=true;
   $('visual').replaceChildren(displayMedia(preview,'image',true));
@@ -354,16 +362,116 @@ async function reuse(r,kind){
     $('prompt').focus();
   }catch{toast('Could not read this creation from the ComfyUI output folder.')}
 }
+let panelRequest,undo,editorRevision=0;
+for(const event of ['input','change','click'])$('controls').addEventListener(event,()=>editorRevision++);
+function clearPromptPanel(){
+  panelRequest?.abort();
+  $('actions').replaceChildren();
+}
+function releaseDraft(draft){
+  if(!draft)return;
+  for(const file of [...draft.refs,...draft.guides,draft.first,draft.last]){
+    if(file?.url?.startsWith('blob:'))URL.revokeObjectURL(file.url);
+  }
+}
+$('undoDraft').onclick=()=>{
+  if(!undo||undo.next!==s)return;
+  const {key,previous,origin,audio,copies}=undo;
+  releaseDraft(s);
+  if(previous)states.set(key,previous);else states.delete(key);
+  undo=null;audioPref=audio;$('copies').value=copies;
+  choose(origin.kind,origin.mode,origin.model);
+  $('prompt').focus();
+};
+async function restoreDraft(recipe,signal){
+  const {kind,mode,model,prompt}=recipe;
+  if(!entry(kind,model)?.modes.includes(mode)){
+    toast('Restore this model in Models, or copy the prompt to an available model.');
+    return;
+  }
+  const origin=s,revision=editorRevision;
+  const restored=await restoreMedia(recipe);
+  if(signal.aborted)return;
+  if(origin!==s||revision!==editorRevision)return toast('Draft changed while loading. Click Reuse again to replace it.');
+  if(!s||!entry(kind,model)?.modes.includes(mode))return toast('Open Models to restore the original model and mode.');
+  const key=kind+'-'+mode;
+  const settings=draftSettings(recipe.settings);
+  // Earlier workflows saved only the actual seed. Keep it fixed on recovery.
+  if(settings.seed!=null&&settings.random==null)settings.random=false;
+  const next={...blankState(kind,mode,model),...settings,...restored,prompt};
+  releaseDraft(undo?.previous);
+  undo={key,next,previous:states.get(key),origin,audio:audioPref,copies:$('copies').value};
+  if(kind==='video'&&typeof next.audio==='boolean')audioPref=next.audio;
+  $('copies').value='1';
+  states.set(key,next);
+  choose(kind,mode,model);
+  $('prompt').focus({preventScroll:true});
+  $('prompt').scrollIntoView({block:'center'});
+}
+async function copyPrompt(text,body){
+  try{await navigator.clipboard.writeText(text)}
+  catch{
+    if(!body.isConnected)return;
+    const range=document.createRange(),selection=window.getSelection();
+    range.selectNodeContents(body);selection.removeAllRanges();selection.addRange(range);
+    try{
+      if(!document.execCommand('copy'))throw Error();
+      selection.removeAllRanges();
+    }catch{return toast('Prompt selected. Press '+(/Mac/.test(navigator.platform)?'⌘C':'Ctrl+C')+' to copy.')}
+  }
+  toast('Prompt copied');
+}
+async function promptPanel(actions,record,showSeed){
+  panelRequest=new AbortController();
+  const {signal}=panelRequest;
+  const panel=el('section','resultDraft'),body=el('div','savedText','Looking for the original prompt…');
+  panel.setAttribute('aria-label','Generation prompt');panel.append(body);actions.append(panel);
+  const result=await resolveDraft(record,signal).catch(()=>null);
+  if(signal.aborted||!panel.isConnected)return;
+  if(!result){
+    body.textContent='No saved prompt found for this file.';
+    return;
+  }
+  const {recipe,recovered}=result;
+  if(record.seed==null)showSeed(recipe.settings.seed);
+  body.id='savedPrompt';body.textContent=recipe.prompt;
+  const head=el('div','draftHead'),title=el('strong','',recovered?'Recovered prompt':'Prompt');
+  const copy=btn('Copy prompt',()=>copyPrompt(recipe.prompt,body),'','copy');
+  copy.id='copyPrompt';
+  const load=btn('Reuse',async()=>{
+    load.disabled=true;load.setAttribute('aria-busy','true');
+    load.lastChild.textContent='Restoring…';
+    try{await restoreDraft(recipe,signal)}
+    catch{if(!signal.aborted)toast('Could not restore this draft. You can still copy the prompt.')}
+    finally{load.disabled=false;load.removeAttribute('aria-busy');load.lastChild.textContent='Reuse'}
+  },'','history');
+  load.id='reuseDraft';
+  load.title='Restore the prompt, references and settings as a draft. Generate when ready.';
+  head.append(title,copy,load);panel.prepend(head);
+}
+// Result details remain usable under Privacy without creating a media element.
+function resultActions(r){
+  const a=$('actions'),info=el('span','sub',label(r));
+  a.hidden=false;a.replaceChildren(info);
+  const dl=el('a');dl.href=view(r.file);dl.download=r.file.filename;dl.append(icon('download'),document.createTextNode('Download'));
+  if(!concealed&&r.kind==='image')a.append(btn('Edit',()=>reuse(r,'image'),'','image'),btn('Animate',()=>reuse(r,'video'),'','video'));
+  a.append(dl);
+  function showSeed(seed){
+    if(seed==null)return;
+    info.textContent=label(r)+' · Seed '+seed;
+    dl.before(btn('Use seed',()=>{
+      if(!s){catalog.open();return}
+      s.seed=seed;s.random=false;$('advanced').open=true;refresh();toast('Fixed seed set for this mode.');
+    }));
+  }
+  showSeed(r.seed);
+  promptPanel(a,r,showSeed);
+}
 function renderResult(r){
   preview=view(r.file);previewKind=r.kind;
   const x=displayMedia(preview,previewKind);
   x.onerror=()=>toast('Preview unavailable. Check the original file in the output folder.');
   $('visual').replaceChildren(x);$('shot').classList.add('result');
-  const a=$('actions');a.hidden=false;a.replaceChildren(el('span','sub',label(r)+(r.seed!=null?' · Seed '+r.seed:'')));
-  const dl=el('a');dl.href=preview;dl.download=r.file.filename;dl.append(icon('download'),document.createTextNode('Download'));
-  if(r.kind==='image')a.append(btn('Edit',()=>reuse(r,'image'),'','image'),btn('Animate',()=>reuse(r,'video'),'','video'));
-  if(r.seed!=null)a.append(btn('Use seed',()=>{if(!s){catalog.open();return} s.seed=r.seed;s.random=false;$('advanced').open=true;refresh();toast('Fixed seed set for this mode.')}));
-  a.append(dl);
   return x;
 }
 function clearZoom(){
@@ -377,18 +485,19 @@ function paint(){
   stage.classList.toggle('private',privacy);
   stage.classList.toggle('covered',concealed);
   $('privacy').setAttribute('aria-pressed',String(privacy));
-  $('privacy').title=privacy?'Turn off Privacy mode. Previews will stay hidden until you show them.':'Privacy mode · Hide results, library and attachment previews (Alt + Shift + H)';
+  $('privacy').title=privacy?'Turn off Privacy mode. Previews will stay hidden until you show them.':'Privacy mode · Hide media previews and collapse the Library. Prompts stay visible. (Alt + Shift + H)';
   $('privacy').querySelector('span').textContent=privacy?'Privacy on':'Privacy';
   $('shot').hidden=concealed;
   $('cover').hidden=!concealed;
   $('visual').hidden=concealed;
   $('actions').hidden=true;
-  $('actions').replaceChildren();
+  clearPromptPanel();
   $('visual').replaceChildren();
+  if(selectedResult&&(!concealed||privacy))resultActions(selectedResult);
   if(concealed){
     preview=previewKind=null;
     $('coverTitle').textContent=selectedResult?(selectedResult.kind==='video'?'Video ready':'Image ready'):'Results hidden';
-    $('coverNote').textContent=privacy?'Privacy mode is on. New results stay hidden.':'Results stay covered until you show them.';
+    $('coverNote').textContent=privacy?'Privacy mode hides media previews. Prompts stay visible.':'Results stay covered until you show them.';
     $('reveal').hidden=privacy&&!selectedResult;
     $('reveal').title=privacy?'Show this result only':'Show results';
     return null;
@@ -420,7 +529,7 @@ function showResult(record,masked=false,generated=false){
 }
 function generated(record){
   const mediaElement=showResult(record,false,true);
-  notices.complete(record,mediaElement,privacy||concealed);
+  return notices.complete(record,mediaElement,privacy||concealed);
 }
 function openCompletion(record,wasHidden){
   for(const dialog of document.querySelectorAll('dialog[open]'))dialog.close();

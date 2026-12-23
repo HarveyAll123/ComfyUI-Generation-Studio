@@ -30,6 +30,25 @@ test('A covered result sends only a random token and type. A click preserves the
   assert.deepEqual(clicks,[['private',true]]);
   assert.equal(messages.at(-1),'studio:clear-ready');
 });
+
+test('A stalled preview cannot hold a minimized notification or send a late duplicate',async()=>{
+  const start=Date.now,media=Object.assign(new EventTarget(),{tagName:'VIDEO',preload:'metadata',readyState:0,isConnected:true});
+  const before=messages.length;
+  try{
+    const time=start();
+    Date.now=()=>time;
+    const result=notices.complete(secret,media,false);
+    Date.now=()=>time+3000;
+    window.dispatchEvent(new Event('studio-background-tick'));
+    await result;
+    assert.equal(messages.length,before+1);
+    assert.match(messages.at(-1),/^studio:ready:[a-f0-9-]{36}:video:$/);
+    assert.equal(media.preload,'metadata');
+    media.dispatchEvent(new Event('loadeddata'));
+    window.dispatchEvent(new Event('studio-background-tick'));
+    assert.equal(messages.length,before+1);
+  }finally{Date.now=start;notices.clear()}
+});
 test('Hiding a pending thumbnail cancels it and ignores old notifications',async()=>{
   const before=messages.length, media=new EventTarget();
   media.tagName='VIDEO';

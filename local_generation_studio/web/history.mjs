@@ -1,6 +1,7 @@
-import {$,el,btn,icon,ideas,toast} from './ui.mjs?v=f62aa90d9e34';
-import {names} from './graph.mjs?v=858866c07ce9';
-import {view,recentFiles,storage} from './queue.mjs?v=beaed6dc3a8c';
+import {libraryFolder} from './library-folder.mjs?v=594128b2b884';
+import {$,el,btn,icon,ideas,toast} from './ui.mjs?v=d8f9f7132bf8';
+import {names} from './graph.mjs?v=032cfa629122';
+import {view,recentFiles,storage} from './queue.mjs?v=5ba6cd16bfa7';
 import {libraryPage,stamp} from './order.mjs?v=157c7eb5716f';
 
 const key=f=>f.subfolder+'/'+f.filename;
@@ -26,7 +27,7 @@ async function outputs(){
     for(const j of jobs){
       const f=j.preview_output;
       if(f?.type!=='output'||!canShow(f))continue;
-      items.push({filename:f.filename,subfolder:f.subfolder,modified:j.execution_end_time||j.create_time,
+      items.push({filename:f.filename,subfolder:f.subfolder,jobId:j.id,modified:j.execution_end_time||j.create_time,
         kind:/\.(mp4|webm|mkv|m4v|mov|avi)$/i.test(f.filename)?'video':'image'});
     }
     return {items,total:items.length,folder:false};
@@ -36,6 +37,7 @@ export function historyPanel(chooseIdea,chooseResult,privateMode=false){
   let hidden=privateMode||!!storage.get('hideShelf',false);
   let mode=privateMode||hidden||storage.get('shelfTab','ideas')==='recent'?'recent':'ideas';
   const coveredFiles=new Set();
+  const closeFolder=libraryFolder(()=>privateMode||hidden||coveredFiles.size>0||$('stage').classList.contains('covered'));
   let selected=null,currentIdea=0,filter='all',source=null,loading=false,loadedAt=0;
   const dialog=$('galleryView'),rail=$('rail'),grid=$('galleryGrid'),toggle=$('toggleShelf');
   const search=$('filterHistory'),sort=$('sortHistory'),reset=$('resetHistory');
@@ -54,11 +56,13 @@ export function historyPanel(chooseIdea,chooseResult,privateMode=false){
     parent.replaceChildren();
   }
   function records(){
-    const local=recentFiles().filter(r=>canShow(r.file)),known=new Map(local.map(r=>[key(r.file),r]));
+    const local=recentFiles().filter(r=>canShow(r.file)),known=new Map([...local].reverse().map(r=>[key(r.file),r]));
     const all=new Map();
     for(const f of source?.items||[]){
       const id=key(f),metadata=known.get(id);
-      all.set(id,{...metadata,id:metadata?.id||id,file:{filename:f.filename,subfolder:f.subfolder},kind:f.kind,modified:f.modified});
+      const replaced=(f.jobId&&metadata?.id!==f.jobId)||f.modified>metadata?.finished+5000;
+      const match=replaced?null:metadata;
+      all.set(id,{...match,id:match?.id||f.jobId||id,file:{filename:f.filename,subfolder:f.subfolder},kind:f.kind,modified:f.modified});
     }
     for(const r of local)if(!all.has(key(r.file))&&(!source?.folder||stamp(r)>loadedAt))all.set(key(r.file),r);
     return [...all.values()];
@@ -74,6 +78,7 @@ export function historyPanel(chooseIdea,chooseResult,privateMode=false){
     // Only explicit Show grants permission to mount thumbnails again.
     if(!value)coveredFiles.clear();
     hidden=value;
+    closeFolder();
     if(hidden){
       if(dialog.open)dialog.close();
       clear(grid);clear(rail);
@@ -119,7 +124,8 @@ export function historyPanel(chooseIdea,chooseResult,privateMode=false){
   function render(resetScroll=false){
     const past=mode==='recent';
     pressed($('recent'),past);pressed($('ideas'),!past);
-    $('recent').title=hidden?'Select Library':past?'Open the full library':'Show your creations';
+    $('recent').title=(hidden?'Select Library':past?'Open the full library':'Show your creations')+' · Right-click for folder options';
+    $('openLibraryFolder').hidden=!past;
     $('gallery').hidden=!past||hidden;
     toggle.title=(hidden?'Show ':'Hide ')+(past?'library':'ideas');
     toggle.firstElementChild.textContent=toggle.title;

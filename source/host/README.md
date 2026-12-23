@@ -26,10 +26,13 @@ Place studio.ini beside the executable. Use UTF-8, one setting per line. For exa
 - When Port is blank, Studio checks ports 8000 and 8188. It uses 127.0.0.1 and expects the local ComfyUI endpoint at /api/system_stats, plus the installed Studio extension page.
 - If ComfyUI is already running and the extension is missing, install the extension, save your work and restart the backend. Try again reloads studio.ini.
 - The host restricts document navigation to the local Studio page. Fixed installation links open in the user's external browser only when requested.
+- Open library folder asks the running backend for its local `H3_Studio` output directory. Older sessions use ComfyUI's output or base directory options, then the configured root. Explorer opens an existing local folder only. Network drives, junctions and symbolic links are excluded.
 
 ## Completion popups
 
-Studio displays one seven-second popup at a time, including when minimized. Click it to bring Studio forward or click the X to dismiss. The page can supply a small JPEG when previews are enabled. The host only uses the thumbnail in memory and never sends it to Windows notification history. A privacy change, page reload or exit dismisses the current popup.
+Studio displays one popup at a time for seven seconds, or 15 seconds on the active display when minimized. Click it to bring Studio forward or click the X to dismiss. The page can supply a small JPEG when previews are enabled. The host only uses the thumbnail in memory and never sends it to Windows notification history. A privacy change, page reload or exit dismisses the current popup.
+
+While Studio is minimized or hidden and tracking jobs, Windows prompts the page to check for results every 2.7 seconds. This timer stops when Studio is restored, the queue no longer needs monitoring, the page reloads or Studio closes.
 
 ## Build and tests
 
@@ -41,4 +44,6 @@ From this host folder, run `./Build.ps1`. If sdk.nupkg is missing, the script do
 
 GenerationStudio.exe --verify runs a hidden connectivity and UI readiness check against an already-running ComfyUI, using an isolated test profile. It never starts the backend. TestStartup.ps1 runs two concurrent hidden test instances against a temporary local mock server. Neither test queues image or video work. Distribute only the intended application files, never a WebView2Data folder, test profile, user configuration or build output from this host directory.
 
-Run `./TestReadyPopup.ps1` for an offscreen test of the popup, including hidden previews, JPEG validation, click and dismiss behavior, DPI scaling and automatic expiry. It does not launch ComfyUI or open a visible window.
+Run `./TestReadyPopup.ps1` for an offscreen test of the popup, including hidden previews, JPEG validation, click and dismiss behavior, DPI scaling, automatic expiry and background polling. It does not launch ComfyUI or open a visible window.
+
+Run `./TestLibrary.ps1` to check folder lookup and local path validation against an isolated loopback server. The test uses synthetic directories under `proof` and never opens Explorer.

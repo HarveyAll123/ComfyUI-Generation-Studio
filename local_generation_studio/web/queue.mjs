@@ -1,14 +1,17 @@
+import {legacyDraft} from './legacy-draft.mjs?v=27e2fa2e5f20';
+import {captureDraft,archiveDraft} from './drafts.mjs?v=6d020732a888';
+import {bridge} from './library.mjs?v=8ab975130873';
 import {largeImage} from './edit-size.mjs?v=9c77dc9293fb';
-import {active,issue,createGraph,template,names,steps} from './graph.mjs?v=858866c07ce9';
+import {active,issue,createGraph,template,names,steps} from './graph.mjs?v=032cfa629122';
 import {memory,pressure,parallel} from './capacity.mjs?v=b62927900a19';
-import {$,toast,error,el,btn,icon} from './ui.mjs?v=f62aa90d9e34';
+import {$,toast,error,el,btn,icon} from './ui.mjs?v=d8f9f7132bf8';
 import {deviceInfo} from './catalog.mjs?v=80fe8f53d2de';
 const jsonPost=body=>({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
 const uuid=()=>crypto.randomUUID();
 const client=uuid();
 export const storage={
   get(name,fallback){try{return JSON.parse(localStorage.getItem('studio1:'+name))??fallback}catch{return fallback}},
-  set(name,value){try{localStorage.setItem('studio1:'+name,JSON.stringify(value))}catch{}}
+  set(name,value){try{localStorage.setItem('studio1:'+name,JSON.stringify(value));return true}catch{return false}}
 };
 async function request(path,opts={}){
   const res=await fetch('/api/'+path,{cache:'no-store',...opts});
@@ -42,12 +45,23 @@ export function view(file){
 const route=j=>j.worker?'generation-studio/worker/':'';
 const MAX=32;
 const randomSeed=()=>{const [a,b]=crypto.getRandomValues(new Uint32Array(2));return (a%65536)*4294967296+b};
-const compact=j=>Object.fromEntries(['id','model','modelName','mode','steps','seed','started','kind','worker','large','solo'].map(k=>[k,j[k]]));
+const compact=j=>Object.fromEntries(['id','model','modelName','mode','steps','seed','started','kind','worker','large','solo','recipe'].map(k=>[k,j[k]]));
 export function queue(getState,show){
   const queued=[],running=[],preparing=[],tasks=$('taskView'),generate=$('generate'),copies=$('copies');
   let stats,paused=false,dispatching=false,prepping=false,ws,lastPoll=0,block='',issueText='',lastWorkerCheck=0;
   let owner=false,lockPending=false,nextTime=0;
   const size=()=>running.length+queued.length+preparing.length;
+  let watching=false,notifying=0;
+  function watch(needed){
+    if(watching===needed)return;
+    try{
+      bridge(needed?'watch-ready':'unwatch-ready');
+      watching=needed;
+    }catch{} // An embedded page still has its normal polling timer.
+  }
+  function watchWork(){
+    watch(owner&&!!(running.length||notifying||!paused&&(queued.length||preparing.length)));
+  }
   function persist(){
     try{
       const tracked=running.map(compact),waiting=[];
@@ -108,6 +122,7 @@ export function queue(getState,show){
     $('pauseTasks').disabled=!owner||(!items.length&&!paused);
   }
   function display(){
+    watchWork();
     const count=size(),j=running[0];
     const chip=$('tasks').querySelector('span');chip.hidden=count===0;chip.textContent=String(count);
     $('tasks').title='Generation queue · '+running.length+' running · '+(count-running.length)+' waiting';
@@ -148,18 +163,36 @@ export function queue(getState,show){
       }else if(type==='executing'&&data.node){
         j.status=({'92':'Saving video','9':'Saving image','461':'Saving image','121':'Decoding audio','122':'Decoding video','42':'Decoding image','457':'Decoding image','136':'Reading the prompt','32':'Reading the prompt','474':'Reading the prompt','452':'Reading the prompt'})[data.node]||'Generating';
         j.progress=null;j.last=Date.now();display();
-      }else if(['execution_success','execution_error','execution_interrupted'].includes(type))setTimeout(()=>poll(j),180);
+      }else if(['execution_success','execution_error','execution_interrupted'].includes(type)||
+        (type==='executing'&&data.node===null)){
+        // The socket event can arrive before ComfyUI has saved the history row.
+        poll(j);
+        setTimeout(()=>poll(j),350);
+      }
     };
     ws.onclose=()=>{if(running.length)setTimeout(socket,3000)};
   }
   function remove(list,j){const i=list.indexOf(j);if(i>=0)list.splice(i,1)}
-  function finish(j,file,reason){
+  function finish(j,file,reason,historyEntry){
     remove(running,j);
     if(reason&&!j.stopping)failure(reason);
     if(file){
       const record={...compact(j),finished:Date.now(),file:{filename:file.filename,subfolder:file.subfolder||''}};
-      storage.set('results',[record,...recentFiles().filter(x=>x.id!==j.id)].slice(0,250));
-      show(record);
+      archiveDraft(record);
+      const recent=[record,...recentFiles().filter(x=>x.id!==j.id)].slice(0,250);
+      // Limit the duplicate cache so lengthy drafts leave room for queued work.
+      let remaining=500000;
+      for(const item of recent){
+        if(item.recipe&&(remaining-=JSON.stringify(item.recipe).length)<0&&item!==record)delete item.recipe;
+      }
+      if(!storage.set('results',recent))storage.set('results',recent.map(({recipe,...item})=>item));
+      // Keep the desktop wake-up active until a preview or its fallback is sent.
+      notifying++;
+      // A job resumed from an older Studio version has no editor snapshot.
+      // Use the history response we already have, without polling a second time.
+      const visible=record.recipe?record:{...record,historyChecked:true,recovered:legacyDraft(historyEntry,record)};
+      Promise.resolve().then(()=>show(visible)).catch(()=>toast('Saved to Library. Preview unavailable.'))
+        .finally(()=>{notifying--;watchWork()});
     }else if(j.stopping)toast('Generation stopped');
     persist();
     nextTime=Date.now()+(queued.length?(j.kind==='video'?4000:900):0);
@@ -179,7 +212,7 @@ export function queue(getState,show){
           return finish(j,null,(err?.[1]?.exception_message||'Generation failed. Check the ComfyUI log before resuming.').slice(0,320));
         }
         const file=Object.values(record.outputs||{}).flatMap(o=>[...(o.images||[]),...(o.videos||[]),...(o.gifs||[])]).find(f=>f.type==='output'&&f.filename);
-        if(file)return finish(j,file);
+        if(file)return finish(j,file,null,record);
         if(record.status?.completed)return finish(j,null,'ComfyUI finished without a saved preview. Check the output folder.');
       }else if(!j.worker){
         const q=await request('queue',{signal:AbortSignal.timeout(6000)});
@@ -285,7 +318,7 @@ export function queue(getState,show){
           if(!preparing.includes(j))continue;
           const graph=createGraph(base,s,j.seed);
           remove(preparing,j);
-          queued.push({...compact(j),graph});persist();
+          queued.push({...compact(j),graph,recipe:captureDraft(s,j.seed)});persist();
         }catch(e){
           if(preparing.includes(j)){
             remove(preparing,j);
@@ -362,9 +395,14 @@ export function queue(getState,show){
     if(e.key==='Enter'&&!e.repeat&&(e.ctrlKey||e.metaKey)&&!document.querySelector('dialog[open]')){e.preventDefault();run()}
   });
   claim();health();setInterval(()=>{if(!running.length&&!queued.length)health()},30000);
-  setInterval(()=>{
+  function tick(){
     if(!owner){if(!document.hidden)claim();return}
     if(Date.now()-lastPoll>1900){lastPoll=Date.now();running.forEach(poll)}
     if(size()){display();dispatch()}
-  },1000);
+  }
+  setInterval(tick,1000);
+  window.addEventListener('studio-background-tick',tick);
+  window.addEventListener('pagehide',()=>watch(false));
+  window.addEventListener('pageshow',()=>{watchWork();tick()});
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)tick()});
 }

@@ -1,34 +1,11 @@
-import {referenceMenu} from './mentions.mjs?v=ea8d8770d68a';
-import {el,btn,$,icon,check,error,toast} from './ui.mjs?v=f62aa90d9e34';
-import {maxFiles,frameCount,guideMode,issue,displayTags,resolveAuto,remapMentions,referencePlan,limits,types} from './graph.mjs?v=858866c07ce9';
-const accept={image:'.png,.jpg,.jpeg,.webp',video:'.mp4,.webm,.mov,.m4v',audio:'.mp3,.wav,.ogg,.flac,.m4a,.aac'};
+import {referenceMenu} from './mentions.mjs?v=c936e93b2a31';
+import {el,btn,$,icon,check,error,toast} from './ui.mjs?v=d8f9f7132bf8';
+import {maxFiles,frameCount,guideMode,issue,displayTags,resolveAuto,remapMentions,referencePlan,limits,types} from './graph.mjs?v=032cfa629122';
+import {accept,getType,inspect} from './reuse-media.mjs?v=6e5ec5f51898';
 export const groups=Object.values(accept).join(',');
 const attachmentKey='studio.hideAttachments';
 let uploadLimit=100*1024*1024;
 fetch('/api/features').then(r=>r.json()).then(f=>uploadLimit=f.max_upload_size||uploadLimit).catch(()=>{});
-function getType(file){
-  const ext='.'+file.name.split('.').pop().toLowerCase();
-  return types.find(t=>accept[t].split(',').includes(ext));
-}
-function inspect(file,type,url){
-  return new Promise((resolve,reject)=>{
-    const m=el(type==='image'?'img':type);
-    const timer=setTimeout(()=>fail(),15000);
-    function fail(){clearTimeout(timer);reject(Error('Cannot read '+file.name+'. Try PNG, JPG, H.264 MP4 or WAV.'))}
-    function ready(){
-      clearTimeout(timer);
-      if(type!=='image'&&!Number.isFinite(m.duration))return fail();
-      const duration=type==='image'?0:m.duration;
-      const sound=type==='video'&&(m.audioTracks?.length>0||m.webkitAudioDecodedByteCount>0||m.mozHasAudio===true);
-      const width=m.naturalWidth||m.videoWidth||0,height=m.naturalHeight||m.videoHeight||0;
-      resolve({file,url,type,duration,sound,width,height});
-    }
-    m.onerror=fail;
-    if(type==='image')m.onload=ready;
-    else{m.preload='metadata';m.onloadedmetadata=ready}
-    m.src=url;
-  });
-}
 export function mediaTools(getState,update,zoom,updateAuto){
   const box=$('media'),picker=$('picker');
   let privateMode=false,hideAttachments=false;
@@ -124,6 +101,10 @@ export function mediaTools(getState,update,zoom,updateAuto){
         if(file.size>=uploadLimit-4096)throw Error('Choose a file smaller than '+Math.round(uploadLimit/1048576)+' MB for this ComfyUI server.');
         const url=URL.createObjectURL(file);urls.push(url);
         const item=await inspect(file,type,url);
+        if(replace?.missing){
+          if(replace.nickname)item.nickname=replace.nickname;
+          if(type==='video')item.sound=replace.sound;
+        }
         if(s.profile?.audioRefs===false)item.sound=false;
         if(slot==='guides')item.index=replace?replace.index:unused(s,temp);
         temp.push(item);
@@ -135,7 +116,7 @@ export function mediaTools(getState,update,zoom,updateAuto){
       const warn=issue({...next,...resolveAuto(next)},false);
       if(warn)throw Error(warn);
       const previous=many?replace:s[slot];
-      if(previous)URL.revokeObjectURL(previous.url);
+      if(previous?.url?.startsWith('blob:'))URL.revokeObjectURL(previous.url);
       if(slot==='refs')changeRefs(s,()=>{s.refs=candidate},replace,temp[0]);
       else s[slot]=candidate;
     }catch(e){urls.forEach(u=>URL.revokeObjectURL(u));return error(e.message)}
@@ -161,17 +142,19 @@ export function mediaTools(getState,update,zoom,updateAuto){
   function remove(s,slot,f){
     if(slot==='refs')changeRefs(s,()=>{s.refs=s.refs.filter(a=>a!==f)});
     else if(Array.isArray(s[slot]))s[slot]=s[slot].filter(a=>a!==f);else s[slot]=null;
-    URL.revokeObjectURL(f.url);update();
+    if(f.url?.startsWith('blob:'))URL.revokeObjectURL(f.url);
+    update();
   }
   function card(s,slot,f,name){
-    const wrap=el('div','ref');
-    const replace=btn(hidden()?'Replace':'',()=>choose(slot,f),'replace','sync');
+    const wrap=el('div',f.missing?'ref missing':'ref');
+    const compact=hidden()||f.missing;
+    const replace=btn(compact?'Replace':'',()=>choose(slot,f),'replace','sync');
     replace.title='Replace '+f.file.name;replace.setAttribute('aria-label',replace.title);
-    if(hidden()){
+    if(compact){
       const details=el('div','attachment-details');
       const file=el('bdi','attachment-name',f.file.name);
       file.title=f.file.name;
-      details.append(el('span','attachment-role',name),file);
+      details.append(el('span','attachment-role',f.missing?name+' · Missing':name),file);
       wrap.append(details);
     }else{
       const thumb=btn('',()=>{if(!hidden()&&thumb.isConnected)zoom(f.url,f.type)},'thumb');
@@ -195,6 +178,7 @@ export function mediaTools(getState,update,zoom,updateAuto){
     };
     const x=btn('',()=>remove(s,slot,f),'remove','close');x.title='Remove '+name;x.setAttribute('aria-label',x.title);
     wrap.append(replace,x);
+    if(f.missing)return wrap;
     if(f.type==='video'&&(s.profile?.audioRefs!==false||f.sound))wrap.append(check('Use audio',f.sound,v=>{changeRefs(s,()=>{f.sound=v});update()}));
     if(f.type!=='image')wrap.append(el('div','fine',f.duration.toFixed(2)+' s'));
     if(slot==='refs'&&s.mode==='edit'&&f!==s.refs[0]){
@@ -253,6 +237,7 @@ export function mediaTools(getState,update,zoom,updateAuto){
     const {tagged,ordered,described=[]}=referencePlan(s);
     const describe=labels=>labels.length<=2?labels.join(', '):labels.length+' references';
     const parts=[];
+    if(s.refs.some(f=>f.missing))parts.push('Replace or remove missing files to continue.');
     if(tagged.length)parts.push('Tagged · '+describe(tagged));
     if(ordered.length)parts.push('Auto matched · '+describe(ordered));
     for(const group of described){
@@ -286,6 +271,7 @@ export function mediaTools(getState,update,zoom,updateAuto){
         const source=!omni&&item===s.refs[0];
         const name=source?('Source'+(values.length?' · '+values[0]:'')):values[0]||'Reference';
         cards.append(card(s,'refs',item,name));
+        if(item.missing)continue;
         for(const tag of values){
           const b=btn(tag,()=>mentions.insert(tag));b.title='Insert '+tag+' for '+item.file.name;$('tags').append(b);
         }
@@ -315,7 +301,7 @@ export function mediaTools(getState,update,zoom,updateAuto){
       box.append(r,el('div','fine',s.profile?.last===false?'This model uses a first frame only.':'Use either frame or both. Images are center-cropped to your chosen ratio.'));
     }
     if(guideMode(s)){
-      const d=el('details');d.id='guideDetails';d.open=!!s.guidesOpen;
+      const d=el('details');d.id='guideDetails';d.open=!!s.guidesOpen||s.guides.some(g=>g.missing);
       d.ontoggle=()=>{if(d.isConnected)s.guidesOpen=d.open};
       const title=el('summary');title.append(icon('frame'),document.createTextNode('Timeline guides'+(s.guides.length?' · '+s.guides.length:'')),icon('down'));d.append(title);
       const hint=el('div','fine');hint.id='guideRange';d.append(hint);

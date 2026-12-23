@@ -67,6 +67,19 @@ h1{margin:6px 0 0;font-weight:540;letter-spacing:-.055em;font-size:clamp(26px,2.
 #rail button:hover :is(img,video){transform:scale(1.04)}#rail button span{position:absolute;inset:auto 0 0;text-align:left;padding:20px 11px 9px;font-size:11px;font-weight:550;background:linear-gradient(transparent,#000b);text-overflow:ellipsis;white-space:nowrap;overflow:hidden}
 #rail>p{margin:auto;color:var(--muted);font-size:13px}
 #actions{padding-top:12px;gap:8px;flex-wrap:wrap}#actions .sub{margin-right:auto}#actions a,#actions button{padding:7px 10px}
+.resultDraft{flex:1 0 100%;min-width:0;max-width:100%;padding:12px 15px;border:1px solid #ffffff14;border-radius:14px;background:#ffffff04}
+.draftHead,#draftStatus{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.draftHead{margin-bottom:7px}
+.draftHead strong{margin-right:auto;font-size:13px;font-weight:600}
+.savedText{font-size:13px;color:var(--muted);line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere;max-height:6.2em;overflow:auto;user-select:text;-webkit-user-select:text}
+#savedPrompt{color:#dedfe2}
+#actions #reuseDraft{color:var(--lime);background:#d0fa650c;border-color:#d0fa6536}
+#actions #reuseDraft:hover{background:#d0fa6519;border-color:#d0fa6560}
+#draftStatus{background:#d0fa650c;font-size:12px;padding:9px 12px;border-radius:10px;margin-bottom:14px}
+#undoDraft{margin-left:auto;color:var(--lime);font-weight:600}
+#missingHint{margin-top:8px;color:#ff989d;font-size:12px;line-height:1.45}
+@media(max-height:780px){.savedText{max-height:4.65em}.resultDraft{padding:9px 12px}}
+@media(max-width:480px){.draftHead strong{width:100%}}
 #toast{position:fixed;bottom:25px;left:50%;transform:translateX(-50%);background:#272a2e;color:#fff;padding:12px 16px;border:1px solid #484b51;border-radius:12px;font-size:13px;z-index:5;box-shadow:0 6px 20px #0006;max-width:88%}
 #zoom{width:100vw;height:100dvh;max-width:none;max-height:none;border:0;background:#080909f7;margin:0;padding:24px;overflow:hidden}
 #zoom div,#zoom div>*{width:100%;height:100%;object-fit:contain}#zoom button{position:absolute;right:24px;top:24px;z-index:5}

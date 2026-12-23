@@ -117,11 +117,11 @@ function referenceTags(s,friendly){
 export const tags=s=>referenceTags(s,false);
 export const displayTags=s=>referenceTags(s,true);
 export const referenceAlias=/@(Image|Video|Audio)[_-]?(\d+)(?![\p{L}\p{M}\p{N}_@/\\-]|\.[\p{L}\p{N}_])/giu;
-function mapMentions(text,convert){
+export function mapMentions(text,convert){
   return text.replace(referenceAlias,(label,type,number,index)=>{
     // Avoid lookbehind on older WebKit. Keep emails, handles and paths intact.
     if(index&&/[\p{L}\p{M}\p{N}_.@+%/\\-]/u.test(text[index-1]))return label;
-    return convert('@'+type[0].toUpperCase()+type.slice(1).toLowerCase()+'-'+number);
+    return convert('@'+type[0].toUpperCase()+type.slice(1).toLowerCase()+'-'+number,index,label);
   });
 }
 export const normalizeMentions=text=>mapMentions(text,label=>label);
@@ -140,6 +140,7 @@ function aliasMap(s){
   if(s.mode==='edit'||s.mode==='omni'){
     const native=tags(s);
     for(const [file,labels] of displayTags(s)){
+      if(file.missing)continue;
       labels.forEach((label,i)=>map.set(label.toLowerCase(),native.get(file)[i]));
     }
   }
@@ -190,6 +191,7 @@ export function referencePlan(s){
 export function issue(s,checkPrompt=true){
   if(s.profile?(!s.profile.modes.includes(s.mode)||s.profile.id!==s.model||s.profile.kind!==s.kind):(!modes[s.kind]?.includes(s.mode)||!models[s.kind].includes(s.model)))return 'Open Models to check which files and modes are available.';
   const omni=s.mode==='omni',edit=s.mode==='edit';
+  if(checkPrompt&&active(s).some(f=>f.missing))return 'Replace or remove missing attachments before generating.';
   if(edit||omni){
     if(s.refs.length>maxFiles(s))return 'Remove '+(s.refs.length-maxFiles(s))+' file(s) to fit this model.';
     if(edit&&s.refs.some(t=>t.type!=='image'))return 'Edits use images only.';
@@ -200,7 +202,7 @@ export function issue(s,checkPrompt=true){
     if(omni){
       if(s.profile?.audioRefs===false&&s.refs.some(t=>t.type==='audio'||t.sound))return 'This setup has no audio reference support. Remove audio or restore the audio VAE.';
       for(const t of types){
-        const items=s.refs.filter(f=>f.type===t);
+        const items=s.refs.filter(f=>f.type===t&&!f.missing);
         if(items.length>limits[t])return 'Use up to '+limits[t]+' '+t+' references.';
         if(t==='image')continue;
         if(items.some(f=>!Number.isFinite(f.duration)||f.duration<1.995||f.duration>15.005))return 'Each '+t+' clip needs to be 2–15 seconds.';

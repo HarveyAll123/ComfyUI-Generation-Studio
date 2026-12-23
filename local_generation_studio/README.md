@@ -55,11 +55,30 @@ Click **Privacy** in the header or press **Alt+Shift+H** to cover results, colla
 
 When you turn off Privacy, choose **Show result**, **Show previews** or **Show library** under the viewer to bring each view back. The **Hide previews** control works across Edit image, Frames, Omni and timeline guides. These preferences are saved in the current Studio profile for this ComfyUI address. Privacy affects Studio’s display. Prompt text, filenames, files on disk, ComfyUI and other apps remain accessible.
 
+Desktop completion popups work while Studio is minimized. Click a popup to return to the result. Hidden results stay covered until you click **Show result**. A slow or unavailable preview falls back to a checkmark. Keep Studio running to receive popups.
+
 ## Library
+
+Choose **Open folder** in the Library strip or expanded window to open File Explorer on Windows, Finder on macOS or the Linux file manager. Right-click **Library** or press **Shift+F10** on the tab to open the folder or copy its path. The embedded ComfyUI view offers the path for manual opening.
+
+The file manager can show filenames and thumbnails outside Studio. Studio asks before opening it when Privacy is on or the Library or result is hidden. This leaves your Studio privacy settings intact.
 
 Select **Library** below the result and click **Show library** if the strip is closed. Click **Expand** or select **Library** again to search by model or filename. Choose **All**, **Images** or **Videos**. Sort newest or oldest first, or use filename order A–Z or Z–A. The grid and strip share filters, sorting and pages of 48 items. **Reset** clears the filters and restores newest first. **Hide library** collapses the strip. **Show library** brings it back without revealing the main result. Studio respects the reduced motion setting on your computer.
 
 The Library reads saved images and videos from the active ComfyUI output folder’s `H3_Studio` subfolder. When the extension is unavailable, Studio uses recent local results and ComfyUI jobs. Seeds are available for results recorded by this profile. Select a saved image and choose **Animate** to use it as the first frame or **Edit** to make it the source image.
+
+### Copy a prompt or reuse a draft
+
+Select a Library image or video. Its prompt appears below the result. In **Privacy** mode, you can read the saved prompt, use its seed, download the file, copy the prompt or reuse the draft with the preview still covered. Only **Show result** reveals the image or video. Outside Privacy mode, **Hide result** hides both the preview and the prompt panel.
+
+- **Copy prompt** copies the text, including tags such as `@Image-1`, `@Video-2` and `@Audio-1`. It leaves your editor and attachments alone.
+- **Reuse** switches to the original model and mode, restores the prompt, settings and available inputs, and sets **Outputs** to one. You can edit the draft or click **Undo** to bring back the previous draft. Only **Generate** or **Queue** submits it. If the model is missing, restore it under **Models** or copy the prompt to another model.
+- Red tags mean a reference is missing. Attach the right type of file or click **Replace** on its missing slot. Remove any unused missing files and their tags before generating. Other reference numbers stay in place when a file is unavailable.
+- New drafts keep the original **New seed each time** choice. To repeat a particular seed, choose **Use seed** after **Reuse**.
+
+Studio saves the original prompt, settings and input filenames in the local app profile. References point to files in ComfyUI’s `input/H3_Studio` folder. Moving media alone to another computer leaves those drafts and inputs behind. Privacy keeps saved prompts, the prompt editor and filenames readable.
+
+For older results, Studio can sometimes recover the prompt and rendered settings from ComfyUI history or metadata in a supported PNG or video. **Recovered prompt** may show standardized tags and the actual output size instead of the original Auto choices. If both sources are unavailable, Studio says so.
 
 ## Queue and memory
 

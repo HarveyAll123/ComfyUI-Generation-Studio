@@ -11,6 +11,7 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Reflection;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 static class Studio {
@@ -19,6 +20,48 @@ static class Studio {
     static void Check(bool ok,string message){if(!ok)throw new Exception(message);}
     static void Invoke(ReadyPopup popup,string name,EventArgs arg){
         typeof(ReadyPopup).GetMethod(name,BindingFlags.Instance|BindingFlags.NonPublic).Invoke(popup,new object[]{arg});
+    }
+    static void Pump(int milliseconds){
+        var watch=System.Diagnostics.Stopwatch.StartNew();
+        while(watch.ElapsedMilliseconds<milliseconds){
+            Application.DoEvents();
+            System.Threading.Thread.Sleep(12);
+        }
+    }
+    static void Background(){
+        int pulses=0;
+        var blocked=new TaskCompletionSource<bool>();
+        using(var watch=new ReadyWatch(()=>{pulses++;return blocked.Task;}))
+        using(var small=ReadyPopup.Parse("studio:ready:Bg:image:",new Rectangle(-600,-100,600,400),240,true))
+        using(var foreground=ReadyPopup.Parse("studio:ready:Fg:video:",area,96)){
+            var flags=BindingFlags.Instance|BindingFlags.NonPublic;
+            var timer=(Timer)typeof(ReadyWatch).GetField("timer",flags).GetValue(watch);
+            Check(timer.Interval==2700&&!timer.Enabled,"Idle background ticker");
+            watch.Track(true);
+            Check(!timer.Enabled,"Tracking while foregrounded");
+            watch.Background(true);
+            Check(timer.Enabled,"Tracked jobs must enable the minimized timer");
+            Check(new Rectangle(-600,-100,600,400).Contains(small.Bounds),"Small secondary monitor");
+            Check((bool)typeof(ReadyPopup).GetProperty("ShowWithoutActivation",flags).GetValue(small,null),"Activation");
+            var cp=(CreateParams)typeof(ReadyPopup).GetProperty("CreateParams",flags).GetValue(small,null);
+            Check((cp.ExStyle&0x08000000)!=0&&small.TopMost&&small.Owner==null,"Non-activating standalone window");
+            Invoke(small,"OnShown",EventArgs.Empty);
+            Invoke(foreground,"OnShown",EventArgs.Empty);
+            Pump(5800);
+            Check(pulses==1,"Background dispatch overlapped");
+            blocked.SetResult(true);
+            Pump(2800);
+            Check(pulses==2,"Background dispatch did not resume");
+            Check(foreground.IsDisposed&&!small.IsDisposed,"Popup expiry while foregrounded");
+            watch.Background(false);
+            Check(!timer.Enabled,"Restoring must stop polling");
+            watch.Background(true);
+            watch.Track(false);
+            Pump(5100);
+            Check(pulses==2&&!timer.Enabled&&!small.IsDisposed,"Unwatch or hidden expiry failed");
+            Pump(2100);
+            Check(small.IsDisposed,"Hidden popup did not expire");
+        }
     }
     static string Red(int width){
         using(var image=new Bitmap(width,144))
@@ -56,16 +99,10 @@ static class Studio {
             Test("/9j/wrong",96,false,false);
             Test("/9j/AAAA",96,false,true);
             Test(Red(513),96,false,true);
-            using(var p=ReadyPopup.Parse("studio:ready:"+new string('Z',48)+":image:",area,96)){
-                var watch=System.Diagnostics.Stopwatch.StartNew();
-                Invoke(p,"OnShown",EventArgs.Empty);
-                while(!p.IsDisposed&&watch.ElapsedMilliseconds<9500){
-                    Application.DoEvents();
-                    System.Threading.Thread.Sleep(15);
-                }
-                Check(p.IsDisposed&&watch.ElapsedMilliseconds>=6500,"Expiry failed");
-            }
-            Console.WriteLine("Passed hidden rendering, JPEG and message limits, click, dismiss, expiry and DPI scaling.");
+            using(var p=ReadyPopup.Parse("studio:ready:"+new string('Z',48)+":image:",area,96))
+                Check(p!=null,"Maximum token length");
+            Background();
+            Console.WriteLine("Passed rendering, JPEG and message limits, click, dismiss, background polling, expiry and DPI.");
             return 0;
         }catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
     }

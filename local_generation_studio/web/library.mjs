@@ -1,5 +1,5 @@
 import {scan,inspectFiles} from './catalog.mjs?v=80fe8f53d2de';
-import {el,btn,$,toast} from './ui.mjs?v=f62aa90d9e34';
+import {el,btn,$,toast} from './ui.mjs?v=d8f9f7132bf8';
 
 const desktop=new URLSearchParams(location.search).has('desktop');
 const windows=desktop&&!!window.chrome?.webview;

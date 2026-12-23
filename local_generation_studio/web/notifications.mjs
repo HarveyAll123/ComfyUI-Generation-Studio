@@ -1,13 +1,19 @@
-import {el,btn,icon} from './ui.mjs?v=f62aa90d9e34';
-import {bridge} from './library.mjs?v=00104dbd3621';
+import {el,btn,icon} from './ui.mjs?v=d8f9f7132bf8';
+import {bridge} from './library.mjs?v=8ab975130873';
 
 // Draw the frame already in the viewer. Never open another copy of the output.
 function thumbnail(media,signal){
   return new Promise(resolve=>{
     const video=media.tagName==='VIDEO',event=video?'loadeddata':'load';
     const preload=video?media.preload:null;
+    const deadline=Date.now()+2000;
+    const background=()=>{
+      if(video&&media.readyState>=2||!video&&media.complete)capture();
+      else if(Date.now()>=deadline)cancel();
+    };
     const finish=(value='')=>{
       clearTimeout(timer);
+      window.removeEventListener('studio-background-tick',background);
       media.removeEventListener(event,capture);
       media.removeEventListener('error',cancel);
       signal.removeEventListener('abort',cancel);
@@ -28,9 +34,13 @@ function thumbnail(media,signal){
         return finish(data.startsWith('data:image/jpeg;base64,')?data.split(',')[1]:'');
       }catch{cancel()}
     }
-    const timer=setTimeout(cancel,3500);
+    // Some webviews stop decoding in the background and throttle setTimeout.
+    // Let the desktop tick release a stalled preview even with timers paused.
+    const timer=setTimeout(cancel,2200);
+    window.addEventListener('studio-background-tick',background);
     signal.addEventListener('abort',cancel,{once:true});
     if(video?media.readyState>=2:media.complete)return capture();
+    if(media.error)return cancel();
     media.addEventListener(event,capture,{once:true});
     media.addEventListener('error',cancel,{once:true});
     if(video)media.preload='auto';
@@ -76,21 +86,34 @@ export function completionNotices(open){
     item.card=card;
   }
   window.addEventListener('studio-ready-click',event=>activate(event.detail));
-  window.addEventListener('studio-ready-supported',()=>{native=true});
+  window.addEventListener('studio-ready-supported',()=>{native=true;active?.resume?.()});
+  window.addEventListener('studio-background-tick',()=>active?.resume?.());
   window.addEventListener('pagehide',clear);
   send('ready-support');
   async function complete(record,media,hidden){
     clear();
     const item={record,hidden,token:crypto.randomUUID(),controller:new AbortController()};
     active=item;
-    if(!native&&send('ready-support'))await new Promise(resolve=>setTimeout(resolve,160));
+    if(!native&&send('ready-support')&&!native){
+      await new Promise(resolve=>{
+        const timeout=setTimeout(resume,250);
+        function resume(){
+          clearTimeout(timeout);
+          item.controller.signal.removeEventListener('abort',resume);
+          item.resume=null;resolve();
+        }
+        item.resume=resume;
+        item.controller.signal.addEventListener('abort',resume,{once:true});
+      });
+    }
     if(active!==item)return;
     const jpeg=hidden||!media?'':await thumbnail(media,item.controller.signal).catch(()=>'');
     if(active!==item)return;
     const kind=record.kind==='video'?'video':'image';
     item.sent=native&&send('ready:'+item.token+':'+kind+':'+jpeg);
     if(!item.sent)fallback(item,jpeg);
-    timer=setTimeout(clear,item.sent?8500:7000);
+    // Desktop popups stay available for up to 15s while minimized.
+    timer=setTimeout(clear,item.sent?30000:7000);
   }
   return {complete,clear};
 }

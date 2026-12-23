@@ -1,5 +1,79 @@
-import {$,el,icon} from './ui.mjs?v=f62aa90d9e34';
-import {displayTags,normalizeMentions} from './graph.mjs?v=858866c07ce9';
+import {$,el,icon} from './ui.mjs?v=d8f9f7132bf8';
+import {displayTags,mapMentions,normalizeMentions} from './graph.mjs?v=032cfa629122';
+
+// Use the graph parser's boundaries and the original UTF-16 offsets, including
+// short aliases whose canonical spelling has a different length.
+export function missingMentions(state,text=state?.prompt||''){
+  const known=new Set(),ranges=[];
+  if(state?.refs?.length&&['edit','omni'].includes(state.mode)){
+    for(const [file,aliases] of displayTags(state)){
+      if(!file.missing)for(const tag of aliases)known.add(tag);
+    }
+  }
+  mapMentions(text,(tag,start,raw)=>{
+    if(!known.has(tag))ranges.push({start,end:start+raw.length});
+    return raw;
+  });
+  for(const match of text.matchAll(/\[Missing (?:Image|Video|Audio)-\d+\]/gi)){
+    ranges.push({start:match.index,end:match.index+match[0].length});
+  }
+  return ranges.sort((a,b)=>a.start-b.start);
+}
+
+function mirrorText(t,mirror){
+  const style=getComputedStyle(t);
+  for(const name of ['fontFamily','fontSize','fontWeight','letterSpacing','padding','tabSize','wordSpacing','direction']){
+    mirror.style[name]=style[name];
+  }
+  // Keep the fractional width. Rounding before wrapping can shift entire lines.
+  mirror.style.width=(parseFloat(style.width)-(t.offsetWidth-t.clientWidth))+'px';
+  return style;
+}
+
+// Keep editing, selection, IME, clipboard and scrolling in the real textarea.
+function createHighlights(t){
+  const layer=el('div');
+  layer.id='mentionHighlights';layer.hidden=true;layer.setAttribute('aria-hidden','true');
+  t.before(layer);
+  function scroll(){
+    if(layer.hidden)return;
+    layer.scrollTop=t.scrollTop;layer.scrollLeft=t.scrollLeft;
+  }
+  function fit(){
+    if(layer.hidden)return;
+    mirrorText(t,layer);
+    layer.style.height=t.clientHeight+'px';
+    scroll();
+  }
+  t.addEventListener('scroll',scroll);
+  new ResizeObserver(fit).observe(t);
+  return {layer,fit};
+}
+let highlights;
+export function syncMentionHighlights(state){
+  const t=$('prompt'),text=t.value;
+  const ranges=missingMentions(state,text);
+  if(!ranges.length){
+    if(highlights){
+      highlights.layer.hidden=true;
+      highlights.layer.replaceChildren();
+      t.removeAttribute('aria-invalid');
+    }
+    return;
+  }
+  const {layer,fit}=highlights??=createHighlights(t);
+  const content=document.createDocumentFragment();
+  let cursor=0;
+  for(const {start,end} of ranges){
+    content.append(text.slice(cursor,start),el('mark','missing-mention',text.slice(start,end)));
+    cursor=end;
+  }
+  content.append(text.slice(cursor));
+  layer.classList.toggle('trailing-break',text.endsWith('\n'));
+  layer.replaceChildren(content);layer.hidden=false;
+  t.setAttribute('aria-invalid','true');
+  fit();
+}
 
 const key=text=>text.toLowerCase().replace(/[-_]/g,'');
 function partial(t){
@@ -12,11 +86,11 @@ function partial(t){
 
 // Approximate caret position in the textarea, accounting for line wrap and scroll.
 function caret(t,end){
-  const rect=t.getBoundingClientRect(),style=getComputedStyle(t);
+  const rect=t.getBoundingClientRect();
   const mirror=el('div'),marker=el('span','','\u200b');
+  mirror.className='mentionCaret';
   mirror.style.cssText='position:fixed;visibility:hidden;white-space:pre-wrap;overflow-wrap:break-word;left:0;top:0;';
-  for(const name of ['font','letterSpacing','lineHeight','padding','tabSize'])mirror.style[name]=style[name];
-  mirror.style.width=t.clientWidth+'px';
+  const style=mirrorText(t,mirror);
   mirror.append(document.createTextNode(t.value.slice(0,end)),marker);
   document.body.append(mirror);
   const y=rect.top+marker.offsetTop-t.scrollTop,x=rect.left+marker.offsetLeft;
@@ -70,6 +144,7 @@ export function referenceMenu(getState,hidden){
     if(!pending||!s||!['edit','omni'].includes(s.mode)||s.profile.tag==='source')return;
     const query=key(pending.token);
     for(const [file,aliases] of displayTags(s)){
+      if(file.missing)continue;
       for(const tag of aliases){
         if(key(tag).startsWith(query))choices.push({file,tag});
       }

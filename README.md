@@ -33,7 +33,10 @@ The package includes locally built, unsigned Windows executables and the source 
 - Choose **Outputs** for 1–8 variations. Add more prompts while earlier jobs run. Open the list beside **Generate** to monitor, pause, cancel or resume work.
 - Switch **Video sound** off for a silent export on supported workflows. Reference audio has separate controls.
 - Use **Show library** or **Hide library** under the viewer independently of **Show result** or **Hide result**. Choose **Library** and **Expand** to search, filter by media type or sort by date and filename. The strip and grid use the same filters.
-- Use **Privacy** in the header or press **Alt+Shift+H** to immediately cover results, close the Library and replace attachment previews with filenames. **Show result** reveals only the current result while Privacy is on. Completion notices then show a checkmark only. Clicking a notice focuses Studio without uncovering anything.
+- Click **Open folder** beside **Expand** to find your creations in File Explorer, Finder or your Linux file manager. Right-click **Library** to open the folder or copy its path.
+- Select an image or video in **Library** to see its saved prompt. **Copy prompt** keeps the reference tags. **Reuse** fills an editable draft with the original settings and available references. Red tags mean missing files. Review the draft and click **Generate** when ready.
+- Leave the desktop app running to receive completion popups while minimized. Visible results include a preview when available. Hidden results and Privacy mode use a checkmark only.
+- Use **Privacy** in the header or press **Alt+Shift+H** to cover media, close the Library and replace attachment previews with filenames. The selected result’s prompt, **Use seed**, **Download**, **Copy prompt** and **Reuse** stay available when their data is saved. Only **Show result** reveals the preview. Privacy notifications show a checkmark and keep the result covered when clicked.
 - Studio saves media to the ComfyUI output directory under `H3_Studio`. Privacy controls what appears in Studio. Prompts and filenames remain visible. A local profile keeps queue details including prepared prompts, input paths, seeds and recent result metadata. See the [user guide](local_generation_studio/README.md).
 
 ## Compatibility

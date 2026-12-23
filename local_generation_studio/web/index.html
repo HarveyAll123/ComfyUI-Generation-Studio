@@ -3,11 +3,11 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <title>Studio · ComfyUI</title>
-<link rel="stylesheet" href="./studio.css?v=60b9d48000fd">
+<link rel="stylesheet" href="./studio.css?v=c2be4e0e6257">
 <link rel="stylesheet" href="./workspace.css?v=5ad60d581c87">
 <link rel="stylesheet" href="./privacy.css?v=e2a9096e06c4">
-<link rel="stylesheet" href="./library-filters.css?v=35c5929fd3ae">
-<link rel="stylesheet" href="./attachment-privacy.css?v=e8fdf9f54841">
+<link rel="stylesheet" href="./library-filters.css?v=a0d21a3b0167">
+<link rel="stylesheet" href="./attachment-privacy.css?v=6fb670868ae0">
 <link rel="icon" href="./logo.svg">
 </head><body>
 <header>
@@ -28,8 +28,10 @@
       <div id="modes" class="segment" aria-label="Input mode"></div>
       <div id="audioRow" hidden></div>
       <div id="media"></div>
+      <div id="draftStatus" role="status" hidden><span>Draft restored. Generate when ready.</span><button id="undoDraft">Undo</button></div>
       <div class="row"><label for="prompt" id="promptLabel">Prompt</label><button id="idea" class="quiet" title="Insert a sample prompt"><i data-icon="spark"></i>Try an idea</button></div>
       <div class="promptbox"><textarea id="prompt" rows="5" spellcheck="true"></textarea><div class="row under"><span id="count">0 characters</span><button id="clear" aria-label="Clear prompt" title="Clear prompt"><i data-icon="erase"></i></button></div></div>
+      <div id="missingHint" role="status" hidden>Red means a reference is missing. Attach the matching file or remove the missing reference.</div>
       <div id="tags"></div>
       <div id="settings"></div>
       <details id="advanced"><summary><i data-icon="sliders"></i>Advanced settings<i data-icon="down"></i></summary>
@@ -77,16 +79,30 @@
     <div id="actions" hidden></div>
     <div class="row stripHead">
       <div><button id="ideas" aria-controls="shelf">Prompt ideas</button><button id="recent" aria-controls="shelf"><i data-icon="grid"></i>Library<span id="historyCount" hidden></span></button></div>
-      <div class="shelfTools"><button id="gallery" aria-haspopup="dialog" title="Search and filter the library" aria-label="Expand library" hidden><i data-icon="expand"></i><span>Expand</span></button>
+      <div class="shelfTools">
+        <button id="openLibraryFolder" class="folderButton" aria-label="Open library folder" hidden><i data-icon="folder"></i><span>Open folder</span></button>
+        <button id="gallery" aria-haspopup="dialog" title="Search and filter the library" aria-label="Expand library" hidden><i data-icon="expand"></i><span>Expand</span></button>
         <button id="toggleShelf" aria-controls="shelf" aria-expanded="true"><span>Hide</span><i data-icon="down"></i></button></div>
     </div>
     <div id="shelf"><div id="rail"></div></div>
   </section>
 </main>
 <div id="toast" role="status" hidden></div>
+<div id="libraryMenu" role="menu" aria-label="Library actions" hidden>
+  <button id="menuOpenLibrary" role="menuitem"><i data-icon="folder"></i><span>Open library folder</span></button>
+  <button id="menuCopyLibrary" role="menuitem" tabindex="-1"><i data-icon="copy"></i>Copy folder path</button>
+</div>
+<dialog id="folderConfirm" class="workspace" aria-labelledby="folderTitle" aria-describedby="folderNote">
+  <i data-icon="folder"></i>
+  <h2 id="folderTitle">Open library folder?</h2>
+  <p id="folderNote">Your file manager may show thumbnails and filenames outside Studio. Previews in Studio will stay hidden.</p>
+  <input id="libraryPath" type="text" readonly hidden aria-label="Library folder path">
+  <div><button id="folderCancel" autofocus>Cancel</button><button id="folderContinue" class="primary">Open folder</button></div>
+</dialog>
 <input type="file" id="picker" hidden>
 <dialog class="workspace" id="galleryView" aria-labelledby="historyTitle">
   <div class="row dialogHead"><div><h2 id="historyTitle">Library</h2><span id="historyHint" class="sub"></span></div>
+    <button id="galleryFolder" class="folderButton" aria-label="Open library folder"><i data-icon="folder"></i><span>Open folder</span></button>
     <button data-shield title="Hide previews in Privacy mode" aria-label="Enable Privacy mode" class="closeButton"><i data-icon="shield"></i></button>
     <button id="closeGallery" aria-label="Close library" class="closeButton"><i data-icon="close"></i></button></div>
   <div class="row galleryControls">
@@ -129,4 +145,4 @@
   <div class="row controlsBar"><button id="help">Setup guide</button><button id="folder" hidden>Model folder</button><button id="repair" hidden>Repair</button><button id="scan" class="primary">Scan models</button></div>
 </dialog>
 <dialog id="zoom"><button title="Close preview" aria-label="Close preview" class="glass"><i data-icon="close"></i></button><button data-shield title="Hide previews in Privacy mode" aria-label="Enable Privacy mode" class="glass"><i data-icon="shield"></i></button><div></div></dialog>
-<script type="module" src="./studio.mjs?v=025241f62074"></script></body></html>
+<script type="module" src="./studio.mjs?v=480961e86cca"></script></body></html>

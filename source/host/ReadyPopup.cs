@@ -3,13 +3,34 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Threading.Tasks;
 using System.Windows.Forms;
+
+// Chromium can throttle the page's own timers while its parent window is hidden.
+internal sealed class ReadyWatch : IDisposable {
+    readonly Timer timer=new Timer{Interval=2700};
+    readonly Func<Task> dispatch;
+    bool busy,tracking,background;
+    internal ReadyWatch(Func<Task> send){
+        dispatch=send;
+        timer.Tick+=Tick;
+    }
+    internal void Track(bool value){tracking=value;timer.Enabled=tracking&&background;}
+    internal void Background(bool value){background=value;timer.Enabled=tracking&&background;}
+    async void Tick(object sender,EventArgs e){
+        if(busy||!timer.Enabled)return;
+        busy=true;
+        try{await dispatch();}
+        finally{busy=false;}
+    }
+    public void Dispose(){timer.Dispose();}
+}
 
 // An unowned tool window stays visible when Studio is minimized. No shell notification
 // history, file paths, or on-disk thumbnail cache are involved.
 internal sealed class ReadyPopup : Form {
     const int MaxEncoded=180000;
-    readonly Timer expiry=new Timer{Interval=7000};
+    readonly Timer expiry=new Timer();
     readonly Bitmap thumbnail;
     readonly float scale;
     readonly string heading;
@@ -18,7 +39,7 @@ internal sealed class ReadyPopup : Form {
     bool hover;
     internal event Action<string> OpenResult;
 
-    internal static ReadyPopup Parse(string message,Rectangle area,int dpi){
+    internal static ReadyPopup Parse(string message,Rectangle area,int dpi,bool background=false){
         if(message==null||message.Length>MaxEncoded+68||!message.StartsWith("studio:ready:",StringComparison.Ordinal))return null;
         string[] fields=message.Split(new[]{':'},5);
         if(fields.Length!=5||fields[2].Length<1||fields[2].Length>48||fields[4].Length>MaxEncoded)return null;
@@ -26,7 +47,7 @@ internal sealed class ReadyPopup : Form {
         foreach(char c in fields[2])
             if(!(c>='a'&&c<='z'||c>='A'&&c<='Z'||c>='0'&&c<='9'||c=='-'))return null;
         if(fields[3]!="image"&&fields[3]!="video")return null;
-        return new ReadyPopup(fields[2],fields[3],fields[4],area,dpi);
+        return new ReadyPopup(fields[2],fields[3],fields[4],area,dpi,background);
     }
 
     static Bitmap Decode(string data){
@@ -45,7 +66,7 @@ internal sealed class ReadyPopup : Form {
         return null;
     }
 
-    ReadyPopup(string id,string kind,string data,Rectangle area,int dpi){
+    ReadyPopup(string id,string kind,string data,Rectangle area,int dpi,bool background){
         token=id;
         heading=kind=="video"?"Video ready":"Image ready";
         Text=AccessibleName=Studio.AppTitle+" · "+heading;
@@ -56,13 +77,14 @@ internal sealed class ReadyPopup : Form {
         BackColor=Color.FromArgb(25,27,31);
         DoubleBuffered=true;Cursor=Cursors.Hand;
         AutoScaleMode=AutoScaleMode.None;
-        scale=dpi/96f;
+        scale=Math.Min(dpi/96f,Math.Min(area.Width/326f,area.Height/120f));
         Func<int,int> z=n=>(int)Math.Round(n*scale);
         Size=new Size(z(290),z(84));
         Location=new Point(area.Right-Width-z(18),area.Bottom-Height-z(18));
         dismiss=new Rectangle(z(244),z(22),z(40),z(40));
         using(var outline=RoundRect(0,0,Width,Height,14*scale))Region=new Region(outline);
         thumbnail=Decode(data);
+        expiry.Interval=background?15000:7000;
         expiry.Tick+=delegate{Close();};
     }
     protected override bool ShowWithoutActivation{get{return true;}}
