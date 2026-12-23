@@ -4,15 +4,34 @@ import {normalizeMentions} from '../local_generation_studio/web/graph.mjs';
 
 // Only the shared icon initializer runs at import. Parsing needs no page or media.
 globalThis.document={querySelectorAll:()=>[]};
-const {missingMentions}=await import('../local_generation_studio/web/mentions.mjs');
+const {mentionRanges}=await import('../local_generation_studio/web/mentions.mjs');
 delete globalThis.document;
 
 const image=()=>({type:'image'});
 const edit={kind:'image',mode:'edit',model:'h3',refs:[image()]};
 const omni={kind:'video',mode:'omni',model:'h3',refs:[image(),{type:'video',sound:true}]};
 function missing(state,prompt){
-  return missingMentions({...state,prompt}).map(({start,end})=>prompt.slice(start,end));
+  return mentionRanges({...state,prompt}).filter(r=>!r.matched).map(({start,end})=>prompt.slice(start,end));
 }
+
+test('Green and red spans preserve the typed spelling and order for every media type',()=>{
+  const text='🎞️ @image_1, @Video-1 + @audio1\n@IMAGE1 @Image2 [Missing Video-1] @Audio-2';
+  const ranges=mentionRanges(omni,text);
+  assert.deepEqual(ranges.map(({start,end,matched})=>[text.slice(start,end),matched]),[
+    ['@image_1',true],['@Video-1',true],['@audio1',true],['@IMAGE1',true],
+    ['@Image2',false],['[Missing Video-1]',false],['@Audio-2',false]
+  ]);
+});
+
+test('Attaching, replacing and removing a file only changes the matching tag status',()=>{
+  const flags=refs=>mentionRanges({...omni,refs},'@Image1 @Video1 @Audio1').map(r=>r.matched);
+  const video={type:'video',sound:false},audio={type:'audio'};
+  assert.deepEqual(flags([image(),video,audio]),[true,true,true]);
+  assert.deepEqual(flags([image(),{...video,missing:true},audio]),[true,false,true]);
+  assert.deepEqual(flags([video,audio]),[false,true,true]);
+  assert.deepEqual(flags([image(),video]),[true,true,false]);
+  assert.deepEqual(mentionRanges(edit,'@ @Image- contact@image1.org /@Image1.jpg'),[]);
+});
 
 test('Original character offsets survive emoji, mixed-case aliases and pasted canonical text',()=>{
   const text='🎞️ use @image_1, @image2, @Video-10 and\n@AUDIO_1, then @Image2.';

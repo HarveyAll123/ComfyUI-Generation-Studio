@@ -3,7 +3,7 @@ import {displayTags,mapMentions,normalizeMentions} from './graph.mjs?v=032cfa629
 
 // Use the graph parser's boundaries and the original UTF-16 offsets, including
 // short aliases whose canonical spelling has a different length.
-export function missingMentions(state,text=state?.prompt||''){
+export function mentionRanges(state,text=state?.prompt||''){
   const known=new Set(),ranges=[];
   if(state?.refs?.length&&['edit','omni'].includes(state.mode)){
     for(const [file,aliases] of displayTags(state)){
@@ -11,11 +11,11 @@ export function missingMentions(state,text=state?.prompt||''){
     }
   }
   mapMentions(text,(tag,start,raw)=>{
-    if(!known.has(tag))ranges.push({start,end:start+raw.length});
+    ranges.push({start,end:start+raw.length,matched:known.has(tag)});
     return raw;
   });
   for(const match of text.matchAll(/\[Missing (?:Image|Video|Audio)-\d+\]/gi)){
-    ranges.push({start:match.index,end:match.index+match[0].length});
+    ranges.push({start:match.index,end:match.index+match[0].length,matched:false});
   }
   return ranges.sort((a,b)=>a.start-b.start);
 }
@@ -52,26 +52,26 @@ function createHighlights(t){
 let highlights;
 export function syncMentionHighlights(state){
   const t=$('prompt'),text=t.value;
-  const ranges=missingMentions(state,text);
+  const ranges=mentionRanges(state,text);
+  if(ranges.some(range=>!range.matched))t.setAttribute('aria-invalid','true');
+  else t.removeAttribute('aria-invalid');
   if(!ranges.length){
     if(highlights){
       highlights.layer.hidden=true;
       highlights.layer.replaceChildren();
-      t.removeAttribute('aria-invalid');
     }
     return;
   }
   const {layer,fit}=highlights??=createHighlights(t);
   const content=document.createDocumentFragment();
   let cursor=0;
-  for(const {start,end} of ranges){
-    content.append(text.slice(cursor,start),el('mark','missing-mention',text.slice(start,end)));
+  for(const {start,end,matched} of ranges){
+    content.append(text.slice(cursor,start),el('mark',matched?'matched-mention':'missing-mention',text.slice(start,end)));
     cursor=end;
   }
   content.append(text.slice(cursor));
   layer.classList.toggle('trailing-break',text.endsWith('\n'));
   layer.replaceChildren(content);layer.hidden=false;
-  t.setAttribute('aria-invalid','true');
   fit();
 }
 

@@ -73,7 +73,7 @@ Select a Library image or video. Its prompt appears below the result. In **Priva
 
 - **Copy prompt** copies the text, including tags such as `@Image-1`, `@Video-2` and `@Audio-1`. It leaves your editor and attachments alone.
 - **Reuse** switches to the original model and mode, restores the prompt, settings and available inputs, and sets **Outputs** to one. You can edit the draft or click **Undo** to bring back the previous draft. Only **Generate** or **Queue** submits it. If the model is missing, restore it under **Models** or copy the prompt to another model.
-- Red tags mean a reference is missing. Attach the right type of file or click **Replace** on its missing slot. Remove any unused missing files and their tags before generating. Other reference numbers stay in place when a file is unavailable.
+- In the prompt editor, green tags match attached files. Red, underlined tags mean a reference is missing. Attach the right type of file or click **Replace** on its missing slot. Remove any unused missing files and their tags before generating. Other reference numbers stay in place when a file is unavailable.
 - New drafts keep the original **New seed each time** choice. To repeat a particular seed, choose **Use seed** after **Reuse**.
 
 Studio saves the original prompt, settings and input filenames in the local app profile. References point to files in ComfyUI’s `input/H3_Studio` folder. Moving media alone to another computer leaves those drafts and inputs behind. Privacy keeps saved prompts, the prompt editor and filenames readable.

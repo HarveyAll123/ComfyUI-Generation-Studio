@@ -90,6 +90,9 @@
   unicode-bidi:plaintext;user-select:none;pointer-events:none
 }
 #mentionHighlights.trailing-break::after{content:"\200b"}
+#mentionHighlights .matched-mention{
+  color:#73e6a5;background:#42db881a;border-radius:3px
+}
 #mentionHighlights .missing-mention{
   color:#ff8989;background:#ff55551c;border-radius:3px;
   text-decoration:underline;text-underline-offset:3px;text-decoration-color:#ff7777aa
@@ -100,7 +103,8 @@
 #mentionHighlights + #prompt::selection{color:#fff;background:#435966}
 @media(forced-colors:active){
   #mentionHighlights{display:none}
-  #mentionHighlights:not([hidden]) + #prompt{color:CanvasText;caret-color:CanvasText;outline:1px dashed Highlight;outline-offset:-2px}
+  #mentionHighlights:not([hidden]) + #prompt{color:CanvasText;caret-color:CanvasText}
+  #prompt[aria-invalid=true]{outline:1px dashed Highlight;outline-offset:-2px}
 }
 @media(prefers-reduced-motion:no-preference){
   #mentions{animation:mention-open .14s ease-out}
