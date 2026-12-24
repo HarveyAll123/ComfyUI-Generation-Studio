@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import struct
+import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -82,6 +83,47 @@ class Fixtures(unittest.TestCase):
         self.assertEqual(len(gguf()) * 2, combined['disk'])
         self.assertEqual(3, len(combined['locations']))
         self.assertEqual(cat.models, runtime.Catalog(cat.digests).scan(self.items).models)
+
+    def test_auto_prefers_separate_cuda_package_and_honors_explicit_cpu_or_override(self):
+        root = self.root / '.generation-studio/runtimes'
+        exe = 'llama-server.exe' if os.name == 'nt' else 'llama-server'
+        cpu = root / 'llama' / exe
+        cuda = root / 'llama-cuda' / exe
+        for path in (cpu, cuda):
+            path.parent.mkdir(parents=True)
+            path.touch(mode=0o755)
+        with patch.object(runtime.Path, 'home', return_value=self.root), patch.dict(os.environ, GENERATION_STUDIO_LLAMA_SERVER=''):
+            self.assertEqual(runtime.runtime('auto'), str(cpu.resolve()))
+            cuda.with_name('ggml-cuda.dll' if os.name == 'nt' else 'libggml-cuda.so').touch()
+            self.assertEqual(runtime.runtime('auto'), str(cuda.resolve()))
+            self.assertEqual(runtime.runtime('cpu'), str(cpu.resolve()))
+            os.environ['GENERATION_STUDIO_LLAMA_SERVER'] = str(cpu)
+            self.assertEqual(runtime.runtime('auto'), str(cpu.resolve()))
+
+    def test_auto_memory_margin_includes_attached_projector_and_adapters(self):
+        adapter = self.root / 'adapter.gguf'
+        catalog, model = self.pair()
+        args, body = runtime.prepare(catalog, dict(request(model), device='auto'))
+        self.assertEqual(args[args.index('--fit-target') + 1], '2048')
+        self.assertEqual(args[args.index('--gpu-layers') + 1], 'auto')
+        self.assertNotIn('--device', args)
+        self.assertNotIn('--threads', args)
+        adapter.write_bytes(gguf('Delta', 'adapter', 'qwen4exp') + bytes(2**20))
+        catalog = runtime.Catalog().scan(self.items)
+        delta = next(m for m in catalog.models if m['adapter'])
+        image = dict(type='image', tag='@Image-1', name='still.jpg', images=[snapshot()])
+        data = request(model, attachments=[image])
+        data['adapters'] = [dict(id=delta['id'], location=str(adapter.resolve()), strength=.7)]
+        args, gpu_payload = runtime.prepare(catalog, dict(data, device='auto'))
+        self.assertEqual(args[args.index('--fit-target') + 1], '2050')
+        self.assertIn('--mmproj', args)
+        self.assertNotIn('--no-mmproj-offload', args)
+        args, cpu_payload = runtime.prepare(catalog, data)
+        self.assertNotIn('--fit-target', args)
+        self.assertEqual(args[args.index('--gpu-layers') + 1], '0')
+        self.assertEqual(args[args.index('--device') + 1], 'none')
+        self.assertEqual(cpu_payload, gpu_payload)
+        self.assertEqual(cpu_payload['max_tokens'], body['max_tokens'])
 
     def test_profile_isolation_and_adapter_removal(self):
         model = self.root / 'model.gguf'
@@ -241,6 +283,196 @@ class Fixtures(unittest.TestCase):
         req.remote = '192.168.0.4'
         req.headers.pop('Origin')
         self.assertFalse(runtime._local_request(req))
+
+
+class Routes(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        routes = runtime.web.RouteTableDef()
+        self.queue = MagicMock()
+        self.queue.get_tasks_remaining.return_value = 0
+        server = SimpleNamespace(routes=routes, prompt_queue=self.queue)
+        self.models = MagicMock()
+        self.enterContext(patch.dict(sys.modules, {
+            'server': SimpleNamespace(PromptServer=SimpleNamespace(instance=server)),
+            'comfy': SimpleNamespace(model_management=self.models)
+        }))
+        runtime.register()
+        self.handle = next(iter(routes)).handler
+
+    def req(self, action, **data):
+        return SimpleNamespace(match_info={'action': action}, host='localhost:8188', remote='127.0.0.1',
+                               content_type='application/json', headers={'X-Studio-Assistant': '1'},
+                               content_length=32, json=AsyncMock(return_value=data),
+                               transport=SimpleNamespace(is_closing=lambda: False))
+
+    async def test_capacity_is_a_read_only_idle_local_boolean(self):
+        for models, expected in [([object()], True), ([], False), (None, False)]:
+            self.models.loaded_models.return_value = models
+            response = await self.handle(self.req('capacity'))
+            self.assertEqual(json.loads(response.body), dict(loaded=expected))
+        self.models.loaded_models.side_effect = AttributeError
+        self.assertEqual(json.loads((await self.handle(self.req('capacity'))).body), dict(loaded=False))
+        self.models.loaded_models.reset_mock()
+        self.queue.get_tasks_remaining.return_value = 1
+        self.assertEqual((await self.handle(self.req('capacity'))).status, 400)
+        self.queue.get_tasks_remaining.return_value = 0
+        remote = self.req('capacity')
+        remote.remote = '192.168.0.2'
+        with self.assertRaises(runtime.web.HTTPForbidden):
+            await self.handle(remote)
+        self.models.loaded_models.assert_not_called()
+        self.models.unload_all_models.assert_not_called()
+
+    async def test_duplicate_stops_and_chat_wait_for_release(self):
+        started, releasing, released = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def fake_chat(*args, **kwargs):
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                releasing.set()
+                await released.wait()
+
+        with patch.object(runtime, 'runtime', return_value='mock') as choose, \
+                patch.object(runtime, 'prepare', return_value=([], {})), \
+                patch.object(runtime, 'chat', new=AsyncMock(side_effect=fake_chat)) as chat:
+            active = asyncio.create_task(self.handle(self.req('chat', id='test', device='auto', openEnded=True)))
+            await asyncio.wait_for(started.wait(), timeout=3)
+            choose.assert_called_once_with('auto')
+            chat.assert_awaited_once_with('mock', [], {}, open_ended=True)
+            self.assertEqual((await self.handle(self.req('capacity'))).status, 400)
+            await self.handle(self.req('cancel', id='unrelated'))
+            self.assertFalse(releasing.is_set())
+            first = asyncio.create_task(self.handle(self.req('cancel', id='test')))
+            await asyncio.wait_for(releasing.wait(), timeout=3)
+            second = asyncio.create_task(self.handle(self.req('cancel', id='test')))
+            await asyncio.sleep(0)
+            self.assertFalse(first.done() or second.done() or active.done())
+            released.set()
+            self.assertEqual([r.status for r in await asyncio.gather(first, second, active)], [200, 200, 409])
+            self.assertEqual((await self.handle(self.req('capacity'))).status, 200)
+
+
+class Continuation(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.args = ['--ctx-size', '4096']
+        self.payload = dict(messages=[dict(role='system', content='Use the selected profile.'),
+                                      dict(role='user', content='Tell me a story.')],
+                            max_tokens=2048, temperature=.6, top_p=.9, stop=['END'], stream=False)
+        self.spawn = self.enterContext(patch.object(runtime.subprocess, 'Popen'))
+        self.spawn.return_value.poll.return_value = None
+        client = self.enterContext(patch.object(runtime, 'ClientSession'))
+        self.session = client.return_value.__aenter__.return_value
+        self.session.get = MagicMock()
+        check = self.session.get.return_value.__aenter__.return_value
+        check.status = 200
+        check.json = AsyncMock(return_value={'modalities': {'vision': True}})
+        self.session.post = MagicMock()
+        self.response = self.session.post.return_value.__aenter__.return_value
+        self.response.status = 200
+
+    def answer(self, text, reason='stop', used=3000):
+        return dict(choices=[dict(message=dict(content=text, reasoning_content='private'),
+                                  finish_reason=reason)], usage=dict(total_tokens=used))
+
+    async def simulate(self, *responses, open_ended=False):
+        self.response.json = AsyncMock(side_effect=responses)
+        return await runtime.chat('mock', self.args, self.payload, open_ended=open_ended)
+
+    async def test_open_ended_retry_reuses_one_llm_and_one_audio_analysis(self):
+        image = dict(type='image_url', image_url={'url': snapshot()})
+        self.payload['messages'][-1]['content'] = [
+            image, dict(type='studio_audio', audio=wav(), tag='@Audio-1', transcribe=True, classify=False),
+            dict(type='text', text='Make a video')]
+        with patch.object(runtime, '_transcribe', return_value='A spoken line.') as transcribe:
+            result = await self.simulate(self.answer('**What style?**'), self.answer('A long dolly shot.'), open_ended=True)
+        self.assertEqual(result['reply'], 'A long dolly shot.')
+        self.assertIn('A spoken line.', result['transcripts'][0]['text'])
+        transcribe.assert_awaited_once()
+        self.spawn.assert_called_once()
+        self.spawn.return_value.kill.assert_called_once()
+        self.spawn.return_value.wait.assert_called_once()
+        first, second = (call.kwargs['json'] for call in self.session.post.call_args_list)
+        self.assertEqual(first['messages'][:-1], second['messages'][:-1])
+        first_content = first['messages'][-1]['content']
+        retry_content = second['messages'][-1]['content']
+        self.assertEqual(retry_content[:-1], first_content)
+        self.assertEqual(retry_content[0], image)
+        self.assertIn('A spoken line.', retry_content[1]['text'])
+        self.assertIn('choose a subject', retry_content[-1]['text'])
+        self.assertNotIn('openEnded', first)
+
+    async def test_only_bare_requests_retry_once_and_preserve_questions_on_failure(self):
+        question = self.answer('What subject？')
+        for bare, answers, expected in [
+            (False, [question], 'What subject？'),
+            (True, [self.answer('A quiet forest.')], 'A quiet forest.'),
+            (True, [question, self.answer('What time?')], 'What time?'),
+            (True, [question, asyncio.TimeoutError()], 'What subject？'),
+            (True, [self.answer('Which one?', 'length', 4096)], 'Which one?'),
+        ]:
+            with self.subTest(bare=bare, expected=expected):
+                self.spawn.reset_mock()
+                self.session.post.reset_mock()
+                result = await self.simulate(*answers, open_ended=bare)
+                self.assertEqual(result['reply'], expected)
+                self.assertEqual(self.session.post.call_count, len(answers))
+                self.spawn.assert_called_once()
+                self.spawn.return_value.wait.assert_called_once()
+
+    async def test_stop_during_open_ended_retry_releases_process(self):
+        with self.assertRaises(asyncio.CancelledError):
+            await self.simulate(self.answer('Which scene?'), asyncio.CancelledError(), open_ended=True)
+        self.spawn.assert_called_once()
+        self.spawn.return_value.kill.assert_called_once()
+        self.spawn.return_value.wait.assert_called_once()
+
+    async def test_continues_in_place_with_original_profile_and_media(self):
+        self.payload['messages'][-1]['content'] = [dict(type='image_url'), dict(type='text', text='Describe')]
+        result = await self.simulate(self.answer('The sun over the moun', 'length'), self.answer('tains.'))
+        self.assertEqual(result, dict(reply='The sun over the mountains.', transcripts=[]))
+        self.spawn.assert_called_once()
+        self.spawn.return_value.kill.assert_called_once()
+        first, following = self.session.post.call_args_list
+        self.assertEqual(first.args, following.args)
+        self.assertEqual(first.kwargs['json'], self.payload)
+        self.assertEqual(len(self.payload['messages']), 2)
+        self.assertEqual(following.kwargs['json'], dict(
+            self.payload, max_tokens=1032, continue_final_message=True, add_generation_prompt=False,
+            messages=[*self.payload['messages'], dict(role='assistant', content='The sun over the moun')]))
+
+    async def test_no_budget_or_unknown_usage_returns_partial_without_retry(self):
+        for used in (4050, 4096, 0, None, 'unknown'):
+            with self.subTest(used=used):
+                self.session.post.reset_mock()
+                result = await self.simulate(self.answer('First part', 'length', used))
+                self.assertEqual(result, dict(reply='First part', transcripts=[], incomplete=True))
+                self.session.post.assert_called_once()
+
+    async def test_second_cutoff_is_visible_and_never_retried(self):
+        first = self.answer('Chapter 1\n', 'length')
+        first['usage'] = dict(prompt_tokens=256, completion_tokens=2048)
+        result = await self.simulate(first, self.answer('The lake', 'length'))
+        self.assertEqual(result, dict(reply='Chapter 1\nThe lake', transcripts=[], incomplete=True))
+        self.assertEqual(self.session.post.call_count, 2)
+
+    async def test_failed_or_empty_continuation_preserves_partial(self):
+        for tail in (asyncio.TimeoutError(), self.answer(''), {}, self.answer('Chapter 1')):
+            with self.subTest(tail=type(tail)):
+                result = await self.simulate(self.answer('Chapter 1', 'length'), tail)
+                self.assertEqual(result, dict(reply='Chapter 1', transcripts=[], incomplete=True))
+
+    async def test_normal_stop_does_not_continue(self):
+        result = await self.simulate(self.answer('An intentional stop'))
+        self.assertEqual(result, dict(reply='An intentional stop', transcripts=[]))
+        self.session.post.assert_called_once()
+
+    async def test_stop_while_continuing_unloads_runtime(self):
+        with self.assertRaises(asyncio.CancelledError):
+            await self.simulate(self.answer('First part', 'length'), asyncio.CancelledError())
+        self.spawn.return_value.kill.assert_called_once()
+        self.spawn.return_value.wait.assert_called_once()
 
 
 class Stop(unittest.IsolatedAsyncioTestCase):

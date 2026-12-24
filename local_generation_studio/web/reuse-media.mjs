@@ -35,7 +35,7 @@ export function inspect(file,type,url){
 }
 
 const positive=n=>Number.isFinite(n)&&n>0?n:0;
-function uploadedName(path){
+export function uploadedName(path){
   if(typeof path!=='string'||!path.startsWith('H3_Studio/'))return '';
   const name=path.slice('H3_Studio/'.length);
   // Studio replaces special characters on upload. ComfyUI may append " (2)".

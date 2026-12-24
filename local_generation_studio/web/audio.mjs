@@ -1,5 +1,5 @@
-import {bindMedia} from './media-clipboard.mjs?v=686f753d7084';
-import {resolveDraft} from './drafts.mjs?v=d120b337429a';
+import {bindMedia} from './media-clipboard.mjs?v=1819adbc0954';
+import {resolveDraft} from './drafts.mjs?v=9823574c0cb0';
 
 // Native ComfyUI Stable Audio templates, with the optional prompt rewriter off.
 // Keep model paths and executable nodes private to this module. Remote callers

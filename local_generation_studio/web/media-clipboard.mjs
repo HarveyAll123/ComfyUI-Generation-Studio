@@ -1,4 +1,4 @@
-import {getType} from './reuse-media.mjs?v=6e5ec5f51898';
+import {getType} from './reuse-media.mjs?v=b7d41e5e998e';
 
 // A clipboard marker is useful only in the Studio window that created it.
 // Never put private filenames, URLs, prompts or media bytes in clipboard text.

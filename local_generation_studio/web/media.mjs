@@ -1,8 +1,8 @@
-import {bindMedia} from './media-clipboard.mjs?v=686f753d7084';
-import {referenceMenu} from './mentions.mjs?v=1d9ce1fb3f34';
+import {bindMedia} from './media-clipboard.mjs?v=1819adbc0954';
+import {referenceMenu} from './mentions.mjs?v=88ad1ff3e3e9';
 import {el,btn,$,icon,check,error,toast} from './ui.mjs?v=dbe7632316be';
-import {maxFiles,frameCount,guideMode,issue,displayTags,resolveAuto,remapMentions,referencePlan,limits,types} from './graph.mjs?v=4f94a6e5f303';
-import {accept,getType,inspect} from './reuse-media.mjs?v=6e5ec5f51898';
+import {maxFiles,frameCount,guideMode,issue,displayTags,resolveAuto,remapMentions,referencePlan,limits,types} from './graph.mjs?v=cd21934b8756';
+import {accept,getType,inspect} from './reuse-media.mjs?v=b7d41e5e998e';
 export const groups=Object.values(accept).join(',');
 const attachmentKey='studio.hideAttachments';
 let uploadLimit=100*1024*1024;
@@ -119,8 +119,8 @@ export function mediaTools(getState,update,zoom,updateAuto){
       if(warn)throw Error(warn);
       const previous=many?replace:s[slot];
       if(previous?.url?.startsWith('blob:'))URL.revokeObjectURL(previous.url);
-      if(slot==='refs')changeRefs(s,()=>{s.refs=candidate},replace,temp[0]);
-      else s[slot]=candidate;
+      if(slot==='guides')s[slot]=candidate;
+      else changeRefs(s,()=>{s[slot]=candidate},previous,temp[0]);
     }catch(e){urls.forEach(u=>URL.revokeObjectURL(u));return error(e.message)}
     if(slot==='guides')s.guidesOpen=true;
     update();
@@ -142,8 +142,9 @@ export function mediaTools(getState,update,zoom,updateAuto){
     }
   }
   function remove(s,slot,f){
-    if(slot==='refs')changeRefs(s,()=>{s.refs=s.refs.filter(a=>a!==f)});
-    else if(Array.isArray(s[slot]))s[slot]=s[slot].filter(a=>a!==f);else s[slot]=null;
+    const next=Array.isArray(s[slot])?s[slot].filter(a=>a!==f):null;
+    if(slot==='guides')s[slot]=next;
+    else changeRefs(s,()=>{s[slot]=next});
     if(f.url?.startsWith('blob:'))URL.revokeObjectURL(f.url);
     update();
   }
@@ -263,6 +264,11 @@ export function mediaTools(getState,update,zoom,updateAuto){
     range.textContent='Pin pictures to frames 0–'+end+'. Guides are separate from named references.';
     for(const field of box.querySelectorAll('.guide input'))field.max=end;
   }
+  function tagButton(item,tag){
+    const b=btn(tag,()=>mentions.insert(tag));
+    b.title='Insert '+tag+' for '+item.file.name;
+    $('tags').append(b);
+  }
   function show(s,transition=false){
     mentions.close();
     box.replaceChildren();$('tags').replaceChildren();
@@ -277,9 +283,7 @@ export function mediaTools(getState,update,zoom,updateAuto){
         const name=source?('Source'+(values.length?' · '+values[0]:'')):values[0]||'Reference';
         cards.append(card(s,'refs',item,name));
         if(item.missing)continue;
-        for(const tag of values){
-          const b=btn(tag,()=>mentions.insert(tag));b.title='Insert '+tag+' for '+item.file.name;$('tags').append(b);
-        }
+        for(const tag of values)tagButton(item,tag);
       }
       if(cards.childElementCount)box.append(cards);
       const counts=types.map(t=>s.refs.filter(x=>x.type===t).length+' / '+limits[t]+' '+({image:'images',video:'videos',audio:'audio'}[t])).join('  ·  ');
@@ -294,15 +298,18 @@ export function mediaTools(getState,update,zoom,updateAuto){
         hint.setAttribute('role','status');
         hint.append(icon('spark'),el('span'));
         box.append(hint);
-        if($('tags').childElementCount)box.append(referenceNames(s,labels));
+        if($('tags').childElementCount&&s.profile?.tag!=='source')box.append(referenceNames(s,labels));
         referenceHint(s);
       }
     }
     if(s.mode==='frames'){
       const r=el('div','frameRow');heading('Keyframes');
+      const labels=displayTags(s);
       for(const slot of (s.profile?.last===false?['first']:['first','last'])){
         const label=slot==='first'?'First frame':'Last frame';
-        r.append(s[slot]?card(s,slot,s[slot],label):drop(slot,label,'Drop a picture'));
+        const item=s[slot],tag=labels.get(item)?.[0];
+        r.append(item?card(s,slot,item,label+' · '+tag):drop(slot,label,'Drop a picture'));
+        if(tag&&!item.missing)tagButton(item,tag);
       }
       if(s.profile?.last===false)r.style.gridTemplateColumns='1fr';
       box.append(r,el('div','fine',s.profile?.last===false?'This model uses a first frame only.':s.profile?.requiresFirst?'Add a first frame and an optional last frame. Images are center-cropped to your chosen ratio.':'Use either frame or both. Images are center-cropped to your chosen ratio.'));

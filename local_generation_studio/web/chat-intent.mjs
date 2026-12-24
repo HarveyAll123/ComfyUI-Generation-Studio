@@ -56,7 +56,7 @@ function medium(text){
   // In a model-specific brief, a source like “from the attached image”
   // describes an input. An explicit output (“make an image”) still wins.
   if(first&&/\b(?:with|from|using|based on|use|dari|pakai|gunakan|dengan) (?:[\w-]+ ){0,4}$/.test(target.slice(0,target.search(kinds[first])))){
-    if(hyperFlowName.test(text))return 'video';
+    if(hyperFlowName.test(text)||pika.test(text))return 'video';
     if(isMingRequest(text))return 'image';
   }
   const timedScene=(timed.test(text)||pika.test(text)||hyperFlowName.test(text))&&scene.test(target);
@@ -66,8 +66,8 @@ function medium(text){
   // from the command. Only use these hints when there is no explicit target.
   if(hyperFlowName.test(text))return 'video';
   if(isMingRequest(text))return 'image';
+  if(pika.test(text)&&(prompt.test(text)||timed.test(text)||/\b(?:with|using|via|pakai|gunakan|dengan) (?:the )?pika\b/.test(text)))return 'video';
   if(prompt.test(text)||timed.test(text)){
-    if(pika.test(text))return 'video';
     if(/\bstable audio\b/.test(text))return 'audio';
     if(/\b(?:qwen(?: image| 2\.1)|mini ?max h3 image|z[ -]image)\b/.test(text))return 'image';
   }

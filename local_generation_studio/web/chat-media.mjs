@@ -1,4 +1,4 @@
-import {getType,accept} from './reuse-media.mjs?v=6e5ec5f51898';
+import {getType,accept} from './reuse-media.mjs?v=b7d41e5e998e';
 
 export const chatTypes=Object.values(accept).join(',');
 // HyperFlow Omni can use nine pictures. Keep the existing mixed-media budget.
@@ -18,6 +18,32 @@ export function chatFiles(files){
   checkChatFiles(items);
   return items;
 }
+// The desktop decides which local tools to use, even for a paired phone.
+// A scan advertises capabilities. Only selected files incur a processing cost.
+export function audioModes(model,catalog){
+  const modes=[];
+  if(model.audio)modes.push('native');
+  if(catalog?.transcription&&catalog?.classification)modes.push('both');
+  if(catalog?.transcription)modes.push('speech');
+  if(catalog?.classification)modes.push('sounds');
+  return [...modes,'levels'];
+}
+export function automaticAnalysis(files,model,catalog,offset=0){
+  const sound=files.some(f=>f.type!=='image')?audioModes(model,catalog)[0]:'off';
+  return {
+    visual:!!model.vision&&files.some(f=>f.type!=='audio'),
+    sound,videoAudio:files.some(f=>f.type==='video'),
+    soloVoice:!!catalog?.soloVoice&&['sounds','both'].includes(sound),offset
+  };
+}
+
+// Share the runtime's twelve snapshots fairly. Even eight videos receive
+// at least one frame each, and no single clip consumes more than three.
+export function videoFrameCounts(files){
+  const clips=files.filter(f=>f.type==='video').length;
+  const budget=12-files.filter(f=>f.type==='image').length;
+  return Array.from({length:clips},(_,i)=>Math.min(3,Math.floor(budget/clips)+(i<budget%clips?1:0)));
+}
 function ready(node,event){
   return new Promise((resolve,reject)=>{
     const timer=setTimeout(fail,15000);
@@ -29,7 +55,7 @@ function ready(node,event){
     node.addEventListener(event,done);node.addEventListener('error',fail);
   });
 }
-async function snapshots(file,video){
+async function snapshots(file,video,frameCount,poster=false){
   const item=document.createElement(video?'video':'img');
   const url=URL.createObjectURL(file);
   try{
@@ -38,17 +64,18 @@ async function snapshots(file,video){
     item.src=url;await loaded;
     const width=item.videoWidth||item.naturalWidth,height=item.videoHeight||item.naturalHeight;
     if(!width||!height||width*height>40e6)throw Error('Use images or video frames under 40 megapixels.');
-    const scale=Math.min(1,(video?640:896)/Math.max(width,height));
+    const scale=Math.min(1,(poster?256:video?640:896)/Math.max(width,height));
     const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d',{alpha:false});
     canvas.width=Math.max(1,Math.round(scale*width));canvas.height=Math.max(1,Math.round(scale*height));
     const frames=[];
-    for(const fraction of video?[.1,.5,.9]:[0]){
+    const positions=frameCount===3?[.1,.5,.9]:frameCount===2?[.2,.8]:[.5];
+    for(const fraction of video?positions:[0]){
       if(video){
         if(!Number.isFinite(item.duration)||!item.duration)throw Error('Video duration is unavailable.');
         const seeked=ready(item,'seeked');item.currentTime=item.duration*fraction;await seeked;
       }
       ctx.drawImage(item,0,0,canvas.width,canvas.height);
-      let jpeg=canvas.toDataURL('image/jpeg',.87);
+      let jpeg=canvas.toDataURL('image/jpeg',poster ? .72 : .87);
       if(jpeg.length>690000)jpeg=canvas.toDataURL('image/jpeg',.67);
       if(jpeg.length>690000)throw Error('Reference too detailed. Try a smaller image.');
       frames.push(jpeg);
@@ -57,6 +84,28 @@ async function snapshots(file,video){
   }finally{
     item.removeAttribute('src');if(video)item.load();URL.revokeObjectURL(url);
   }
+}
+
+// Preview only an already saved Chat attachment, never a host path or URL.
+export async function chatPoster(item){
+  const {file,type,tag}=item;
+  if(!(file instanceof Blob)||item.missing)throw Error('Reference unavailable.');
+  if(type==='image'||type==='video'){
+    const [image]=await snapshots(file,type==='video',1,true);
+    const poster=image.split(',')[1];
+    if(poster?.length<160000)return {tag,poster};
+  }
+  if(type==='audio'&&file.size<=24*1024*1024){
+    const ctx=new OfflineAudioContext(1,1,8000);
+    const buffer=await ctx.decodeAudioData(await file.arrayBuffer());
+    const samples=buffer.getChannelData(0),peaks=new Array(48).fill(0);
+    for(let i=0;i<samples.length;i+=8){
+      const k=Math.floor(i*peaks.length/samples.length);
+      peaks[k]=Math.max(peaks[k],Math.round(Math.abs(samples[i])*100));
+    }
+    return {tag,peaks};
+  }
+  throw Error('Reference preview unavailable.');
 }
 
 // Extract a bounded excerpt of user-provided samples. Never play or retain a copy.
@@ -98,13 +147,16 @@ export async function analyze(files,model,options){
   const attachments=[],refs=[],notes=[];
   const audioFiles=sound==='off'?[]:files.filter(f=>f.type==='audio'||f.type==='video'&&options.videoAudio);
   const limit=Math.floor(30/Math.max(1,audioFiles.length));
-  const frames=visual?files.reduce((n,f)=>n+(f.type==='video'?3:f.type==='image'?1:0),0):0;
-  if(frames>12)throw Error('Use up to 12 visual samples. Each video needs three.');
+  checkChatFiles(files);
+  const frames=videoFrameCounts(files);
+  if(!model.vision&&files.some(f=>f.type!=='audio'))
+    notes.push('This model cannot inspect images or frames. Choose a vision model for visual details.');
+  if(sound==='levels'&&audioFiles.length)notes.push('Only audio levels are available on this setup.');
   for(const f of files){
     const {type,name,tag,file,description}=f;
     const ref={type,name,tag,description},part={type,name,tag,images:[]};
     if(visual&&model.vision&&type!=='audio'){
-      part.images=await snapshots(file,type==='video');
+      part.images=await snapshots(file,type==='video',type==='video'?frames.shift():1);
       ref.snapshots=part.images.length;
     }
     if(audioFiles.includes(f)){

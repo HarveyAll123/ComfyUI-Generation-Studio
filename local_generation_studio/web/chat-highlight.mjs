@@ -1,4 +1,4 @@
-import {mapMentions,normalizeMentions} from './graph.mjs?v=4f94a6e5f303';
+import {mapMentions,normalizeMentions} from './graph.mjs?v=cd21934b8756';
 
 // Chat numbers files independently of the active editor. Keep original offsets
 // and spelling so even pasted aliases line up with the real editing caret.

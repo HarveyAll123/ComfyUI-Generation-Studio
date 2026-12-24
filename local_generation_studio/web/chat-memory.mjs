@@ -1,5 +1,5 @@
-import {chatFiles,chatTypes,checkChatFiles} from './chat-media.mjs?v=2cd1cf5750e4';
-import {mapMentions} from './graph.mjs?v=4f94a6e5f303';
+import {chatFiles,chatTypes,checkChatFiles} from './chat-media.mjs?v=b488ce24d02b';
+import {mapMentions} from './graph.mjs?v=cd21934b8756';
 import {saveFiles,loadFiles,deleteFiles} from './chat-storage.mjs?v=4b700c981777';
 import {btn,el} from './ui.mjs?v=dbe7632316be';
 
@@ -16,7 +16,7 @@ export function chatMemory({current,save,paint,toast,busy}){
   const states=new WeakMap();
   function state(t=current()){
     if(!states.has(t)){
-      const row={items:[],saved:[],all:new Map(),visual:false,sound:'off',videoAudio:false,offset:0};
+      const row={items:[],saved:[],all:new Map(),offset:0};
       states.set(t,row);
       if(records(t).length){
         row.loading=true;
@@ -62,6 +62,7 @@ export function chatMemory({current,save,paint,toast,busy}){
     const t=current(),s=state();
     const gone=index==null?s.items:s.items.slice(index,index+1);
     s.items=s.items.filter(x=>!gone.includes(x));
+    if(!s.items.some(f=>f.type!=='image'))s.offset=0;
     t.input=mapMentions(t.input||'',(tag,i,raw)=>byTag(gone,tag)&&!byTag(s.saved,tag)?'[Missing '+tag.slice(1)+']':raw);
     s.target=s.items.length?target(s.items):null;
   }

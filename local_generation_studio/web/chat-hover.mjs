@@ -1,4 +1,4 @@
-import {displayTags,normalizeMentions} from './graph.mjs?v=4f94a6e5f303';
+import {displayTags,normalizeMentions} from './graph.mjs?v=cd21934b8756';
 
 const tags='.as-rich mark.matched-mention,.as-ok,#tags button,#referenceNames .nameRow>span,[data-preview-tag]';
 const normalized=node=>node.dataset.previewTag||normalizeMentions(node.textContent.trim());
@@ -127,7 +127,7 @@ export function installTagHover(root,resolve,privacy){
 export function installEditorTagHover(root,getState,privacy){
   return installTagHover(root,tag=>{
     const state=getState();
-    if(!state?.refs?.length||!['edit','omni'].includes(state.mode))return;
+    if(state?.mode!=='frames'&&(!state?.refs?.length||!['edit','omni'].includes(state.mode)))return;
     for(const [item,labels] of displayTags(state))if(labels.includes(tag))return item;
   },()=>privacy()||root.querySelector('#media')?.classList.contains('attachments-private'));
 }

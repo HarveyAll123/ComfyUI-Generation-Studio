@@ -39,7 +39,7 @@ async function main(){
           switch(p.split('/').pop()){
             case 'info':return route.fulfill({json:{folders:{Folder:['/fake']},runtime:true}});
             case 'scan':return route.fulfill({json:{runtime:true,issues:[],profiles:[],models:[
-              {id:'test',name:'Test model',size:1000,disk:1000,locations:[{uid:'test',path:'/fake/test.gguf',
+              {id:'test',name:'Test model',vision:true,size:1000,disk:1000,locations:[{uid:'test',path:'/fake/test.gguf',
                 source:'Folder',name:'test.gguf'}]}]}});
             case 'chat':
               calls.push(req.postDataJSON());
@@ -72,6 +72,9 @@ async function main(){
       await button('Send',composer).click();
       await page.getByText('Response '+n,{exact:true}).waitFor();
       const message=calls[n-1].messages.at(-1);
+      assert.equal(calls[n-1].attachments.length,1);
+      assert.equal(calls[n-1].attachments[0].tag,'@Image-1');
+      assert.match(calls[n-1].attachments[0].images[0],/^data:image\/jpeg;base64,/);
       assert.match(message.content,/front\.png/);
       assert.match(message.content,/Fixture notes/);
       await covered();
@@ -112,6 +115,8 @@ async function main(){
     }));
     const fixture=i=>({name:'front.png',mimeType:'image/png',buffer:Buffer.from(samples[i],'base64')});
     await composer.locator('input[type=file]').first().setInputFiles(fixture(0));
+    assert.equal(await composer.locator('input[type=checkbox], select').count(),0);
+    assert.equal(calls.length,0,'analysis only runs on Send');
     await page.getByLabel('@Image-1 notes').fill('Fixture notes');
     await covered();
     await send(1);

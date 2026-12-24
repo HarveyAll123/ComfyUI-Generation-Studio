@@ -84,6 +84,8 @@
 #assistantPanel .as-thread-row.as-current{background:#ffffff0e;box-shadow:inset 0 0 0 1px #ffffff13}
 #assistantPanel button.as-thread{min-width:0;padding:9px 10px;font-weight:500;line-height:1.43}
 #assistantPanel .as-thread span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block;text-align:left}
+#assistantPanel button.as-thread.as-receiving{color:var(--lime);background:#d0fa650a}
+#assistantPanel .as-thread.as-receiving i{flex:none}
 #assistantPanel .as-more{min-height:32px;padding:0;font-size:21px;background:none;border:0;color:#c4c8cf}
 #assistantPanel .as-chat-actions{display:flex;grid-column:1/-1;gap:6px;padding:4px 7px 7px}
 #assistantPanel .as-chat-actions button{min-height:32px;padding:5px 10px;flex:1}
@@ -243,8 +245,19 @@ body:has(#assistantPanel:not([hidden])) .readyCard{top:94px;bottom:auto}
 #assistantPanel .as-chat-actions{flex-wrap:wrap;gap:4px;padding:4px 2px 6px}
 #assistantPanel .as-chat-actions button{padding:4px 6px;font-size:12px}
 #assistantPanel .as-move{color:var(--lime)}
+#assistantPanel .as-conversation-heading{display:grid;grid-template-columns:minmax(0,1fr) 34px;align-items:center;margin:6px 4px -6px 0}
+#assistantPanel .as-conversation-heading .as-kicker{margin:0 9px}
+#assistantPanel .as-conversation-heading .as-more{color:var(--as-dim)}
+#assistantPanel .as-more[aria-expanded=true]{background:#d0fa6514;color:var(--lime)}
+#assistantPanel .as-folder-actions{margin:4px 0 6px 2px;padding:4px;background:#26292c;border:1px solid #ffffff14;border-radius:13px;box-shadow:0 4px 10px #0002}
+#assistantPanel .as-folder-actions button{border-color:transparent;gap:8px;line-height:1.4}
+#assistantPanel .as-folder-actions svg{flex-shrink:0}
+#assistantPanel .as-empty-folder{color:var(--as-dim);padding:8px 9px;font-size:13px;line-height:1.5}
 @media(max-width:1050px){
-  #assistantPanel .as-side .as-folder{order:-1}
+  #assistantPanel .as-side .as-back{order:-1}
+  #assistantPanel .as-conversation-heading{display:flex;margin:3px 0;gap:5px}
+  #assistantPanel .as-conversation-heading .as-more{min-width:34px}
+  #assistantPanel .as-folder-actions{margin:0;padding:2px}
 }
 
 #assistantPanel dialog.as-saved-dialog{width:640px;max-width:94vw;max-height:82vh;overflow:auto}
@@ -266,3 +279,21 @@ body:has(#assistantPanel:not([hidden])) .readyCard{top:94px;bottom:auto}
   #assistantPanel .as-composer>.as-row:last-child{gap:5px}
   #assistantPanel .as-composer>.as-row:last-child button{padding:6px 8px;font-size:12px}
 }
+
+#assistantPanel :is(.as-revise-action,.as-revise-symbol) svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round}
+#assistantPanel dialog.as-revise{width:min(560px,94vw);max-width:94vw;max-height:90vh;padding:clamp(16px,4vw,24px);overflow:auto;background:linear-gradient(150deg,#282c2d,#202225 58%);border-color:#ffffff21}
+#assistantPanel .as-revise h2{display:flex;align-items:center;gap:12px;font-size:20px;margin:0 0 10px}
+#assistantPanel .as-revise-symbol{display:grid;place-items:center;width:38px;height:38px;border-radius:12px;background:#d0fa6510;color:var(--lime);box-shadow:inset 0 0 0 1px #d0fa6529}
+#assistantPanel .as-revise-symbol svg{width:19px;height:19px}
+#assistantPanel .as-revise .as-note{margin:0;font-size:13px;line-height:1.55}
+#assistantPanel .as-revise .as-chat-input{margin-top:16px;background:#121416;border-radius:13px}
+#assistantPanel .as-revise .as-chat-input :is(textarea,.as-chat-highlights){padding:12px 14px;border:1px solid transparent;border-radius:13px}
+#assistantPanel .as-revise .as-chat-input textarea{display:block;background:transparent;min-height:clamp(90px,20vh,215px);max-height:46vh;border-color:var(--as-border)}
+#assistantPanel .as-revise-files{display:flex;flex-wrap:wrap;gap:6px;max-height:15vh;overflow:auto;margin:12px 0 0;padding:0;list-style:none}
+#assistantPanel .as-revise-files li{min-width:0;overflow-wrap:anywhere;padding:5px 9px;border-radius:8px;background:#ffffff0b;color:#d6dbdd;font-size:12px}
+#assistantPanel .as-revise-warning{margin-top:16px;padding:12px 14px;background:#fdc18b0a;box-shadow:inset 0 0 0 1px #fdc18b25;border-radius:12px;font-size:13px;line-height:1.5}
+#assistantPanel .as-revise-warning strong{color:#ffd29d;font-weight:550}
+#assistantPanel .as-revise-warning p{margin:3px 0 0;color:#c9cdd2}
+#assistantPanel .as-revise-footer{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:18px}
+#assistantPanel .as-revise-footer .check{min-height:36px;margin:0;color:#cdd1d5}
+#assistantPanel .as-revise-footer .as-row{justify-content:flex-end;margin:0 0 0 auto}

@@ -74,7 +74,8 @@ def _local(request):
 
 def _plain(path, predicate):
     info = os.lstat(path)
-    return predicate(info.st_mode) and not getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    return (predicate(info.st_mode) and (not stat.S_ISREG(info.st_mode) or info.st_nlink == 1)
+            and not getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
 def _base():
@@ -196,6 +197,33 @@ def _output(folder, file):
     return path
 
 
+def _library_reference(output_dir, input_dir, record, cached):
+    # A Library ID represents one specific output. Check the open file, so a
+    # replacement between listing, selecting and sending will not be imported.
+    try:
+        source = _output(output_dir, record["file"])
+        mime = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+                ".webp": "image/webp", ".mp4": "video/mp4", ".wav": "audio/wav"}.get(source.suffix.lower())
+        _require(mime and 0 < record["size"] <= MAX_UPLOAD, web.HTTPUnsupportedMediaType)
+        with source.open("rb") as stream:
+            def verify():
+                info = os.fstat(stream.fileno())
+                _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and (info.st_size, info.st_mtime_ns) ==
+                         (record["size"], record["stamp"]), web.HTTPNotFound)
+            verify()
+            if cached:
+                return None
+            raw = stream.read(record["size"] + 1)
+            verify()
+            _require(len(raw) == record["size"], web.HTTPNotFound)
+    except OSError:
+        raise web.HTTPNotFound() from None
+    try:
+        return _save_upload(input_dir, raw, mime)
+    except Exception:
+        raise web.HTTPUnsupportedMediaType() from None
+
+
 def _digest(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
@@ -204,7 +232,8 @@ def _mobile_script():
     # The already-installed Android client allows only /remote.mjs. Serve the
     # same modules to both native clients without adding a generic file route.
     parts = [(STATIC / "remote.mjs").read_text(encoding="utf8")]
-    for module, name in (("phone-chat", "mountPhoneChat"), ("phone-director", "mountPhoneDirector")):
+    for module, name in (("phone-chat", "mountPhoneChat"), ("phone-director", "mountPhoneDirector"),
+                         ("phone-controls", "mountPhoneControls")):
         source = (STATIC / (module + ".mjs")).read_text(encoding="utf8")
         parts.append(f"function {name}(root,api){{\n" +
                      source.replace("export function " + name, "function " + name) +
@@ -245,18 +274,36 @@ def _library_page(directory, body):
 def _workspace_request(area, data, uploads):
     _require(isinstance(data, dict) and len(data) <= 36)
     chat = area == "chat"
-    actions = ("state", "send", "rename", "hide", "model") if chat else (
+    actions = ("state", "send", "rename", "autoTitle", "hide", "restore", "delete", "model", "preview",
+               "edit", "regenerate") if chat else (
         "state", "new", "choose", "project", "add", "edit", "move", "duplicate", "remove",
-        "review", "queue", "pause", "resume", "cancel", "preview", "export", "restore")
+        "review", "queue", "pause", "resume", "cancel", "preview", "export", "restore", "previewTag")
     _require(data.get("action") in actions)
     strings = ("action thread text title model sound" if chat else
                "action project shot revision title brief continuity ratio kind model mode prompt direction "
                "dialogue sound transition scope approval").split()
-    flags = ("visual",) if chat else ("selected", "pin", "audio", "random")
+    flags = ("visual", "hidden", "confirmDelete") if chat else ("selected", "pin", "audio", "random")
     numbers = () if chat else ("seconds", "trim", "tail", "fade", "position", "volume", "seed",
                                "flashSteps", "offset", "version")
     out = {}
     for field, value in data.items():
+        if chat and field == "turn" and data["action"] in ("edit", "regenerate", "preview"):
+            _require(isinstance(value, str) and re.fullmatch(
+                r"turn-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", value))
+            out[field] = value
+            continue
+        if field == "tag" and data["action"] == ("preview" if chat else "previewTag"):
+            _require(isinstance(value, str) and re.fullmatch(r"@(Image|Video|Audio)-[1-9][0-9]{0,5}", value))
+            out[field] = value
+            continue
+        if field == "labels" and data["action"] in ("send", "edit", "add"):
+            # Display metadata only. Upload lookup still uses opaque IDs.
+            _require(isinstance(value, list) and isinstance(data.get("refs"), list)
+                     and len(value) == len(data["refs"]) <= (9 if chat else 16)
+                     and all(isinstance(s, str) and 0 < len(s) <= 140
+                             and not re.search(r"[\\/\x00-\x1f]", s) for s in value))
+            out[field] = value
+            continue
         if field == "refs":
             _require(data["action"] in ("send", "edit", "add") and isinstance(value, list)
                      and len(value) <= (9 if chat else 16)
@@ -272,6 +319,27 @@ def _workspace_request(area, data, uploads):
         else:
             raise web.HTTPBadRequest()
         out[field] = value
+    if chat:
+        action = out["action"]
+        if action == "preview":
+            _require("tag" in out and out.keys() <= {"action", "thread", "hidden", "tag", "turn"})
+        if action in ("edit", "regenerate"):
+            fields = {"action", "thread", "hidden", "turn"}
+            if action == "edit":
+                fields.add("text")
+                _require(out.get("text", "").strip())
+            _require("turn" in out and out.keys() <= fields)
+        if action in ("rename", "autoTitle", "hide", "restore", "delete", "preview", "edit", "regenerate"):
+            _require(re.fullmatch(r"[A-Za-z0-9:_-]{1,96}", out.get("thread", "")))
+        if action in ("hide", "restore"):
+            _require(out.get("hidden", False) == (action == "restore"))
+        if action == "delete":
+            _require(out.get("confirmDelete") is True)
+        else:
+            _require("confirmDelete" not in out)
+    if not chat and out["action"] == "previewTag":
+        _require(out.keys() == {"action", "project", "shot", "revision", "tag"})
+        _require(all(re.fullmatch(r"[A-Za-z0-9:_-]{1,96}", out[k]) for k in ("project", "shot", "revision")))
     if chat and out["action"] == "send":
         _require(out.get("text", "").strip() and out.get("sound", "off") in
                  ("off", "native", "speech", "sounds", "both", "levels"))
@@ -376,6 +444,10 @@ class Remote:
         self.queue = {}
         self.refs = {}
         self.shared = {}
+        self.library_refs = {}
+        self.events = {}
+        self.event_cursors = {}
+        self.seen_events = {}
         self.requests = {}
         self.index_lock = asyncio.Lock()
         self.owner = ""
@@ -411,6 +483,11 @@ class Remote:
 
     def clear_workspace(self, identity):
         self.shared.pop(identity, None)
+        self.events.pop(identity, None)
+        self.event_cursors.pop(identity, None)
+        # Basic uploads remain available, but PC Library selections require a grant.
+        for key in self.library_refs.pop(identity, {}).values():
+            self.refs.get(identity, {}).pop(key, None)
         for ticket, (device, future, _) in list(self.requests.items()):
             if device == identity:
                 self.requests.pop(ticket, None)
@@ -473,6 +550,29 @@ class Remote:
             items.append(dict(id=key, name=name, kind=row["kind"], size=row["size"], time=row["time"]))
         return _json(dict(items=items, total=total))
 
+    async def attach(self, device, body):
+        revision = self.workspace(device)
+        ticket = body.get("id")
+        _require(set(body) == {"op", "id"} and isinstance(ticket, str))
+        record = self.shared.get(device, {}).get(ticket)
+        _require(record, web.HTTPNotFound)
+        _require(not self.upload_lock.locked(), web.HTTPTooManyRequests)
+        async with self.upload_lock:
+            import folder_paths
+            refs = self.refs.setdefault(device, {})
+            imported = self.library_refs.setdefault(device, {})
+            key = imported.get(ticket)
+            _require(key or len(refs) < 64, web.HTTPTooManyRequests)
+            ref = await asyncio.to_thread(_library_reference, folder_paths.get_output_directory(),
+                                          folder_paths.get_input_directory(), record, bool(key))
+            self.workspace(device, revision)
+            _require(self.shared.get(device, {}).get(ticket) == record, web.HTTPForbidden)
+            if not key:
+                key = secrets.token_hex(12)
+                refs[key] = ref
+                imported[ticket] = key
+            return _json(dict(id=key))
+
     async def relay(self, owner, area, body):
         revision = self.workspace(owner)
         if area == "recipe":
@@ -496,6 +596,10 @@ class Remote:
             _require(reply is not None, web.HTTPConflict)
             if area == "chat":
                 self.chat_results(owner, reply)
+            # The relay validates display labels. Advertise this only when the
+            # running engine understands them, even if the UI is newer.
+            if (area == "chat" and "threads" in reply) or (area == "director" and "shots" in reply):
+                reply["acceptsLabels"] = True
             return _json(reply)
         except asyncio.TimeoutError:
             raise web.HTTPGatewayTimeout() from None
@@ -608,6 +712,26 @@ class Remote:
         self.queue[ticket] = dict(owner=owner, task="cancel", jobId=job["jobId"])
         self.signal.set()
 
+    def emit(self, kind, status, owner=None):
+        # Push only the outcome. Every device gets a separate in-memory buffer
+        # with no file names, prompts, thread IDs, thumbnails or error details.
+        if kind not in ("image", "video", "audio", "chat") or status not in ("completed", "failed"):
+            return
+        now = int(time.time() * 1000)
+        for key, device in self.devices.items():
+            if key == owner or device.get("workspace") is True:
+                cursor = self.event_cursors[key] = max(self.event_cursors.get(key, 0) + 1, now)
+                events = self.events.setdefault(key, [])
+                events.append(dict(id=cursor, kind=kind, status=status))
+                del events[:-64]
+
+    def read_events(self, owner, body):
+        cursor = self.event_cursors.setdefault(owner, int(time.time() * 1000))
+        since = body.get("since", cursor)
+        _require(type(since) is int and 0 <= since <= 9007199254740991)
+        return _json(dict(cursor=cursor,
+                          events=[event for event in self.events.get(owner, []) if event["id"] > since]))
+
     def sync(self, body):
         self.models = [m for m in body.get("models", []) if m.get("kind") in ("image","video","audio")]
         self.busy = body.get("busy", True)
@@ -617,6 +741,18 @@ class Remote:
         sources = {j["sourceId"]: j for j in live.values() if j.get("sourceId")}
         changed = False
         commands = []
+        # The desktop retries a batch if a sync reply was lost. A repeated
+        # event must never deliver a second notification.
+        events = body.get("events", [])
+        _require(isinstance(events, list) and len(events) <= 64 and all(isinstance(e, dict) for e in events))
+        for event in events:
+            nonce = event.get("id")
+            if not isinstance(nonce, str) or not re.fullmatch("[0-9a-f-]{36}", nonce) or nonce in self.seen_events:
+                continue
+            self.seen_events[nonce] = True
+            if len(self.seen_events) > 256:
+                self.seen_events.pop(next(iter(self.seen_events)))
+            self.emit(event.get("kind"), event.get("status"))
         for ticket, (device, future, command) in self.requests.items():
             if command is not None and not future.done():
                 self.workspace(device, command["revision"])
@@ -624,6 +760,7 @@ class Remote:
                 self.requests[ticket] = (device, future, None)
         for identity, device in self.devices.items():
             for ticket, job in device["jobs"].items():
+                previous = job["status"]
                 answer = updates.get(ticket)
                 if answer and job["status"] == "sending":
                     if answer.get("id"):
@@ -662,6 +799,8 @@ class Remote:
                 elif job["status"] == "sending" and time.time() - job.get("issued",0) > 120:
                     job["status"] = "failed"
                     changed = True
+                if job["status"] != previous:
+                    self.emit(job["kind"], job["status"], identity)
         if changed:
             self.save()
         return commands
@@ -691,6 +830,7 @@ class Remote:
                 if job["status"] == "sending":
                     job["status"] = "failed"
         self.queue.clear()
+        self.seen_events.clear()
         for device in self.devices:
             self.clear_workspace(device)
         self.refs.clear()
@@ -810,6 +950,8 @@ class Remote:
         if not key and op == "state":
             return _json({"check": self.pending["check"] if waiting else ""})
         _require(key, web.HTTPUnauthorized)
+        if op == "events":
+            return self.read_events(key, body)
         if op == "state":
             device = self.devices[key]
             jobs = [dict(id=ticket, kind=j["kind"], model=j["model"], time=j["time"],
@@ -821,6 +963,8 @@ class Remote:
                               workspace=device.get("workspace") is True))
         if op == "library":
             return await self.library(key, body)
+        if op == "attach":
+            return await self.attach(key, body)
         if op in ("chat", "director", "recipe", "queue"):
             return await self.relay(key, op, body)
         if op == "submit":

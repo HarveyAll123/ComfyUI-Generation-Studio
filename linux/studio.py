@@ -911,6 +911,12 @@ class Studio:
             self.setup()
         elif command == "studio:guide":
             self.open_uri(GUIDE)
+        elif command == "studio:tailscale-download":
+            self.open_uri("https://tailscale.com/download")
+        elif command == "studio:tailscale-android":
+            self.open_uri("https://play.google.com/store/apps/details?id=com.tailscale.ipn")
+        elif command == "studio:tailscale-ios":
+            self.open_uri("https://apps.apple.com/app/tailscale/id1470499037")
         elif command == "studio:open-comfy":
             self.open_comfy()
 

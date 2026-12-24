@@ -1,6 +1,6 @@
-import {limits,mapMentions,normalizeMentions} from './graph.mjs?v=4f94a6e5f303';
+import {limits,mapMentions,normalizeMentions} from './graph.mjs?v=cd21934b8756';
 import {promptRatio,ratios} from './edit-size.mjs?v=b179717573b6';
-import {hyperFlowName,isMingRequest} from './chat-intent.mjs?v=00a18da75246';
+import {hyperFlowName,isMingRequest} from './chat-intent.mjs?v=b0c26c8f04b4';
 
 // Use only durations the selected workflow supports. Prefer the fewest
 // clips, filling earlier ones first while leaving a valid final clip.
@@ -131,6 +131,7 @@ function aspect(text){
   return promptRatio(clean);
 }
 
+const frameRequest=/\b(?:(?:first|last|start|end|opening|closing)[ -]frames?|frames? mode|mode frames?|frame (?:awal|akhir|pertama|terakhir))\b/i;
 function inputMode(kind,text,items,describedAudio,override){
   if(override){
     const modes={audio:['text'],image:['text','edit'],video:['text','frames','omni']};
@@ -154,14 +155,14 @@ function inputMode(kind,text,items,describedAudio,override){
     return tag;
   });
   if(kind==='audio'){
-    if(items.length&&!describedAudio)throw Error('Audio generation uses text only. Enable analysis for the attached files to describe them, or remove them and describe the sound.');
+    if(items.length&&!describedAudio)throw Error('Audio generation uses text only. Choose a model that can analyze these files, or remove them and describe the sound.');
     return 'text';
   }
   if(kind==='image'){
     if(counts.image!==items.length)throw Error('Image edits need image files only. Remove video and audio from Chat first.');
     return items.length?'edit':'text';
   }
-  const frames=override?override==='frames':/\b(?:(?:first|last|start|end|opening|closing)[ -]frames?|frames? mode|mode frames?|frame (?:awal|akhir|pertama|terakhir))\b/i.test(text);
+  const frames=override?override==='frames':frameRequest.test(text);
   const omni=override?override==='omni':/\bomni\b/i.test(text);
   if(frames&&omni)throw Error('Choose either Omni references or first and last frames.');
   if(frames){
@@ -198,6 +199,40 @@ function textSteps(text){
   const count=Number(match[1]??match[2]??match[3]);
   if(![4,6,8].includes(count))throw Error('Choose 4, 6 or 8 sampling steps for HyperFlow H3 Flash.');
   return count;
+}
+
+// For a revision or "make it with ..." only carry settings from the
+// previous user brief. Never parse a model's suggested scene or timecodes.
+export function followupBrief(question,previous,kind,models=[]){
+  const fields=[question];
+  if(!namedModel(question,models)){
+    const id=namedModel(previous,models);
+    if(id){
+      const known={pika:'Pika H3 Flex',h3:'MiniMax H3',hyperflow:'HyperFlow H3 Flash',
+        qwen:'Qwen Image 2.1','qwen-turbo':'Qwen Image 2.1 Turbo',ming:'Ming Image 0.2 Design',
+        'stable-audio-3':'Stable Audio 3','stable-audio-3-base':'Stable Audio 3 Base','stable-audio-open':'Stable Audio Open'};
+      const name=Object.hasOwn(known,id)?known[id]:models.find(m=>m.id===id&&m.kind===kind)?.name||id;
+      fields.push('using '+name);
+    }
+  }
+  if(kind!=='image'&&duration(question)==null){
+    const {seconds,count}=timingRequest(previous);
+    if(seconds)fields.push(count>1?count+' scenes of '+seconds/count+'s each':seconds+'s');
+  }
+  if(kind!=='audio'&&!aspect(question))fields.push(aspect(previous));
+  if(kind==='video'){
+    if(!frameRequest.test(question)&&!/\bomni\b/i.test(question)){
+      if(frameRequest.test(previous))fields.push('frames mode');
+      else if(/\bomni\b/i.test(previous))fields.push('omni');
+    }
+    if(outputSound(question)===undefined&&outputSound(previous)!==undefined)
+      fields.push(outputSound(previous)?'audio on':'audio off');
+    if(namedModel(fields.join(' '),models)==='hyperflow'&&textSteps(question)==null){
+      const steps=textSteps(previous);
+      if(steps!=null)fields.push('use '+steps+' steps');
+    }
+  }
+  return fields.filter(Boolean).join(' ');
 }
 
 // Return only fields understood by the local compiler. Refs stay with the

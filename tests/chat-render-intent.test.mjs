@@ -64,7 +64,9 @@ test('comparative edits refine a matching draft and leave other kinds available'
 });
 
 test('an explicit follow-up reuses the immediately preceding typed media prompt only',()=>{
-  for(const q of ['generate this video now','generate it now','Please render that!','Generate this prompt','ok, generate it',
+  for(const q of ['Generate','Please generate.','Make it','Can you make it?','Could you generate it for me?',
+    'Ok, make it now please','Generate, please','Go ahead and make it','make the video',
+    'generate this video now','generate it now','Please render that!','Generate this prompt','ok, generate it',
     'render now','buat yang tadi','Buatkan itu sekarang','langsung render ini'])
     assert.deepEqual(renderIntent(q,context),{kind:'video',reuse:true,prompt},q);
   for(const kind of ['audio','image','video'])
@@ -72,6 +74,52 @@ test('an explicit follow-up reuses the immediately preceding typed media prompt 
   for(const last of [{role:'user'}, {mode:'plan'},{mode:'chat'},{kind:'other'},{content:' '}])
     assert.equal(renderIntent('generate it now',{history:[previous,{...previous,...last}]}),null);
   assert.equal(renderIntent('generate it now',{...context,history:[]}),null);
+});
+
+test('a follow-up that changes the request needs a new prompt and a fresh settings check',()=>{
+  for(const q of ['Make it using Pika H3','Using @Image-1, please make it','Make it with @Image_2',
+    'Make it 15s using Pika H3','Make it 15s and generate it','Pika H3, generate it',
+    'Generate it in 9:16','Generate it using this first frame @Image-1','Make it with HyperFlow H3 Flash'])
+    assert.deepEqual(renderIntent(q,context),{kind:'video',reuse:false,followup:true},q);
+  for(const q of ['Make it warmer','Make it with more contrast','Make it 15s, but wait for my approval',
+    'Make it a draft','Make this prompt','Make an image or a video','Make a draft, then make it',
+    'Make it with @Image1, but just write the prompt','Generate using Pika H3 but only as a prompt'])
+    assert.equal(renderIntent(q,context),null,q);
+});
+
+test('a prose reply needs a clear preceding user brief before a follow-up can generate',()=>{
+  const answer={role:'assistant',mode:'chat',content:'The mist lifts at sunrise.'};
+  const previousTurn=(content,extra={})=>({history:[{role:'user',content},{...answer,...extra}]});
+  for(const kind of ['image','video','audio']){
+    for(const request of ['Write a '+kind+' prompt','Make a '+kind+' draft','Generate a '+kind+' of waves.'])
+      for(const q of ['Generate','make it','Can you generate it?'])
+        assert.deepEqual(renderIntent(q,previousTurn(request)),{kind,reuse:false,followup:true},request);
+    for(const flags of [{held:'Check settings.'},{incomplete:true},{target:'director'},{mode:'plan'},
+      {content:'**Sorry, I cannot do that.**'},{content:'I’m unable to do that.'},{content:'Which subject?'}])
+      assert.equal(renderIntent('Generate',previousTurn('Make a '+kind+' prompt',flags)),null);
+  }
+  for(const request of ['Hi','Draft an outline for a video','Recommend an image model','Make a video but wait',
+    'Write a story about a movie','How do I generate a video?','Create an image prompt only',
+    'Make a video if I confirm','Make me a video storyboard','Generate a video or an image'])
+    assert.equal(renderIntent('Make it',previousTurn(request)),null,request);
+  for(const q of ['Generate','Make it','Generate it now using @Image-1'])
+    assert.equal(renderIntent(q,{...context,history:[]}),null,q);
+});
+
+test('polite requests and explicit requests after a concrete brief create the asset',()=>{
+  for(const [kind,requests] of Object.entries({
+    video:['Can you generate a video from this first frame @Image-1?',
+      'Can you make a video with my attached images?', 'Make me a video, not just the prompt.',
+      'A video of city lights. Please generate it.', 'Make this boy jump using Pika H3.',
+      'Generate 15s using Pika H3 from the attached image.'],
+    image:['Can you generate an image from @Image-1 for me?', 'I want a portrait of a poet, make it.',
+      'Can u generate an image of a red fox?', 'Make an image, not just a draft.'],
+    audio:['Create a soundscape, not just a prompt.', 'Audio of rain in a street. Please make it.']
+  }))for(const q of requests)assert.deepEqual(renderIntent(q,context),{kind,reuse:false},q);
+  for(const q of ['I heard someone say make a video, generate it','I want a video prompt, please make it',
+    'Can you make a video or an image?','A video of a street, hold before you make it.',
+    'A photo of a bird, wait until I say generate it.','Should I write “generate it” after the video prompt?'])
+    assert.equal(renderIntent(q,context),null,q);
 });
 
 test('direct commands create the requested medium even with a stale draft or different references',()=>{

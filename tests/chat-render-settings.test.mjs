@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import {strict as assert} from 'node:assert';
-import {planRender,namedModel,duration,splitDuration} from '../local_generation_studio/web/chat-render-settings.mjs';
+import {planRender,namedModel,duration,splitDuration,followupBrief} from '../local_generation_studio/web/chat-render-settings.mjs';
 
 const video={kind:'video',modes:['text','omni','frames'],first:true,last:true,audio:true,audioRefs:true,
   seconds:Array.from({length:11},(_,i)=>i+5),maxRefs:12};
@@ -171,4 +171,19 @@ test('explicit scene lengths keep their boundaries and agree with a stated total
   assert.throws(()=>plan('Make a 20s video with two 15s scenes'),/one total/);
   assert.throws(()=>plan('Generate 121 scenes of 15 seconds each'),/120/);
   assert.equal(duration('Stable Audio 3 150 second clip'),150);
+});
+
+test('explicit follow-ups carry settings from the user and allow individual overrides',()=>{
+  const original='Draft a 12s vertical video using Pika H3 from the first frame without sound';
+  const files=images.slice(0,1);
+  const change=(next)=>plan(followupBrief(next,original,'video',models),{items:files});
+  assert.deepEqual(change('Generate it using MiniMax H3'),{
+    model:'h3',kind:'video',seconds:12,ratio:'9:16',mode:'frames',audio:false});
+  assert.deepEqual(change('Make it with audio in 16:9 for 8s'),{
+    model:'pika',kind:'video',seconds:8,ratio:'16:9',mode:'frames',audio:true});
+  assert.equal(change('Generate it with Omni').mode,'omni');
+  assert.equal(plan(followupBrief('Make it using Pika H3','Draft two 10 second scenes','video',models)).parts.length,2);
+  assert.throws(()=>change('Generate it using unlisted model'),/match that model/);
+  assert.equal(plan(followupBrief('Make it using Stable Audio 3','Draft 80s of audio','audio',models),{kind:'audio'}).seconds,80);
+  assert.equal(plan(followupBrief('Generate it with a square crop','Draft an image using Qwen Image 2.1','image',models),{kind:'image'}).model,'qwen');
 });

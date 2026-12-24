@@ -45,10 +45,16 @@ test('Only the active mode and attached files supply numbered aliases',()=>{
   const text='@Image1 @Video-1 @audio_1 @Audio-2';
   assert.deepEqual(missing(omni,text),['@Audio-2']);
   assert.deepEqual(missing({...omni,refs:[...omni.refs,{type:'audio'}]},text),[]);
-  for(const state of [{...edit,mode:'text'},{...omni,mode:'text'},{...omni,mode:'frames',first:image()},
-                      {...edit,profile:{tag:'source'}},{...edit,refs:[]}]){
+  for(const state of [{...edit,mode:'text'},{...omni,mode:'text'},{...omni,mode:'frames',guides:[image()]},{...edit,refs:[]}]){
     assert.deepEqual(missing(state,text),text.split(' '));
   }
+  for(const state of [{...edit,profile:{tag:'source'}},{...omni,mode:'frames',first:image()}]){
+    assert.deepEqual(missing(state,text),text.split(' ').slice(1));
+  }
+  const frames={...omni,mode:'frames',first:image(),last:image()};
+  assert.deepEqual(missing(frames,'@image1 @Image_2 @Image3'),['@Image3']);
+  assert.deepEqual(missing({...frames,first:null},'@IMAGE_1 @Image2'),['@Image2']);
+  assert.deepEqual(missing({...frames,first:{missing:true}},'@Image1 @Image_2'),['@Image1']);
 });
 
 test('Missing Reuse files reserve their old numbers but cannot fulfill a reference',()=>{

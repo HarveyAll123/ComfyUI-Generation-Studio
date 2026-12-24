@@ -109,10 +109,18 @@ def folders():
     }
 
 
-def runtime():
+def runtime(device='auto'):
     custom = os.environ.get('GENERATION_STUDIO_LLAMA_SERVER')
     search = os.pathsep.join(x for x in os.get_exec_path() if Path(x).is_absolute())
-    private = Path.home() / '.generation-studio/runtimes/llama' / ('llama-server.exe' if os.name == 'nt' else 'llama-server')
+    root = Path.home() / '.generation-studio/runtimes'
+    name = 'llama-server.exe' if os.name == 'nt' else 'llama-server'
+    private = root / 'llama' / name
+    cuda = root / 'llama-cuda' / name
+    # Keep the complete accelerated package separate from the CPU runtime.
+    # Never combine libraries from different versions or override a custom path.
+    backend = cuda.with_name('ggml-cuda.dll' if os.name == 'nt' else 'libggml-cuda.so')
+    if (device == 'auto' or not private.is_file()) and cuda.is_file() and backend.is_file():
+        private = cuda
     executable = custom or (private if private.is_file() else shutil.which('llama-server', path=search))
     if not executable:
         return None
@@ -536,6 +544,7 @@ def prepare(catalog, data):
     if not isinstance(adapters, list) or len(adapters) > 8:
         raise ValueError('Choose up to eight adapters.')
     stack = []
+    extra_bytes = 0
     for adapter in adapters:
         file = catalog.resolve(adapter['id'], adapter['location'], True)
         base, delta = catalog.by_id[model], catalog.by_id[adapter['id']]
@@ -547,6 +556,7 @@ def prepare(catalog, data):
         if ',' in str(file):
             raise ValueError('llama.cpp cannot use adapter paths containing commas.')
         stack.append(f'{file}:{scale}')
+        extra_bytes += delta['size']
     if stack:
         args += ['--lora-scaled', ','.join(stack)]
     stops = settings.get('stop', [])
@@ -584,10 +594,15 @@ def prepare(catalog, data):
             if not file.is_file() or file.is_symlink() or _stat(file)[0] != projector['uid']:
                 raise ValueError('Media projector moved or changed. Rescan and review your setup.')
             args += ['--mmproj', str(file)]
+            extra_bytes += projector['size']
             if data['device'] == 'cpu':
                 args.append('--no-mmproj-offload')
     if '--mmproj' not in args:
         args.append('--no-mmproj')
+    if data['device'] == 'auto':
+        # Leave 2 GiB per GPU for other apps plus the extra files that load
+        # alongside the base GGUF. Let llama.cpp fit layers to actual free VRAM.
+        args += ['--fit-target', str(2048 + math.ceil(extra_bytes / 2**20))]
     payload = dict(model='studio', messages=messages, max_tokens=min(2400, context // 2),
                    temperature=_number(settings['temperature'], 0, 2, 'Temperature'),
                    top_p=_number(settings['topP'], 0, 1, 'Top-p'), stop=stops, stream=False)
@@ -719,6 +734,20 @@ def _classify_worker():
     print(json.dumps(results))
 
 
+async def _release(proc):
+    if proc.poll() is not None:
+        return
+    proc.kill()
+    # A Stop can arrive in the gap between an ordinary reply and process exit.
+    # Keep the chat lock until the OS has finished releasing the process.
+    exited = asyncio.create_task(asyncio.to_thread(proc.wait, timeout=5))
+    try:
+        await asyncio.shield(exited)
+    except asyncio.CancelledError:
+        await exited
+        raise
+
+
 async def _audio_process(args, raw, name, env=None):
     proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env,
                             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
@@ -730,9 +759,7 @@ async def _audio_process(args, raw, name, env=None):
     except subprocess.TimeoutExpired as exc:
         raise ValueError(f'{name} timed out. Try a shorter sample.') from exc
     finally:
-        if proc.poll() is None:
-            proc.kill()
-            await asyncio.to_thread(proc.wait, timeout=5)
+        await _release(proc)
 
 
 async def _classify(uris, solo=False):
@@ -764,7 +791,7 @@ async def _transcribe(uri):
     return '' if text.upper() in ('[BLANK_AUDIO]', '[MUSIC]', '[SILENCE]') else text
 
 
-async def chat(executable, args, payload):
+async def chat(executable, args, payload, *, open_ended=False):
     # Finish CPU speech recognition before loading the language model. Replace
     # each private marker in place so the selected frame and tag stay together.
     transcripts = []
@@ -791,7 +818,10 @@ async def chat(executable, args, payload):
                 parts[i] = dict(type='text', text=f'\n{label} {json.dumps(text, ensure_ascii=False)}\n')
         if all(part['type'] == 'text' for part in parts):
             last['content'] = ''.join(part['text'] for part in parts)
-    return dict(reply=await complete(executable, args, payload), transcripts=transcripts)
+    reply = await complete(executable, args, payload, open_ended=open_ended)
+    if isinstance(reply, _PartialReply):
+        return dict(reply=str(reply), incomplete=True, transcripts=transcripts)
+    return dict(reply=reply, transcripts=transcripts)
 
 
 async def _verify_modalities(client, url, payload):
@@ -811,7 +841,86 @@ async def _verify_modalities(client, url, payload):
             raise ValueError(f'The loaded runtime did not confirm {mode} input. No media was sent.')
 
 
-async def complete(executable, args, payload):
+class _PartialReply(str):
+    """Keep a readable answer that must not be acted on as a finished reply."""
+
+
+async def _completion(client, url, payload):
+    async with client.post(url + '/v1/chat/completions', json=payload, allow_redirects=False) as response:
+        if response.status != 200:
+            raise ValueError('The model rejected this conversation. Check the template or shorten the context.')
+        data = await response.json()
+    choice = data['choices'][0]
+    content = choice['message']['content']
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError('Empty reply. Try a larger context or a shorter request.')
+    # Keep whitespace intact at the join, including a token split inside a word.
+    return content, choice.get('finish_reason'), data.get('usage')
+
+
+def _continuation_budget(args, payload, usage):
+    if '--ctx-size' not in args or not isinstance(usage, dict):
+        return 0
+    used = usage.get('total_tokens')
+    if used is None:
+        prompt, generated = usage.get('prompt_tokens'), usage.get('completion_tokens')
+        if not all(type(n) is int and n > 0 for n in (prompt, generated)):
+            return 0
+        used = prompt + generated
+    if type(used) is not int or used <= 0:
+        return 0
+    context = int(args[args.index('--ctx-size') + 1])
+    # Allow for template changes when the assistant message becomes a prefix.
+    return min(payload['max_tokens'], context - used - 64)
+
+
+async def _finish_reply(client, url, args, payload):
+    first, reason, usage = await _completion(client, url, payload)
+    if reason != 'length':
+        return first.strip()
+    budget = _continuation_budget(args, payload, usage)
+    partial = _PartialReply(first.strip())
+    if budget < 64:
+        return partial
+    # Continue the visible assistant text once, in this same llama-server.
+    # Reuse the original profile and media. Never pass reasoning or tool calls.
+    followup = dict(payload, messages=[*payload['messages'], dict(role='assistant', content=first)],
+                    max_tokens=budget, continue_final_message=True, add_generation_prompt=False)
+    try:
+        tail, reason, _ = await _completion(client, url, followup)
+    except (ClientError, OSError, asyncio.TimeoutError, ValueError, TypeError, KeyError, IndexError):
+        return partial
+    # Some templates echo the entire prefix. Don't repeat it or treat an
+    # unchanged answer as a successful continuation.
+    if tail.startswith(first):
+        tail = tail[len(first):]
+    if not tail.strip():
+        return partial
+    joined = (first + tail).strip()
+    return joined if reason == 'stop' else _PartialReply(joined)
+
+
+async def _turn_reply(client, url, args, payload, open_ended):
+    reply = await _finish_reply(client, url, args, payload)
+    if (not open_ended or isinstance(reply, _PartialReply)
+            or not reply.rstrip(' \t\r\n*_').endswith(('?', '？'))):
+        return reply
+    # A bare media command leaves optional creative choices to the assistant.
+    # Give it one retry in this process, keeping the same prefix, samples and
+    # transcripts so neither model startup nor audio analysis runs twice.
+    last = payload['messages'][-1]
+    content = last['content']
+    hint = ('\n\nFor this open-ended request, choose a subject and all optional details. '
+            'Return the finished media prompt only.')
+    content = content + hint if isinstance(content, str) else [*content, dict(type='text', text=hint)]
+    retry = dict(payload, messages=[*payload['messages'][:-1], dict(last, content=content)])
+    try:
+        return await _finish_reply(client, url, args, retry)
+    except (ClientError, OSError, asyncio.TimeoutError, ValueError, TypeError, KeyError, IndexError):
+        return reply
+
+
+async def complete(executable, args, payload, *, open_ended=False):
     key = secrets.token_urlsafe(32)
     env = {k: v for k, v in os.environ.items() if not k.startswith(('LLAMA_', 'HF_'))}
     env.update(LLAMA_API_KEY=key, HF_HUB_OFFLINE='1')
@@ -827,32 +936,27 @@ async def complete(executable, args, payload):
         async with ClientSession(headers={'Authorization': 'Bearer ' + key},
                                  timeout=ClientTimeout(total=600), trust_env=False) as client:
             deadline = time.monotonic() + 180
+            # On Windows a refused loopback connection can take two seconds
+            # even if the server becomes ready immediately after that attempt.
+            probe = ClientTimeout(total=3, sock_connect=.12)
             while time.monotonic() < deadline:
                 if proc.poll() is not None:
                     raise ValueError('Model failed to load. Check llama-server version, GGUF compatibility, adapters and memory.')
                 try:
-                    async with client.get(url + '/health', allow_redirects=False, timeout=3) as response:
+                    async with client.get(url + '/health', allow_redirects=False, timeout=probe) as response:
                         if response.status == 200:
                             break
                 except (ClientError, OSError, asyncio.TimeoutError):
                     pass
-                await asyncio.sleep(.25)
+                await asyncio.sleep(.1)
             else:
                 raise ValueError('Loading timed out. Try a smaller GGUF or context.')
             if proc.poll() is not None:
                 raise ValueError('The runtime exited.')
             await _verify_modalities(client, url, payload)
-            async with client.post(url + '/v1/chat/completions', json=payload, allow_redirects=False) as response:
-                if response.status != 200:
-                    raise ValueError('The model rejected this conversation. Check the template or shorten the context.')
-                content = (await response.json())['choices'][0]['message']['content']
-                if not isinstance(content, str) or not content.strip():
-                    raise ValueError('Empty reply. Try a larger context or a shorter request.')
-                return content.strip()
+            return await _turn_reply(client, url, args, payload, open_ended)
     finally:
-        if proc.poll() is None:
-            proc.kill()
-        await asyncio.to_thread(proc.wait, timeout=5)
+        await _release(proc)
 
 
 def _local_request(request):
@@ -865,6 +969,18 @@ def _local_request(request):
                 and request.content_type == 'application/json'
                 and request.headers.get('X-Studio-Assistant') == '1')
     except (TypeError, ValueError):
+        return False
+
+
+def _models_loaded():
+    """Probe the idle ComfyUI cache without returning or changing any models."""
+    try:
+        from comfy import model_management
+        models = model_management.loaded_models()
+        return isinstance(models, (list, tuple)) and bool(models)
+    except (ImportError, AttributeError, RuntimeError, TypeError):
+        # Older builds may lack this optional API. Avoid requesting evictions
+        # if we cannot confirm that the engine is retaining model weights.
         return False
 
 
@@ -892,11 +1008,13 @@ def register():
                 return web.json_response({})
             if action == 'cancel':
                 if job and hmac.compare_digest(data['id'], job[0]):
-                    job[1].cancel()
+                    await job[1]()
                 return web.json_response({})
             if lock.locked() or server.prompt_queue.get_tasks_remaining():
                 raise ValueError('Wait for generation and other assistant tasks to finish.')
             async with lock:
+                if action == 'capacity':
+                    return web.json_response(dict(loaded=_models_loaded()))
                 if action == 'scan':
                     result = await asyncio.to_thread(Catalog(catalog.digests).scan, data['roots'], data.get('verify') is True)
                     catalog = result
@@ -904,7 +1022,7 @@ def register():
                                                   issues=result.issues, runtime=bool(runtime()), **_speech_info()))
                 if action != 'chat':
                     raise web.HTTPNotFound()
-                executable = runtime()
+                executable = runtime(data.get('device'))
                 if not executable:
                     raise ValueError('Install llama-server, then restart the local engine.')
                 args, payload = await asyncio.to_thread(prepare, catalog, data)
@@ -912,20 +1030,30 @@ def register():
                     raise ValueError('Wait for generation to finish.')
                 if not isinstance(data.get('id'), str):
                     raise ValueError('Missing chat ID.')
-                task = asyncio.create_task(chat(executable, args, payload))
-                job = data['id'], task
+                task = asyncio.create_task(chat(executable, args, payload, open_ended=data.get('openEnded') is True))
+                stopping = False
+
+                async def stop():
+                    nonlocal stopping
+                    if not stopping:
+                        stopping = True
+                        task.cancel()
+                    # asyncio.wait does not propagate a disconnected client's
+                    # cancellation to a task already releasing GPU resources.
+                    await asyncio.wait({task})
+
+                job = data['id'], stop
                 try:
                     while not task.done():
-                        await asyncio.wait({task}, timeout=1)
+                        await asyncio.wait({task}, timeout=.25)
                         if task.done():
                             break
                         if request.transport is None or request.transport.is_closing() or server.prompt_queue.get_tasks_remaining():
-                            task.cancel()
+                            await stop()
                     return web.json_response(await task)
                 except asyncio.CancelledError:
                     if not task.done():
-                        task.cancel()
-                        await asyncio.gather(task, return_exceptions=True)
+                        await stop()
                     return web.json_response(dict(error='Stopped.'), status=409)
                 finally:
                     job = None

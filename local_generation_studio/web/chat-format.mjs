@@ -1,6 +1,6 @@
 // Format trusted structure only. Everything from a conversation stays text,
 // including HTML, file paths and URLs. No browser HTML parser or remote assets.
-import {chatRanges} from './chat-highlight.mjs?v=9ef267e16d55';
+import {chatRanges} from './chat-highlight.mjs?v=d05161e1c0a6';
 
 const styles={'**':'strong','*':'em','_':'em','__':'u','~~':'s','==':'mark','\x60':'code','<u>':'u'};
 const separator=/^(?:-{2,}|\*{3,}|_{3,}|(?:-\s+){2,}-)$/;

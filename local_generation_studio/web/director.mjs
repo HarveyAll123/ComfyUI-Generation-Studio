@@ -1,6 +1,9 @@
-import {bindMedia} from './media-clipboard.mjs?v=686f753d7084';
+import {bindMedia} from './media-clipboard.mjs?v=1819adbc0954';
+import {displayTags} from './graph.mjs?v=cd21934b8756';
+import {getType,uploadedName} from './reuse-media.mjs?v=b7d41e5e998e';
+import {chatPoster} from './chat-media.mjs?v=b488ce24d02b';
 import {el,btn,check} from './ui.mjs?v=dbe7632316be';
-import {pieces,recipeFor,editList,runningTime,dependsOn,priorShot,needsFrame} from './storyboard.mjs?v=28639000ae84';
+import {pieces,recipeFor,editList,runningTime,dependsOn,priorShot,needsFrame} from './storyboard.mjs?v=45d52c333195';
 
 const id=()=>crypto.randomUUID(),key='studio1:director-v1';
 const newProject=()=>({id:id(),title:'Untitled film',brief:'',continuity:'',scenes:[],ratio:'16:9'});
@@ -448,6 +451,9 @@ export function mountDirector(root,api){
       try{
         const file=await post('export',{clips,preview:isPreview,ratio:p.ratio});
         p.export=file;save();render();api.toast('MP4 saved to Library. Choose Show to view.');
+        api.remoteOutcome?.('video','completed');
+      }catch(error){
+        api.remoteOutcome?.('video','failed');throw error;
       }finally{exporting=false}
     });
   }
@@ -501,6 +507,50 @@ export function mountDirector(root,api){
     }
     p.plan=[];issue='';save();render();
   }
+  function displayName(name){
+    return typeof name==='string'?name.split(/[\\/]/).at(-1)
+      .replace(/[\x00-\x1f\u202a-\u202e\u2066-\u2069]/g,'').trim().slice(-140).replace(/^[\uDC00-\uDFFF]/,''):'';
+  }
+  // Resolve only active slots on this shot. A tag always has the same number
+  // as in the editor, even when a different reference needs to be relinked.
+  function savedRefs(s){
+    const list=[];
+    if(!s||s.relink?.length||!['edit','omni','frames'].includes(s.mode))return list;
+    const tags=displayTags({...s,profile:profile(s)});
+    for(const [item,aliases] of tags){
+      const filename=uploadedName(item.path);
+      if(!filename||item.missing||getType({name:filename})!==item.type)continue;
+      for(const tag of aliases){
+        const type=tag.slice(1,tag.indexOf('-')).toLowerCase();
+        if(type!==item.type&&!(type==='audio'&&item.type==='video'&&item.sound))continue;
+        let name=displayName(item.name)||filename;
+        if(/^phone-[0-9a-f]{32}\./.test(name))name=tag.slice(1)+name.slice(name.lastIndexOf('.'));
+        list.push({tag,name,filename,type});
+      }
+    }
+    return list;
+  }
+  async function previewTag(req,s,checkAccess){
+    const ref=savedRefs(s).find(item=>item.tag===req.tag);
+    if(!ref)throw Error('This shot has no matching reference.');
+    // Never use the supplied display label, a project import or phone input
+    // to construct a path. Only stored uploads in the Studio input folder.
+    const query=new URLSearchParams({filename:ref.filename,subfolder:'H3_Studio',type:'input'});
+    const response=await fetch('/api/view?'+query,{cache:'no-store',redirect:'error',signal:AbortSignal.timeout(6000)});
+    const limit=(ref.type==='audio'?24:96)*1024*1024;
+    if(!response.ok||Number(response.headers.get('Content-Length'))>limit){
+      await response.body?.cancel();
+      throw Error('Reference preview unavailable.');
+    }
+    const file=await response.blob();
+    if(!file.size||file.size>limit)throw Error('Reference preview unavailable.');
+    const result=await chatPoster({file,type:ref.type,tag:ref.tag});
+    if(await checkAccess()===false||project.id!==req.project||revision!==req.revision||
+       project.scenes.find(item=>item.id===req.shot)!==s||
+       !savedRefs(s).some(item=>item.tag===ref.tag&&item.filename===ref.filename))
+      throw Error('Director changed. Refresh before continuing.');
+    return result;
+  }
   // The phone gets a storyboard and one inspector, never the stored recipes,
   // workflow graphs, output paths, file identifiers, or undo snapshots.
   function phoneState(requested){
@@ -530,6 +580,7 @@ export function mountDirector(root,api){
         random:s.settings.random!==false,seed:s.settings.seed??0,trim:s.trim||0,tail:s.tail||0,
         position:s.position||0,volume:s.volume??1,fade:s.fade||0,versions:s.versions.map(v=>v.saved),
         split,refs:names(s).length,missing:!!s.relink?.length,
+        savedItems:savedRefs(s).map(({tag,name})=>({tag,name})),
         parts:s.parts.map(p=>p?.file?{seed:p.seed,length:p.length}:null)}:null,
     };
     return snapshot;
@@ -573,7 +624,7 @@ export function mountDirector(root,api){
       const list=req.refs;
       const limit=mode==='frames'?(p.last===false?1:2):mode==='text'?0:Math.min(p.maxRefs||1,mode==='omni'?12:16);
       if(!Array.isArray(list)||list.length>limit)throw Error('Too many references for this workflow.');
-      const refs=list.map(r=>{
+      const refs=list.map((r,i)=>{
         // The server resolves paired-device upload IDs before queueing this command.
         const m=/^H3_Studio\/(phone-[0-9a-f]{32}\.(png|jpg|webp|mp4|wav))$/.exec(r?.path);
         if(!m)throw Error('Choose a file from this phone.');
@@ -581,7 +632,9 @@ export function mountDirector(root,api){
         if(type!==r.type||type!=='image'&&(mode!=='omni'||p.videoRefs===false||type==='audio'&&p.audioRefs===false))
           throw Error('This reference type is unavailable for this workflow.');
         if(type!=='image'&&(!Number.isFinite(r.duration)||r.duration<2||r.duration>15))throw Error('Use a clip between 2 and 15 seconds.');
-        return {type,path:r.path,name:m[1],width:r.width,height:r.height,duration:r.duration,sound:false};
+        const label=displayName(req.labels?.[i]);
+        const name=label&&label.split('.').pop().toLowerCase().replace(/^jpeg$/,'jpg')===m[2]?label:m[1];
+        return {type,path:r.path,name,width:r.width,height:r.height,duration:r.duration,sound:false};
       });
       if(mode==='omni'){
         if(refs.length&&!refs.some(r=>r.type!=='audio'))throw Error('Include an image or video alongside audio.');
@@ -602,9 +655,10 @@ export function mountDirector(root,api){
     if(action==='state')return phoneState(target);
     const controlling=['pause','resume','cancel'].includes(action);
     if(req.revision!==(controlling?planId():revision)||action!=='choose'&&req.project!==project.id)throw Error('Director changed on the computer. Refresh before continuing.');
+    const s=project.scenes.find(item=>item.id===target);
+    if(action==='previewTag')return previewTag(req,s,checkAccess);
     if(dialog.open||exporting||root.contains(document.activeElement)&&document.activeElement.matches('input,select,textarea'))
       throw Error('Finish the current edit or review on the computer first.');
-    const s=project.scenes.find(item=>item.id===target);
     if(action==='choose'){
       const p=book.projects.find(p=>p.id===req.project);
       if(!p)throw Error('Project not found.');
@@ -777,6 +831,7 @@ export function mountDirector(root,api){
       entry.job=api.enqueue(spec,entry.source);entry.submitting=false;save();
     }catch(e){
       paused=true;entry.submitting=false;entry.blocked='failed';warn(e);save();render();
+      if(!entry.job)api.remoteOutcome?.(s.kind,'failed');
       if(s.groupId)api.sequenceFailure?.();
     }finally{working=false}
   }

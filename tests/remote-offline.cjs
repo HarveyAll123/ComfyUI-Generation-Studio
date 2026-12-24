@@ -21,7 +21,9 @@ async function main(){
       if(url.pathname==='/')return route.fulfill({body:html,contentType:'text/html',headers:{
         'Referrer-Policy':'no-referrer',
         'Content-Security-Policy':"default-src 'self'; img-src 'self' blob:; media-src 'self' blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"}});
-      if(url.pathname==='/remote.mjs'||url.pathname==='/remote.css')return route.fulfill({
+      if(url.pathname==='/remote.mjs')return route.fulfill({contentType:'text/javascript',
+        body:['remote.mjs','phone-controls.mjs'].map(file=>fs.readFileSync(path.join(dir,'web',file),'utf8')).join('\n')});
+      if(['/remote.css','/studio.css'].includes(url.pathname))return route.fulfill({
         path:path.join(dir,'web',url.pathname),contentType:url.pathname.endsWith('mjs')?'text/javascript':'text/css'});
       if(url.pathname==='/phone'){
         const headers=await req.allHeaders();
@@ -43,10 +45,10 @@ async function main(){
         return route.fulfill({contentType:'image/png',body:Buffer.from(
           'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64')});
       }
-      if(url.pathname==='/desktop')return route.fulfill({contentType:'text/html',body:
-        '<link rel=stylesheet href="/remote.css"><section id="remotePanel" hidden></section><script type=module>'+
+      if(url.pathname==='/desktop')return route.fulfill({contentType:'text/html; charset=utf-8',body:
+        '<link rel=stylesheet href="/studio.css"><link rel=stylesheet href="/remote.css"><section id="remotePanel" hidden></section><script type=module>'+
         'import {mountRemote} from "/remote.mjs";window.scanCount=0;window.remote=mountRemote(document.querySelector("section"),'+
-        '{loadAudioModels:async()=>{window.scanCount++},models:()=>window.scanCount?[{kind:"audio",id:"sound"}]:[],jobs:()=>[],busy:()=>false,toast:()=>{}})</script>'});
+        '{bridge:key=>{window.action=key;return true},loadAudioModels:async()=>{window.scanCount++},models:()=>window.scanCount?[{kind:"audio",id:"sound"}]:[],jobs:()=>[],busy:()=>false,toast:()=>{}})</script>'});
       if(url.pathname==='/api/generation-studio/remote'){
         reads.push('desktop');
         assert.equal(req.headers()['x-studio-remote'],'1');
@@ -71,10 +73,34 @@ async function main(){
     page.on('dialog',dialog=>dialog.accept());
     const field=k=>page.locator('[data-sr="'+k+'"]');
     const fit=async()=>assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+    async function guideCheck(label){
+      const help=page.locator('.sr-guide:visible');
+      await help.locator('summary').click();
+      assert.match(await help.innerText(),/same network/);
+      if(process.env.STUDIO_QA_DIR)await page.screenshot({path:path.join(process.env.STUDIO_QA_DIR,label+'-local.png'),fullPage:true,animations:'disabled'});
+      await help.getByRole('button',{name:'Different networks'}).click();
+      assert.equal(await help.getByRole('button',{name:'Different networks'}).getAttribute('aria-pressed'),'true');
+      assert.match(await help.innerText(),/Tailscale/);
+      assert.match(await help.innerText(),/Enable workspace/);
+      assert.equal(await help.locator('a').first().evaluate(a=>getComputedStyle(a,'::after').content),'"↗"');
+      assert.deepEqual(await help.locator('a').evaluateAll(list=>list.map(a=>a.href)),[
+        'https://tailscale.com/download','https://play.google.com/store/apps/details?id=com.tailscale.ipn','https://apps.apple.com/app/tailscale/id1470499037'
+      ]);
+      if(label==='desktop')for(const [i,key] of ['download','android','ios'].entries()){
+        await help.locator('a').nth(i).click();
+        assert.equal(await page.evaluate(()=>window.action),'tailscale-'+key);
+      }
+      await fit();
+      if(process.env.STUDIO_QA_DIR)await page.screenshot({path:path.join(process.env.STUDIO_QA_DIR,label+'-guide.png'),fullPage:true,animations:'disabled'});
+      await help.getByRole('button',{name:'Same Wi-Fi / router'}).click();
+      assert.doesNotMatch(await help.innerText(),/Tailscale/);
+      await help.locator('summary').click();
+    }
     await page.goto('https://offline.invalid/#12345678');
     await field('pair').waitFor();
     await fit();
     if(process.env.STUDIO_QA_DIR)await page.screenshot({path:path.join(process.env.STUDIO_QA_DIR,'phone-pair.png')});
+    await guideCheck('pair');
     await field('request').click();
     await field('studio').waitFor();
     assert.equal(await field('privacy').getAttribute('aria-pressed'),'true');
@@ -83,8 +109,9 @@ async function main(){
     assert.equal(await field('ratio').isVisible(),false);
     assert.equal(await field('references').isVisible(),false);
     await page.getByRole('button',{name:'Video',exact:true}).click();
-    await field('mode').selectOption('omni');
-    assert.equal(await field('files').isVisible(),true);
+    await page.locator('[data-choice=mode]').click();
+    await page.locator('.sr-sheet').getByRole('button',{name:'Omni',exact:true}).click();
+    assert.equal(await page.locator('.sr-attach').isVisible(),true);
     await fit();
     await field('files').setInputFiles({name:'ref.png',mimeType:'image/png',buffer:Buffer.from(
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64')});
@@ -98,8 +125,10 @@ async function main(){
     await field('peek').click();
     await page.evaluate(()=>window.studioCover());
     assert.equal(await page.locator('img').count(),0);
+    await page.evaluate(()=>window.studioResume());
     await page.getByRole('button',{name:'Image',exact:true}).click();
-    await field('mode').selectOption('text');
+    await page.locator('[data-choice=mode]').click();
+    await page.locator('.sr-sheet').getByRole('button',{name:'Text',exact:true}).click();
     await field('prompt').fill('Test job');
     if(process.env.STUDIO_QA_DIR)await page.screenshot({path:path.join(process.env.STUDIO_QA_DIR,'phone-create.png')});
     await field('send').click();
@@ -118,12 +147,16 @@ async function main(){
     await page.setViewportSize({width:320,height:668});
     await fit();
     await page.locator('[data-tab=device]').click();
+    await guideCheck('connected');
     await field('forget').click();
+    await page.locator('.sr-sheet').getByRole('button',{name:'Forget',exact:true}).click();
     await field('pair').waitFor();
     await page.setViewportSize({width:1180,height:740});
     await page.goto('https://offline.invalid/desktop');
     assert.deepEqual(reads,['result']);
     await page.evaluate(()=>{document.querySelector('section').hidden=false;return window.remote.refresh()});
+    assert.deepEqual(reads,['result','desktop']);
+    await guideCheck('desktop');
     assert.deepEqual(reads,['result','desktop']);
     await field('host').selectOption('192.168.1.40');
     assert.equal(await field('start').isEnabled(),true);

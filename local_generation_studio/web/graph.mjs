@@ -97,14 +97,29 @@ export function resolveAuto(s){
   }
   return result;
 }
+// These inputs are wired to named graph slots, not numbered encoder tokens.
+// Number only the connected files. A lone last frame is the first attachment.
+const roleInputs=s=>s.mode==='frames'||s.mode==='edit'&&s.profile?.tag==='source';
 function referenceTags(s,friendly){
   const tags=new Map(),count={image:0,video:0,audio:0};
   const alias=(type,i)=>'@'+({image:'Image',video:'Video',audio:'Audio'}[type])+'-'+i;
+  if(roleInputs(s)){
+    const slots=s.mode==='frames'
+      ?[[s.first,'first frame'],[s.profile?.last===false?null:s.last,'last frame']]
+      :[[s.refs[0],'source image']];
+    for(const [item,role] of slots){
+      if(!item)continue;
+      const labels=tags.get(item)||[];
+      labels.push(friendly?alias('image',++count.image):'the '+role);
+      tags.set(item,labels);
+    }
+    return tags;
+  }
   for(const type of types){
     for(const item of s.refs.filter(x=>x.type===type)){
       const i=++count[type];
       const tag=s.profile?.tag==='ming'?'image '+i:s.profile?.tag==='image'?'image'+i:s.model.startsWith('qwen')?'<image'+i+'>':'<'+({image:'Picture',video:'Video',audio:'Audio'}[type])+' '+i+'>';
-      const values=s.profile?.tag==='source'?[]:[friendly?alias(type,i):tag];
+      const values=[friendly?alias(type,i):tag];
       if(type==='video'&&item.sound){
         const j=++count.audio;
         values.push(friendly?alias('audio',j):'<Audio '+j+'>');
@@ -137,7 +152,7 @@ export function remapMentions(s,previous,replaced,replacement){
 }
 function aliasMap(s){
   const map=new Map();
-  if(s.mode==='edit'||s.mode==='omni'){
+  if(s.mode==='edit'||s.mode==='omni'||s.mode==='frames'){
     const native=tags(s);
     for(const [file,labels] of displayTags(s)){
       if(file.missing)continue;
@@ -151,6 +166,17 @@ const orderedRef=new RegExp('\\b('+ordinals.join('|')+'|last|\\d{1,2}(?:st|nd|rd
 export function referencePlan(s){
   const aliases=aliasMap(s);
   const tagged=new Set(),ordered=new Set();
+  // Leave free descriptions and timing instructions in frame prompts intact.
+  // Only explicit @Image mentions need to become plain-language roles.
+  if(roleInputs(s)){
+    const prompt=mapMentions(s.prompt,(label,index)=>{
+      const role=aliases.get(label.toLowerCase());
+      if(!role)return label;
+      tagged.add(label);
+      return /\bthe\s+$/i.test(s.prompt.slice(0,index))?role.slice(4):role;
+    });
+    return {prompt,tagged:[...tagged],ordered:[]};
+  }
   const byType=new Map();
   for(const key of aliases.keys()){
     const type=key.split('-')[0].slice(1);
@@ -248,7 +274,7 @@ export function createGraph(base,s,seed){
   const warning=issue(s);
   if(warning)throw Error(warning);
   // Keep the user's editable prompt in display form, even in saved job state.
-  if(s.mode==='edit'||s.mode==='omni')s={...s,prompt:referencePlan(s).prompt};
+  if(s.mode==='edit'||s.mode==='omni'||s.mode==='frames')s={...s,prompt:referencePlan(s).prompt};
   if(s.profile?.build)return s.profile.build(s,seed);
   const g=structuredClone(base);
   const weights=s.profile?.variants?.[s.mode];
@@ -322,7 +348,7 @@ export function createGraph(base,s,seed){
     delete g[151];
   }
   if(s.mode==='frames'){
-    for(const k of ['first','last'])if(s[k]){
+    for(const k of ['first','last'])if(s[k]&&(k==='first'||s.profile?.last!==false)){
       n[k+'_frame']=add('ImageScale',{image:load(s[k]),width,height,crop:'center',upscale_method:'lanczos'});
     }
   }

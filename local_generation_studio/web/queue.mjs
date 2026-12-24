@@ -1,8 +1,8 @@
-import {legacyDraft} from './legacy-draft.mjs?v=1e919c223e69';
-import {captureDraft,archiveDraft} from './drafts.mjs?v=d120b337429a';
+import {legacyDraft} from './legacy-draft.mjs?v=6b71b2e28c73';
+import {captureDraft,archiveDraft} from './drafts.mjs?v=9823574c0cb0';
 import {bridge} from './library.mjs?v=00b7712f7c17';
 import {largeImage} from './edit-size.mjs?v=b179717573b6';
-import {active,issue,createGraph,template,names,steps} from './graph.mjs?v=4f94a6e5f303';
+import {active,issue,createGraph,template,names,steps} from './graph.mjs?v=cd21934b8756';
 import {memory,pressure,parallel} from './capacity.mjs?v=b62927900a19';
 import {$,toast,error,el,btn,icon} from './ui.mjs?v=dbe7632316be';
 import {deviceInfo} from './catalog.mjs?v=2608e5883a10';
@@ -52,11 +52,13 @@ export function queue(getState,show,onFailure){
   let owner=false,lockPending=false,nextTime=0;
   const outcomes=new Map();
   const key=j=>j.jobKey||j.id;
-  let assistantBusy=false,sequenceBusy=false;
+  let assistantBusy=false,sequenceBusy=false,onOutcome;
   window.addEventListener('studio-assistant-busy',event=>{assistantBusy=!!event.detail;watchWork();if(!assistantBusy)dispatch()});
   function ended(j,status,file){
+    const first=!outcomes.has(key(j));
     outcomes.set(key(j),{id:key(j),sourceId:j.sourceId,kind:j.kind,status,progress:file?100:0,file,seed:j.seed});
     if(outcomes.size>250)outcomes.delete(outcomes.keys().next().value);
+    if(first&&(status==='completed'||status==='failed'))onOutcome?.(j.kind,status,j.sourceId);
   }
   const size=()=>running.length+queued.length+preparing.length;
   let watching=false,notifying=0;
@@ -338,6 +340,7 @@ export function queue(getState,show,onFailure){
         }catch(e){
           if(preparing.includes(j)){
             remove(preparing,j);
+            ended(j,'failed');
             failure(e.message||'Could not prepare this workflow.');
           }
         }
@@ -423,6 +426,7 @@ export function queue(getState,show,onFailure){
   window.addEventListener('pageshow',()=>{watchWork();tick()});
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)tick()});
   return {
+    onOutcome(listener){onOutcome=listener},
     watchSequence(active){sequenceBusy=active;watchWork()},
     busy:()=>!owner||!!size()||dispatching,
     enqueue(spec,sourceId){

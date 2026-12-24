@@ -28,7 +28,7 @@ const nodes={
 };
 const stats={system:{ram_total:128*2**30,ram_free:96*2**30},devices:[{
   type:'cuda',name:'Mock GPU',vram_total:32*2**30,vram_free:31*2**30}]};
-const model={name:'Test model',id:'fixture',size:1024,disk:1024,locations:[
+const model={name:'Test model',id:'fixture',size:1024,disk:1024,vision:true,locations:[
   {uid:'fixture',path:'/fake/test.gguf',name:'test.gguf',source:'Folder'}]};
 const stale='Unrelated editor draft';
 const video='A slow push-in on the boy from @Image-1, ending on the expression in @Image-2.';
@@ -37,10 +37,7 @@ const audio='Steady rainfall on a tin roof.';
 
 // Small, in-memory fixtures exercise the browser's real media controls. There
 // is no camera, microphone, model or third-party asset involved.
-// A one-second VP8 WebM of two solid 32px frames (#124 and #fc4), encoded
-// once so the offline suite needs neither an encoder nor a running video clock.
-const webm=Buffer.from(
-  'GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwH/////////EU2bdKtNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHLTbuMU6uEElTDZ1OsggEc7AEAAAAAAABoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmpSrXsYMPQkBNgIxMYXZmNjEuMS4xMDBXQYxMYXZmNjEuMS4xMDAWVK5rzK4BAAAAAAAAQ9eBAXPFiBwE1fqBbBjPnIEAIrWcg3VuZIiBAIaFVl9WUDiDgQEj44OEHc1lAOCUsIEguoEgmoECVbCIVbeBAlW4gQISVMNn1nNzn2PAgGfImUWjh0VOQ09ERVJEh4xMYXZmNjEuMS4xMDBzc7FjwItjxYgcBNX6gWwYz2fIoEWjh0VOQ09ERVJEh5NMYXZjNjEuMy4xMDAgbGlidnB4H0O2deTngQCjtoEAAICQAgCdASogACAAAEcIhYWIhYSIAgICdaoCB/kBi8D+/y6p/+emf1t/H/mZ/3HYG67xAKOngQH0ANEBAAUQrAAYAB5X9AwAD5gA/u/OH/8pX7svSTqy+oiIKSMA','base64');
+const webm=require('./fixtures/preview-clip.cjs');
 function silentWav(){
   const bytes=Buffer.alloc(16044);
   bytes.write('RIFF');bytes.write('WAVEfmt ',8);bytes.write('data',36);
@@ -77,7 +74,8 @@ async function main(){
             return json({enabled:false,devices:[],interfaces:[],pending:null});
           }
           if(p.endsWith('/assistant/info'))return json({folders:{Folder:['/fake']},runtime:true});
-          if(p.endsWith('/assistant/scan'))return json({models:[model],profiles:[],issues:[],runtime:true});
+          if(p.endsWith('/assistant/scan'))return json({models:[model],profiles:[],issues:[],runtime:true,
+            transcription:true,transcriptionModel:'fixture',classification:true,soloVoice:true});
           if(p.endsWith('/assistant/chat')){
             const body=req.postDataJSON();
             calls.push(body);
@@ -197,7 +195,7 @@ async function main(){
       });
       assert.equal(await player.evaluate(el=>el.paused),true);
     };
-    const completed=async(kind,count,visible=false)=>{
+    const completed=async(kind,count,visible=false,editorPrompt=stale)=>{
       try {
         await page.waitForFunction(({kind,count})=>{
           const recent=JSON.parse(localStorage.getItem('studio1:results')||'[]');
@@ -219,7 +217,7 @@ async function main(){
       assert.equal(jobs.length,count,'one submission per request');
       if(!visible)assert.equal(await chat.locator('.as-render img, .as-render video, .as-sample').count(),0);
       assert(await chat.isVisible());
-      assert.equal(await page.inputValue('#prompt'),stale);
+      assert.equal(await page.inputValue('#prompt'),editorPrompt);
       assert.deepEqual(errors,[]);
       return page.evaluate(()=>JSON.parse(localStorage.getItem('studio1:results'))[0].recipe);
     };
@@ -302,6 +300,9 @@ async function main(){
     assert.equal(jobs.length,0);
     await send('generate a video with this boy 15s using pika h3',video);
     const recipe=await completed('video',1);
+    assert.deepEqual(calls.at(-1).attachments.map(a=>a.images.length),[1,1]);
+    assert.equal(calls.at(-1).transcribe,false);
+    assert.equal(calls.at(-1).device,'auto','new setups allow GPU offload');
     assert.equal(recipe.model,'pika');
     assert.match(await chat.locator('.as-render').innerText(),/Pika H3 Flex.*Omni.*15s/);
     assert.deepEqual(await chat.locator('.as-assistant .as-content mark.matched-mention').allTextContents(),['@Image-1','@Image-2']);
@@ -626,7 +627,39 @@ async function main(){
     assert.equal(pending.scenes.at(-1).seconds,31);
     assert.equal(pending.plan?.length||0,0);
     assert.equal(jobs.length,5,'opening a long draft must also wait for generation approval');
+    await page.click('[data-space=assistant]');
+    await click('New chat');
+    await chat.locator('.as-composer input[type=file]').setInputFiles([
+      {name:'silent.webm',mimeType:'video/webm',buffer:webm},
+      {name:'track.wav',mimeType:'audio/wav',buffer:silentWav()}]);
+    assert.equal(await chat.locator('.as-attachments input[type=checkbox],.as-attachments select').count(),0);
+    await send('Hi','Hi there!');
+    await chat.getByText('Hi there!',{exact:true}).waitFor();
+    const media=calls.at(-1);
+    assert.deepEqual(media.attachments.map(a=>a.images.length),[3,0]);
+    assert.match(media.attachments[1].audio,/^data:audio\/wav;base64,/);
+    assert(media.transcribe&&media.classify&&media.soloVoice);
+    assert.equal(media.attachments[0].audio,undefined);
+    assert.match(await chat.locator('.as-assistant').last().textContent(),/No readable audio/);
+    assert.equal(jobs.length,5,'attachments alone do not authorize generation');
     assert.deepEqual(errors,[]);
+    await click('New chat');
+    await send('Draft a vertical 12s video of a lantern with Pika H3','A lantern moves across the water.');
+    await chat.getByText('A lantern moves across the water.',{exact:true}).first().waitFor();
+    assert.equal(jobs.length,5);
+    reply='A lantern turns slowly above a pond.';
+    await composer.fill('Make it using MiniMax H3');
+    await composer.press('Enter');
+    const changed=await completed('video',6,false,trainPrompt);
+    assert.equal(changed.model,'h3');
+    assert.equal(changed.settings.seconds,12);
+    assert.equal(changed.settings.ratio,'9:16');
+    assert.equal(changed.prompt,reply);
+    const written=calls.length;
+    await composer.fill('Generate');
+    await composer.press('Enter');
+    assert.equal((await completed('video',7,false,trainPrompt)).prompt,reply);
+    assert.equal(calls.length,written);
     console.log('Offline generation passed. Pika Omni, playback, privacy, restored results, drafts, failures, advice, Phone, Director, clipboard, 31s video continuation and 170s audio.');
   }finally{await browser.close()}
 }

@@ -93,6 +93,10 @@ async function main(){
     assert.deepEqual(await page.evaluate(()=>[urls,freed]),[before,before]);
     await page.evaluate(()=>document.querySelector('button').remove());
     await tip.waitFor({state:'detached'});
+    // Let the pointer leave the reflowed row before testing keyboard focus.
+    // A delayed pointerout from that row would dismiss the newly focused tip.
+    await page.mouse.move(320,420);
+    await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
     await mark.focus();
     await tip.waitFor();
     await page.evaluate(()=>controller.destroy());
@@ -137,6 +141,16 @@ async function main(){
     await page.locator('#tags button').last().focus();
     assert.equal(await name.innerText(),'clip.webm');
     assert.equal(await tip.locator('img,video,audio').count(),0,'A video soundtrack alias has no visual preview');
+    await page.evaluate(async()=>{
+      const {syncMentionHighlights}=await import('/mentions.mjs');
+      Object.assign(editor,{mode:'frames',refs:[],first:files[0]});
+      document.querySelector('#prompt').value='@image_1 @image_2';
+      syncMentionHighlights(editor);
+    });
+    await editorImage.focus();
+    await tip.locator('img').waitFor();
+    assert.equal(await name.innerText(),'still.png');
+    assert.equal(await page.locator('#mentionHighlights mark.missing-mention').innerText(),'@image_2');
     await page.evaluate(()=>editorHover.destroy());
     const allReleased=await page.evaluate(()=>urls===freed);
     assert(allReleased);

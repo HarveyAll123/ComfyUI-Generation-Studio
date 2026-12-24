@@ -1,5 +1,5 @@
-import {guideMode} from './graph.mjs?v=4f94a6e5f303';
-import {legacyDraft} from './legacy-draft.mjs?v=1e919c223e69';
+import {guideMode} from './graph.mjs?v=cd21934b8756';
+import {legacyDraft} from './legacy-draft.mjs?v=6b71b2e28c73';
 
 const options=['ratio','autoRatio','seconds','autoDuration','steps','flashSteps','pixels','draft','seed','random',
   'editResolution','editWidth','editHeight','denoise','audio','detail'];

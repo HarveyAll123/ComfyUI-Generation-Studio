@@ -711,6 +711,9 @@ final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
         case "studio:models": showModels()
         case "studio:open-library": Task { await self.showLibrary() }
         case "studio:guide": workspace.open(URL(string: modelsGuide)!)
+        case "studio:tailscale-download": workspace.open(URL(string: "https://tailscale.com/download")!)
+        case "studio:tailscale-android": workspace.open(URL(string: "https://play.google.com/store/apps/details?id=com.tailscale.ipn")!)
+        case "studio:tailscale-ios": workspace.open(URL(string: "https://apps.apple.com/app/tailscale/id1470499037")!)
         default: break
         }
     }

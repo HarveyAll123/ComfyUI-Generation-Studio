@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import asyncio
+import os
 import sys
 from unittest.mock import patch
 from pathlib import Path
@@ -231,6 +232,19 @@ class TestRemote(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(remote.web.HTTPNotFound):
                 remote._output(self.root,dict(filename=filename,subfolder="H3_Studio"))
 
+    def test_library_excludes_linked_files(self):
+        source = self.root / "outside.png"
+        source.write_bytes(b"not a studio output")
+        folder = self.root / "H3_Studio"
+        folder.mkdir()
+        try:
+            os.link(source, folder / "linked.png")
+        except OSError:
+            self.skipTest("Hard links unavailable on the temporary volume")
+        self.assertEqual(remote._library_page(self.root, {}), ([], 0))
+        with self.assertRaises(remote.web.HTTPNotFound):
+            remote._output(self.root, dict(filename="linked.png", subfolder="H3_Studio"))
+
     async def test_workspace_scope_library_and_invalidation(self):
         s=self.remote
         token, owner=self.approve()
@@ -267,6 +281,15 @@ class TestRemote(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(s.sync({}))
             await desktop("reply",revision=cmd["revision"],ticket=cmd["ticket"],reply={"prompt":"test"})
             self.assertEqual(json.loads((await request).text),{"prompt":"test"})
+            for area, key in (("chat", "threads"), ("director", "shots")):
+                request = asyncio.create_task(s.relay(owner, area, {"request": {"action": "state"}}))
+                await asyncio.sleep(0)
+                cmd, = s.sync({})
+                await desktop("reply", revision=cmd["revision"], ticket=cmd["ticket"], reply={key: []})
+                self.assertTrue(json.loads((await request).text)["acceptsLabels"])
+            with self.assertRaises(remote.web.HTTPForbidden):
+                await s.relay(other, "director", {"request": dict(action="previewTag", project="p",
+                               revision="r", shot="s", tag="@Image-1")})
             pending=asyncio.create_task(s.relay(owner,"chat",{"request":{"action":"state","thread":""}}))
             await asyncio.sleep(0)
             await desktop("access",allow=False)
@@ -301,8 +324,244 @@ class TestRemote(unittest.IsolatedAsyncioTestCase):
                     await s.result(req)
                 worker.assert_awaited_once()
 
+    async def test_library_attachments_stay_local_and_scoped(self):
+        if importlib.util.find_spec("PIL") is None:
+            self.skipTest("Needs Pillow")
+        from PIL import Image
+        service = self.remote
+        token, device = self.approve()
+        second, other = self.approve("Second")
+        media = self.root / "H3_Studio"
+        media.mkdir()
+        source = media / "picture.png"
+        Image.new("RGB", (2, 3)).save(source)
+        input_dir = self.root / "input"
+        input_dir.mkdir()
+        folders = SimpleNamespace(get_output_directory=lambda: self.root, get_input_directory=lambda: input_dir)
+
+        async def attach(cookie, key, **extra):
+            req = SimpleNamespace(cookies={remote.COOKIE: cookie}, content_type="application/json", content_length=100,
+                                  json=AsyncMock(return_value=dict(op="attach", id=key, **extra)))
+            return json.loads((await service.phone(req)).text)
+
+        with patch.dict(sys.modules, folder_paths=folders):
+            with self.assertRaises(remote.web.HTTPUnauthorized):
+                await attach("", "picture.png")
+            with self.assertRaises(remote.web.HTTPForbidden):
+                await attach(token, "picture.png")
+            service.grant(device, True)
+            service.grant(other, True)
+            row, = json.loads((await service.library(device, {})).text)["items"]
+            key = row["id"]
+            with self.assertRaises(remote.web.HTTPNotFound):
+                await attach(second, key)
+            with self.assertRaises(remote.web.HTTPNotFound):
+                await attach(token, "picture.png")
+            with self.assertRaises(remote.web.HTTPBadRequest):
+                await attach(token, key, path="picture.png")
+            response = await attach(token, key)
+            self.assertEqual(set(response), {"id"})
+            upload = response["id"]
+            self.assertNotEqual(upload, key)
+            ref = service.refs[device][upload]
+            self.assertEqual((ref["type"], ref["width"], ref["height"]), ("image", 2, 3))
+            self.assertRegex(ref["path"], r"^H3_Studio/phone-[a-f0-9]{32}\.png$")
+            self.assertEqual((input_dir / ref["path"]).read_bytes(), source.read_bytes())
+            spec = remote._workspace_request("chat", dict(action="send", text="Describe it", refs=[upload]),
+                                             service.refs[device])
+            self.assertEqual(spec["refs"], [ref])
+            self.assertEqual(await attach(token, key), response)
+            self.assertEqual(len(list((input_dir / "H3_Studio").iterdir())), 1)
+            source.write_bytes(b"updated output")
+            with self.assertRaises(remote.web.HTTPNotFound):
+                await attach(token, key)
+            service.refs[device]["basic"] = {"type": "image"}
+            service.grant(device, False)
+            self.assertEqual(set(service.refs[device]), {"basic"})
+            with self.assertRaises(remote.web.HTTPBadRequest):
+                service.submit(device, dict(DRAFT, mode="edit", refs=[upload]))
+            service.grant(device, True)
+            with self.assertRaises(remote.web.HTTPNotFound):
+                await attach(token, key)
+
+    async def test_library_attachment_validates_media_limits_and_grants(self):
+        service = self.remote
+        _, device = self.approve()
+        service.grant(device, True)
+        media = self.root / "H3_Studio"
+        media.mkdir()
+        for name in ("unsupported.mp3", "broken.wav", "large.png", "changed.png"):
+            (media / name).write_bytes(b"test file")
+        folders = SimpleNamespace(get_output_directory=lambda: self.root, get_input_directory=lambda: self.root)
+
+        def revoke(*args):
+            service.grant(device, False)
+            service.grant(device, True)
+            return {"type": "image"}
+
+        with patch.dict(sys.modules, folder_paths=folders):
+            items = json.loads((await service.library(device, {})).text)["items"]
+            keys = {item["name"]: dict(op="attach", id=item["id"]) for item in items}
+            for name in ("unsupported.mp3", "broken.wav"):
+                with self.assertRaises(remote.web.HTTPUnsupportedMediaType):
+                    await service.attach(device, keys[name])
+            with patch.object(remote, "MAX_UPLOAD", 8):
+                with self.assertRaises(remote.web.HTTPUnsupportedMediaType):
+                    await service.attach(device, keys["large.png"])
+            changed = media / "changed.png"
+            stamp = changed.stat().st_mtime_ns - 2_000_000_000
+            os.utime(changed, ns=(stamp, stamp))
+            with self.assertRaises(remote.web.HTTPNotFound):
+                await service.attach(device, keys["changed.png"])
+            service.refs[device] = {str(i): {} for i in range(64)}
+            with self.assertRaises(remote.web.HTTPTooManyRequests):
+                await service.attach(device, keys["large.png"])
+            service.refs[device].clear()
+            with patch.object(asyncio, "to_thread", AsyncMock(side_effect=revoke)):
+                with self.assertRaises(remote.web.HTTPForbidden):
+                    await service.attach(device, keys["large.png"])
+            self.assertFalse(service.refs[device])
+
+    def test_remote_conversation_actions_need_specific_thread_and_confirmation(self):
+        valid = [
+            dict(action="preview", thread="one", hidden=False, tag="@Image-1"),
+            dict(action="preview", thread="two", hidden=True, tag="@Audio-7"),
+            dict(action="state", hidden=True), dict(action="rename", thread="x", title="Title", hidden=True),
+            dict(action="autoTitle", thread="x"),
+            dict(action="hide", thread="x"), dict(action="restore", thread="x", hidden=True),
+            dict(action="delete", thread="x", confirmDelete=True),
+            dict(action="delete", thread="x", hidden=True, confirmDelete=True),
+        ]
+        for request in valid:
+            self.assertEqual(remote._workspace_request("chat", request, {}), request)
+        invalid = [
+            dict(action="preview", tag="@Image-1"),
+            dict(action="preview", thread="one", tag="@Image-1", title="other"),
+            dict(action="preview", thread="one", tag="file.png"),
+            dict(action="state", thread="one", tag="@Video-1"),
+            dict(action="send", text="test", refs=[], labels=["one.jpg"]),
+            dict(action="send", text="test", refs=[], labels="test"),
+            dict(action="rename", title="Title"), dict(action="hide", thread=""),
+            dict(action="autoTitle", thread=""),
+            dict(action="restore", hidden=True), dict(action="delete", confirmDelete=True),
+            dict(action="delete", thread=" ", confirmDelete=True), dict(action="delete", thread="x"),
+            dict(action="delete", thread="x", confirmDelete=False), dict(action="delete", thread="x", confirmDelete=1),
+            dict(action="hide", thread="x", hidden=True), dict(action="restore", thread="x"),
+            dict(action="restore", thread="x", hidden="true"), dict(action="state", confirmDelete=True),
+        ]
+        for request in invalid:
+            with self.subTest(request=request), self.assertRaises(remote.web.HTTPBadRequest):
+                remote._workspace_request("chat", request, {})
+
+    def test_chat_revision_requires_specific_thread_and_opaque_turn(self):
+        turn = "turn-d3e9a8ec-7170-45db-abbc-a66c3e87a11b"
+        edit = dict(action="edit", thread="abc", hidden=False, turn=turn, text="Review @Image-1")
+        redo = dict(action="regenerate", thread="abc", hidden=True, turn=turn)
+        preview = dict(action="preview", thread="abc", hidden=True, turn=turn, tag="@Image-1")
+        self.assertEqual(remote._workspace_request("chat", preview, {}), preview)
+        with self.assertRaises(remote.web.HTTPBadRequest):
+            remote._workspace_request("chat", dict(preview, turn="0"), {})
+        uploads = {"tmp": {"type": "image", "name": "mobile.png"}}
+        for request in (edit, redo):
+            self.assertEqual(remote._workspace_request("chat", request, uploads), request)
+            invalid = [
+                {name: value for name, value in request.items() if name != key}
+                for key in ("thread", "turn")
+            ] + [
+                dict(request, thread=""), dict(request, thread="../other"), dict(request, hidden=1),
+                dict(request, turn=1), dict(request, turn="1"), dict(request, turn=""),
+                dict(request, turn="turn-1"), dict(request, turn=turn + "/other"),
+                dict(request, turn="turn-" + "z" * 36),
+                dict(request, refs=["tmp"]), dict(request, refs=["tmp"], labels=["mobile.png"]),
+                dict(request, model="other"), dict(request, confirmDelete=True), dict(request, title="Other"),
+            ]
+            for item in invalid:
+                with self.subTest(item=item), self.assertRaises(remote.web.HTTPBadRequest):
+                    remote._workspace_request("chat", item, uploads)
+        for item in (dict(action="edit", thread="abc", hidden=False, turn=turn),
+                     dict(edit, text="  "), dict(edit, text="a" * 4001), dict(redo, text="replacement"),
+                     dict(edit, action="send"), dict(redo, action="state")):
+            with self.subTest(item=item), self.assertRaises(remote.web.HTTPBadRequest):
+                remote._workspace_request("chat", item, uploads)
+
+    def test_director_reference_preview_and_labels(self):
+        request = dict(action="previewTag", shot="shot-1", revision="r", project="p", tag="@Image-1")
+        self.assertEqual(remote._workspace_request("director", request, {}), request)
+        for invalid in [
+            {k: v for k, v in request.items() if k != key} for key in request
+        ] + [dict(request, tag="@Image-0"), dict(request, tag="cover.png"), dict(request, title="other"),
+             dict(request, path="test.png"), dict(request, project=""), dict(request, action="preview"),
+             dict(action="add", refs=[], labels=["extra.png"]),
+             dict(action="edit", refs=["r"], labels=["folder/ref.png"])]:
+            with self.subTest(request=invalid), self.assertRaises(remote.web.HTTPBadRequest):
+                remote._workspace_request("director", invalid, {"r": {"name": "safe.png"}})
+        edit = dict(action="edit", refs=["r"], labels=["mountains.png"])
+        self.assertEqual(remote._workspace_request("director", edit, {"r": {"name": "safe.png"}}),
+                         dict(edit, refs=[{"name": "safe.png"}]))
+
+    async def test_notification_events_are_scoped_and_deduplicated(self):
+        service = self.remote
+        phone, device = self.approve("Basic")
+        second, _ = self.approve("Other")
+        remote_token, workspace = self.approve("Workspace")
+        service.grant(workspace, True)
+
+        async def events(token, **kwargs):
+            request = SimpleNamespace(cookies={remote.COOKIE: token}, content_type="application/json", content_length=60,
+                                      json=AsyncMock(return_value=dict(op="events", **kwargs)))
+            return json.loads((await service.phone(request)).text)
+
+        with self.assertRaises(remote.web.HTTPUnauthorized):
+            await events("")
+        with self.assertRaises(remote.web.HTTPBadRequest):
+            await events(phone, since=True)
+        since = {token: (await events(token))["cursor"] for token in (phone, second, remote_token)}
+        ticket = service.submit(device, DRAFT)
+        service.sync({})
+        service.sync({"acks": {ticket: {"id": "job-1"}}})
+        body = dict(models=[IMAGE], jobs=[dict(id="job-1", status="completed", file={"filename": "sensitive.png"})],
+                    events=[dict(id="0"*36, kind="chat", status="completed", text="secret prompt"),
+                            dict(id="1"*36, kind="audio", status="failed", error="stamp"),
+                            dict(id="2"*36, kind="video", status="completed")])
+        service.sync(body)
+        service.sync(body)
+        for token in (phone, second, remote_token):
+            self.assertEqual((await events(token))["events"], [])
+        basic = (await events(phone, since=since[phone]))["events"]
+        self.assertEqual([(e["kind"], e["status"]) for e in basic], [("image", "completed")])
+        self.assertEqual(await events(second, since=since[second]), dict(cursor=since[second], events=[]))
+        page = await events(remote_token, since=since[remote_token])
+        self.assertEqual([(e["kind"], e["status"]) for e in page["events"]],
+                         [("chat", "completed"), ("audio", "failed"), ("video", "completed"), ("image", "completed")])
+        self.assertTrue(all(set(e) == {"id", "kind", "status"} for e in page["events"]))
+        self.assertTrue(all(since[remote_token] < e["id"] <= page["cursor"] for e in page["events"]))
+        self.assertFalse((await events(remote_token, since=page["cursor"]))["events"])
+        ticket = service.submit(device, DRAFT)
+        service.sync({})
+        service.sync({"acks": {ticket: {"failed": True}}})
+        self.assertEqual((await events(phone, since=basic[0]["id"]))["events"][0]["status"], "failed")
+        service.grant(workspace, False)
+        self.assertEqual((await events(remote_token, since=since[remote_token]))["events"], [])
+        service.revoke(device)
+        self.assertNotIn(device, service.events)
+        with self.assertRaises(remote.web.HTTPUnauthorized):
+            await events(phone, since=since[phone])
+
+    def test_event_history_is_bounded_and_ignores_cancellations(self):
+        _, device = self.approve()
+        self.remote.grant(device, True)
+        for _ in range(70):
+            self.remote.emit("chat", "completed")
+        self.remote.emit("image", "canceled")
+        page = json.loads(self.remote.read_events(device, {"since": 0}).text)
+        self.assertEqual(len(page["events"]), 64)
+        self.assertEqual(len({item["id"] for item in page["events"]}), 64)
+        self.assertTrue(all(item["kind"] == "chat" for item in page["events"]))
+
     def test_mobile_requests_and_advanced_settings(self):
-        self.assertTrue(remote._mobile_script().count(b'function mountPhoneChat(')>=2)
+        bundle = remote._mobile_script()
+        for component in (b"mountPhoneChat", b"mountPhoneDirector", b"mountPhoneControls"):
+            self.assertGreaterEqual(bundle.count(b"function " + component + b"("), 2)
         ref={"type":"image","name":"test.jpg"}
         req=remote._workspace_request("chat",dict(action="send",thread="",text="hi",refs=["a"]),{"a":ref})
         self.assertEqual(req["refs"],[ref])

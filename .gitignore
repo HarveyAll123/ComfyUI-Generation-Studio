@@ -47,6 +47,8 @@ studio.ini
 *.webm
 *.mov
 *.wav
+!/mobile/android/res/raw/studio_*.wav
+!/mobile/ios/App/Sounds/studio_*.wav
 *.jpeg
 *.jpg
 *.webp

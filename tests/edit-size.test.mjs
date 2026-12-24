@@ -162,6 +162,10 @@ for(const family of ['sdxl','sd1'])test(family+' scales the source before encodi
     {headers:{'checkpoints/custom.safetensors':family}}).ready;
   const state={...base,model:profile.id,profile,refs:[source],denoise:0.65};
   const side=family==='sdxl'?1024:512;
+  const tagged=createGraph(null,{...state,prompt:'Recolor @image_1 with subtle golden light'},42);
+  assert.equal(tagged[2].inputs.text,'Recolor the source image with subtle golden light');
+  assert.equal(tagged[11].inputs.image,source.path);
+  assert.match(issue({...state,prompt:'Edit @Image2'}),/@Image-2/);
   assert.equal(editPresets(state).at(-1),side);
   assert.equal(createGraph(null,state,42)[10].class_type,'ImageScaleToTotalPixels');
   const g=createGraph(null,{...state,autoRatio:false,ratio:'1:1',editResolution:side},42);

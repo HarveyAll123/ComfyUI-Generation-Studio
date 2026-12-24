@@ -1,14 +1,15 @@
-import {installClipboard} from './media-clipboard.mjs?v=686f753d7084';
-import {planRender} from './chat-render-settings.mjs?v=bbf9b3e7f33a';
+import {prepareAssistantMemory} from './chat-capacity.mjs?v=9a85a90a21ae';
+import {installClipboard} from './media-clipboard.mjs?v=1819adbc0954';
+import {planRender} from './chat-render-settings.mjs?v=04af7d25379c';
 import {editCapabilities,editPresets} from './edit-size.mjs?v=b179717573b6';
-import {mountAudio} from './audio.mjs?v=ee248d2692cf';
-import {mountAssistant} from './assistant.mjs?v=a592c708b4c9';
-import {mountRemote} from './remote.mjs?v=0df76f33c86c';
-import {mountDirector} from './director.mjs?v=4d4cc5cb4284';
-import {active,createGraph,displayTags,issue,mapMentions,ratios,resolveAuto,steps,template} from './graph.mjs?v=4f94a6e5f303';
-import {restoreMedia,inspect} from './reuse-media.mjs?v=6e5ec5f51898';
-import {captureDraft,draftSettings,resolveDraft} from './drafts.mjs?v=d120b337429a';
-import {upload,recentFiles,view} from './queue.mjs?v=f306ddc016c0';
+import {mountAudio} from './audio.mjs?v=d9220e12ea3e';
+import {mountAssistant} from './assistant.mjs?v=e6b3fb874e70';
+import {mountRemote} from './remote.mjs?v=d4a5bf7a7ee5';
+import {mountDirector} from './director.mjs?v=80ff080ea5a5';
+import {active,createGraph,displayTags,issue,mapMentions,ratios,resolveAuto,steps,template} from './graph.mjs?v=cd21934b8756';
+import {restoreMedia,inspect} from './reuse-media.mjs?v=b7d41e5e998e';
+import {captureDraft,draftSettings,resolveDraft} from './drafts.mjs?v=9823574c0cb0';
+import {upload,recentFiles,view} from './queue.mjs?v=76512db735fa';
 import {$,toast,icon} from './ui.mjs?v=dbe7632316be';
 
 // Only the local editor/compiler constructs graphs. Chat and paired devices
@@ -245,6 +246,7 @@ export function mountSuite(editor){
     return director.runChat(action,scenes,priorIds);
   }
   const shared={icon,toast,recentFiles,view,models,openQueue:()=>$('tasks').click(),openEditor:()=>open(last),
+    remoteOutcome:(kind,status)=>remote?.outcome?.(kind,status),
     openDirector:()=>open('director'),busy:()=>jobs.busy()||!!director?.busy(),getDraft:draft,
     applyPrompt(text){open(last);try{if(last==='audio')audio.applyPrompt(text);else editor.prompt(text)}catch(e){toast(e.message)}},
     project:()=>director?.project(),revise(text){director?.revise(text);open('director')},plan(scenes){const added=director?.plan(scenes);if(added)open('director');return added}};
@@ -269,6 +271,7 @@ export function mountSuite(editor){
   chat=mount(mountAssistant,'assistant',{attach,applyMedia,planChat,renderChat,navigate,runDirector,
     loadAudio:()=>audio?.refresh(),sequenceStatus:(...args)=>director?.sequenceStatus(...args),privacy:editor.privacy,jobs:jobs.jobs,openResult:openChatResult,
     notifyChat(failed,select){
+      shared.remoteOutcome('chat',failed?'failed':'completed');
       const jump=()=>{
         for(const dialog of document.querySelectorAll('dialog[open]'))dialog.close();
         open('assistant');select();
@@ -281,21 +284,12 @@ export function mountSuite(editor){
     if(!response.ok)throw Error('Original file unavailable.');
     const blob=await response.blob();
     await attach([new File([blob],r.file.filename,{type:blob.type})]);
-  },async checkMemory(bytes,device,context){
-    const res=await fetch('/api/system_stats',{cache:'no-store',signal:AbortSignal.timeout(7000)});
-    if(!res.ok)throw Error('Cannot check free memory. Reconnect ComfyUI first.');
-    const {system,devices}=await res.json(),gpu=devices?.[0],GiB=2**30;
-    const spare=2*GiB+Math.max(1,Number(context||4096)/4096)*GiB;
-    const ram=system?.ram_free;
-    if(!Number.isFinite(ram)||!Number.isFinite(bytes))throw Error('Memory counters unavailable. Rescan the selected model.');
-    if(ram<bytes+spare)throw Error('Low RAM for this model and context. Choose a smaller local model or free memory.');
-    if(device==='auto'&&gpu&&['cuda','hip','xpu'].includes(gpu.type)&&gpu.vram_total&&gpu.vram_free<2*GiB)
-      throw Error('Low VRAM. Choose CPU in Language models or wait for free memory.');
-  }});
+  },checkMemory:prepareAssistantMemory});
   async function phoneCommand(task,req,check,device){
     await check();
     if(task==='chat'&&chat?.remoteCommand){
       const state=await chat.remoteCommand(req,check,device);
+      if(req.action==='preview')return state;
       const byId=new Map(jobs.jobs().map(j=>[j.id,j]));
       // Resolve only results linked to turns in this visible conversation.
       let remaining=24;
@@ -331,7 +325,7 @@ export function mountSuite(editor){
     }
     throw Error('This workspace is unavailable. Check Studio on the computer.');
   }
-  remote=mount(mountRemote,'remote',{phoneCommand,loadAudioModels:()=>audio?.loadModels(),busy:()=>assistantBusy||shared.busy(),jobs:jobs.jobs,cancel:jobs.cancel,submit:async(req,sourceId,verify)=>{
+  remote=mount(mountRemote,'remote',{bridge:editor.bridge,phoneCommand,loadAudioModels:()=>audio?.loadModels(),busy:()=>assistantBusy||shared.busy(),jobs:jobs.jobs,cancel:jobs.cancel,submit:async(req,sourceId,verify)=>{
     if(!['video','image','audio'].includes(req.kind))throw Error('Choose a supported model.');
     const {kind,model,mode,prompt,refs,seconds,ratio,audio}=req;
     const {seed,pixels,steps,draft,format}=req.options||{};
@@ -340,6 +334,7 @@ export function mountSuite(editor){
     const spec=await prepare({kind,model,mode,prompt,refs,seconds,ratio,audio,settings});
     await verify?.();return jobs.enqueue(spec,sourceId);
   }});
+  if(remote?.outcome)jobs.onOutcome?.(remote.outcome);
   installClipboard({toast,
     destination:()=>current==='creator'?editor.get():current==='assistant'?chat?.destination():current,
     paste(files){

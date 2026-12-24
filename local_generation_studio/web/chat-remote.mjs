@@ -1,4 +1,7 @@
-// A projection of visible chat turns only. Never serialize a session, model
+import {cleanText} from './chat-format.mjs?v=a32b6a770710';
+import {namedModel,planRender} from './chat-render-settings.mjs?v=04af7d25379c';
+
+// A projection of one requested folder only. Never serialize a session, model
 // descriptor, composer, raw file, user profile or an internal runtime error.
 const safeId=id=>typeof id==='string'&&/^[a-zA-Z0-9:_-]{1,96}$/.test(id);
 const validTag=tag=>typeof tag==='string'&&/^@(Image|Video|Audio)-\d{1,6}$/.test(tag);
@@ -11,46 +14,93 @@ export function remoteError(error){
   return text;
 }
 
-export function remoteChatState({visible,selected,titleOf,summary,jobId,settings,items,models,model,error,busy}){
+// Derive only from a sent turn. Unsent desktop proposals stay on the PC.
+// Never let a model-written prompt select a workflow or override its settings.
+function draftFor(msg,request,models,text){
+  const kind=msg.kind;
+  const question=msg.brief||request?.content||'Draft';
+  const items=msg.refs||request?.refs||[];
+  const prompt=cleanText(msg.content);
+  const draft={kind};
+  if(prompt!==text)draft.prompt=prompt;
+  try{
+    const preferredModel=models.find(m=>m.kind===kind&&m.name===msg.job?.name)?.id;
+    const plan=planRender({question,kind,items,models,preferredModel,describedAudio:true});
+    draft.mode=plan.mode;
+    if(safeId(plan.model))draft.model=plan.model;
+    if(plan.parts)draft.parts=plan.parts.length;
+    draft.settings={ratio:plan.ratio,seconds:plan.totalSeconds||plan.seconds,audio:plan.audio,flashSteps:plan.flashSteps};
+  }catch{
+    // Keep the text usable when a model has since been removed. Require a
+    // deliberate model choice instead of silently switching to another model.
+    try{
+      const model=namedModel(question,models);
+      if(safeId(model))draft.model=model;
+    }catch{draft.chooseModel=true}
+  }
+  return draft;
+}
+export function remoteChatState({threads,hidden,selected,titleOf,summary,jobId,settings,items,savedItems,pending,turns,models,model,error,busy,stage,mediaModels=[]}){
+  if(selected&&!threads.includes(selected))throw Error('Chat unavailable. Choose another conversation.');
   const id=selected?.remoteId||'';
-  const list=visible.slice(0,60);
+  const list=threads.slice(0,60);
   if(selected&&!list.includes(selected))list.push(selected);
-  const saved=(selected?.savedFiles||[]).map(r=>r.tag).filter(validTag);
-  const reserved=[...saved,...(selected?.fileHistory||[]).map(r=>r.tag),...items.map(r=>r.tag)];
+  const saved=(savedItems||selected?.savedFiles||[]).filter(r=>!r.missing&&validTag(r.tag)).slice(-256);
+  const reserved=[...(selected?.savedFiles||[]),...(selected?.fileHistory||[]),...items].map(r=>r.tag);
+  const references=saved.map(r=>({tag:r.tag,name:label(r.name,140)}));
   const available=(models||[]).filter(m=>!m.adapter&&safeId(m.id)&&m.locations?.length);
   const current=available.find(m=>m.id===model);
+  const modelChoice=m=>({id:m.id,name:label(m.name),vision:!!m.vision,audio:!!m.audio,
+    size:Number.isSafeInteger(m.size)&&m.size>0?m.size:0});
   const page={
-    threads:list.map(t=>({id:t.remoteId,title:label(titleOf(t),90)||'New chat'})),
+    hidden:!!hidden,
+    threads:list.map(t=>({id:t.remoteId,title:label(titleOf(t),90)||'New chat',custom:!!t.title})),
     thread:id,messages:[],busy:!!busy,model:current?.id||'',modelName:label(current?.name),
-    models:available.slice(0,48).map(m=>({id:m.id,name:label(m.name)})),
-    tags:saved.slice(-256),reservedTags:[...new Set(reserved.filter(validTag))].slice(0,512),
+    models:available.slice(0,48).map(modelChoice),
+    tags:saved.map(r=>r.tag),reservedTags:[...new Set(reserved.filter(validTag))].slice(0,512),
+    references,
     ...settings
   };
-  if(current&&!page.models.some(m=>m.id===model))page.models.push({id:model,name:page.modelName});
+  if(current&&!page.models.some(m=>m.id===model))page.models.push(modelChoice(current));
   if(error)page.error=remoteError(error);
-  let remaining=96000-size(page);
-  for(const msg of [...(selected?.messages||[])].reverse()){
+  if(busy&&stage)page.stage=remoteError(stage);
+  // Protect room for job status and output labels under the relay's 235 kB
+  // envelope. Prefer complete recent turns over silently cutting an answer.
+  if(size(references)>48000)page.references=references.slice(-64);
+  let remaining=195000-size(page);
+  const messages=[...(selected?.messages||[])];
+  if(pending)messages.push(pending);
+  for(const msg of messages.reverse()){
     if(!['assistant','user'].includes(msg.role))continue;
     const text=summary(msg);
-    const record={role:msg.role,text:[text,msg.notice, msg.held&&remoteError(msg.held)].filter(Boolean).join('\n\n').slice(0,12000)};
+    const record={role:msg.role,text:[text,msg.notice, msg.held&&remoteError(msg.held)].filter(Boolean).join('\n\n')};
+    if(msg.incomplete)record.incomplete=true;
+    const turn=turns?.get(msg)?.turn;
+    if(turn)record.turn=turn;
     if(msg.files?.length)record.files=msg.files.slice(0,9).map(v=>label(v,140));
     if(msg.job)record.jobIds=(msg.job.parts||[msg.job]).map(jobId).filter(safeId).slice(0,64);
+    if(msg.role==='assistant'&&msg.mode==='prompt'&&!msg.incomplete&&['image','video','audio'].includes(msg.kind)){
+      record.draft=draftFor(msg,turns?.get(msg)?.request,mediaModels,record.text);
+      if(size(record)+1>remaining)delete record.draft;
+    }
     const cost=size(record)+1;
     if(cost>remaining){
       if(!page.messages.length){
-        while(record.text.length&&size(record)>remaining)record.text=record.text.slice(0,Math.floor(record.text.length*.75));
-        if(size(record)<=remaining)page.messages.push(record);
+        page.messages.push({role:msg.role,text:'This message is too large for the phone. Open this conversation on your computer to read the full text.'});
       }
       break;
     }
     remaining-=cost;page.messages.unshift(record);
   }
+  // An assistant answer at the history boundary may lack its user message.
+  // Do not offer an action the phone cannot accurately describe or edit.
+  if(page.messages[0]?.role==='assistant')delete page.messages[0].turn;
   return page;
 }
 
 // The server resolves the phone's opaque upload IDs. Only accept the exact
 // generated input names, and never use a remote URL or caller-supplied path.
-export async function phoneFiles(refs){
+export async function phoneFiles(refs,labels=[]){
   if(!Array.isArray(refs)||refs.length>9||refs.length>8&&refs.some(r=>r?.type!=='image'))
     throw Error('Attach up to nine images or eight mixed files per message.');
   const files=[];
@@ -63,7 +113,9 @@ export async function phoneFiles(refs){
     if(!response.ok||Number(response.headers.get('Content-Length'))>24*1024*1024)throw Error('Upload unavailable. Attach the file again.');
     const blob=await response.blob();
     if(!blob.size||blob.size>24*1024*1024)throw Error('Check the size of your reference.');
-    files.push(new File([blob],ref.name,{type:blob.type}));
+    const display=label(labels[files.length],140).replace(/[\x00-\x1f\u202a-\u202e\u2066-\u2069]/g,'').trim();
+    const extension=display.split('.').pop().toLowerCase().replace(/^jpeg$/,'jpg');
+    files.push(new File([blob],display.includes('.')&&extension===match[1]?display:ref.name,{type:blob.type}));
   }
   return files;
 }

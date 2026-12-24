@@ -608,6 +608,9 @@ internal sealed class StudioWindow : Form {
         switch(action){
             case "studio:setup":OpenSetup();return;
             case "studio:guide":OpenLink(Studio.Guide);return;
+            case "studio:tailscale-download":OpenLink("https://tailscale.com/download");return;
+            case "studio:tailscale-android":OpenLink("https://play.google.com/store/apps/details?id=com.tailscale.ipn");return;
+            case "studio:tailscale-ios":OpenLink("https://apps.apple.com/app/tailscale/id1470499037");return;
             case "studio:download":OpenLink(Studio.Download);return;
             case "studio:webview2":OpenLink(Studio.Runtime);return;
             case "studio:models":

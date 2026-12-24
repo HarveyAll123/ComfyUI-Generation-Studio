@@ -225,6 +225,33 @@ async function main(){
     // Hide moves a chat to this project's hidden folder. Browsing the folder
     // does not reveal its messages. Only Restore moves it back to the main list.
     const chatTitle=await titles.first().innerText();
+    const options=button('Conversation options',side),folder=button('Hidden conversations',side);
+    const discreet=async()=>{
+      assert.equal(await options.getAttribute('aria-expanded'),'false');
+      assert.equal(await folder.count(),0);
+      assert.doesNotMatch(await side.innerText(),/hidden conversations/i);
+      assert.doesNotMatch(await rows.first().locator('.as-more').getAttribute('title'),/hide|hidden/i);
+    };
+    await discreet();
+    await options.press('ArrowDown');
+    assert.equal(await folder.evaluate(node=>document.activeElement===node),true);
+    await page.keyboard.press('Escape');
+    assert.equal(await options.evaluate(node=>document.activeElement===node),true);
+    await discreet();
+    await options.click();
+    await folder.waitFor();
+    await rows.first().locator('.as-more').click();
+    assert.equal(await button('Hide',rows.first()).isVisible(),true);
+    assert.equal(await folder.count(),0);
+    await options.click();
+    await folder.waitFor();
+    await input.click();
+    await discreet();
+    await options.press('Enter');
+    await folder.press('Enter');
+    await side.getByText('No hidden conversations.').waitFor();
+    await page.keyboard.press('Escape');
+    await discreet();
     const moveChat=async action=>{
       const row=rows.filter({hasText:chatTitle});
       await row.hover();
@@ -243,7 +270,9 @@ async function main(){
       assert.equal(book.hiddenThreads[0].input,unsent);
     };
     const openHidden=async()=>{
-      await button('Hidden conversations').click();
+      await discreet();
+      await options.click();
+      await folder.click();
       await titles.filter({hasText:chatTitle}).waitFor();
       await blank();
     };

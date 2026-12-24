@@ -23,7 +23,7 @@ To install from source, use **Code → Download ZIP** or clone the project. Extr
 
 The package includes locally built, unsigned Windows executables and the source for each platform. The Mac installer builds and signs the application on your computer. Review the code before installing. Setup provides guidance and official download links for missing components. It leaves system drivers and your model collection in place.
 
-## Beta 12 workspaces
+## Workspaces
 
 | Open | What you can do |
 | --- | --- |

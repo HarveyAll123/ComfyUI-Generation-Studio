@@ -1,12 +1,12 @@
-import {installTagHover} from './chat-hover.mjs?v=f8665b6fe288';
+import {installTagHover} from './chat-hover.mjs?v=27aa5387e20c';
 import {$,el,icon} from './ui.mjs?v=dbe7632316be';
-import {displayTags,mapMentions,normalizeMentions} from './graph.mjs?v=4f94a6e5f303';
+import {displayTags,mapMentions,normalizeMentions} from './graph.mjs?v=cd21934b8756';
 
 // Use the graph parser's boundaries and the original UTF-16 offsets, including
 // short aliases whose canonical spelling has a different length.
 export function mentionRanges(state,text=state?.prompt||''){
   const known=new Set(),ranges=[];
-  if(state?.refs?.length&&['edit','omni'].includes(state.mode)){
+  if(state?.mode==='frames'||state?.refs?.length&&['edit','omni'].includes(state.mode)){
     for(const [file,aliases] of displayTags(state)){
       if(!file.missing)for(const tag of aliases)known.add(tag);
     }
@@ -145,7 +145,7 @@ export function referenceMenu(getState,hidden,{textarea=$('prompt'),scrollParent
   function update(){
     const s=getState(),pending=partial(t);
     close();
-    if(!pending||!s||!['edit','omni'].includes(s.mode)||s.profile.tag==='source')return;
+    if(!pending||!s||!['edit','omni','frames'].includes(s.mode))return;
     const query=key(pending.token);
     for(const [file,aliases] of s.chatTags||displayTags(s)){
       if(file.missing)continue;
@@ -169,7 +169,8 @@ export function referenceMenu(getState,hidden,{textarea=$('prompt'),scrollParent
       const label=el('span','mentionLabel');
       const nickname=(file.nickname||file.description)?.trim();
       label.append(el('b','',tag),el('bdi','',nickname?nickname+' · '+file.file.name:file.file.name));
-      const role=s.mode==='edit'&&file===s.refs[0]?'Source':type==='audio'&&file.type==='video'?'Clip audio':type;
+      const role=s.mode==='frames'?(file===s.first?'First frame':'Last frame'):
+        s.mode==='edit'&&file===s.refs[0]?'Source':type==='audio'&&file.type==='video'?'Clip audio':type;
       item.append(thumb,label,el('small','',role));
       item.onpointermove=()=>highlight(i,false);
       item.onclick=()=>insert(tag);list.append(item);

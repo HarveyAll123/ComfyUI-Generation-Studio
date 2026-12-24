@@ -3,6 +3,7 @@ import Photos
 import Security
 import SwiftUI
 import UIKit
+import UserNotifications
 import WebKit
 
 // Only the Studio host's self-signed leaf can become a trust anchor. Check its
@@ -150,6 +151,7 @@ private struct ExportOptions: View {
                 Button("Cancel", role: .cancel) { dismiss() }.frame(maxWidth: .infinity, minHeight: 44)
             }.disabled(saving).padding(24)
         }
+        .scrollIndicators(.hidden)
         .background(Color.studioBase)
         .interactiveDismissDisabled(saving)
         .sheet(isPresented: $showFiles, onDismiss: {
@@ -191,28 +193,52 @@ struct RemoteScreen: View {
     @State private var export: Export?
     @State private var browserID = UUID()
     @State private var saving = false
+    @State private var privacy = true
+    @Environment(\.isSceneCaptured) private var captured
+    private var covered: Bool { privacy && captured }
 
     var body: some View {
         ZStack {
             Color.studioBase.ignoresSafeArea()
-            StudioBrowser(destination: destination, error: $error, saving: $saving, finished: { file in
+            StudioBrowser(destination: destination, error: $error, saving: $saving, privacy: $privacy, finished: { file in
                 export = file
             }, forget: forget).id(browserID)
+                .disabled(covered)
+                .accessibilityHidden(covered)
+                .opacity(covered ? 0 : 1)
             if let message = error {
                 VStack(spacing: 14) {
                     Image(systemName: "wifi.exclamationmark").font(.title)
                     Text(message).multilineTextAlignment(.center)
                     Button("Try again") {
+                        privacy = true
                         error = nil
                         browserID = UUID()
                     }.buttonStyle(.borderedProminent).foregroundStyle(.black)
                 }.padding(24).background(Color.studioBase, in: RoundedRectangle(cornerRadius: 22))
                     .padding(16)
             }
+            if covered {
+                Color.studioBase.ignoresSafeArea()
+                VStack(spacing: 12) {
+                    Image(systemName: "eye.slash").font(.title).foregroundStyle(Color.studioLime)
+                    Text("Privacy is on").font(.headline)
+                    Text("Stop screen sharing or recording to return to Studio.")
+                        .foregroundStyle(.secondary).multilineTextAlignment(.center)
+                }.padding(24)
+            }
         }
-        .navigationTitle(destination.host.name)
+        .navigationTitle(covered ? "Studio" : destination.host.name)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(Color.studioBase, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                HStack(spacing: 6) {
+                    Image(systemName: "desktopcomputer").foregroundStyle(Color.studioLime)
+                    Text(covered ? "Studio" : destination.host.name).font(.headline).lineLimit(1)
+                }
+            }
             if saving {
                 ToolbarItem(placement: .topBarTrailing) { ProgressView().accessibilityLabel("Downloading") }
             }
@@ -227,6 +253,7 @@ private struct StudioBrowser: UIViewRepresentable {
     let destination: Destination
     @Binding var error: String?
     @Binding var saving: Bool
+    @Binding var privacy: Bool
     let finished: (Export) -> Void
     let forget: () -> Void
 
@@ -240,10 +267,15 @@ private struct StudioBrowser: UIViewRepresentable {
         configuration.mediaTypesRequiringUserActionForPlayback = .all
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.userContentController.add(context.coordinator, name: "studioForget")
+        configuration.userContentController.add(context.coordinator, name: "studioNotifications")
+        configuration.userContentController.add(context.coordinator, name: "studioPrivacy")
+        configuration.userContentController.add(context.coordinator, name: "studioTailscale")
         let browser = WKWebView(frame: .zero, configuration: configuration)
         browser.isOpaque = false
         browser.backgroundColor = UIColor(Color.studioBase)
         browser.scrollView.backgroundColor = browser.backgroundColor
+        browser.scrollView.showsVerticalScrollIndicator = false
+        browser.scrollView.showsHorizontalScrollIndicator = false
         browser.allowsBackForwardNavigationGestures = false
         browser.allowsLinkPreview = false
         browser.navigationDelegate = context.coordinator
@@ -257,6 +289,10 @@ private struct StudioBrowser: UIViewRepresentable {
 
     static func dismantleUIView(_ browser: WKWebView, coordinator: Coordinator) {
         browser.configuration.userContentController.removeScriptMessageHandler(forName: "studioForget")
+        browser.configuration.userContentController.removeScriptMessageHandler(forName: "studioNotifications")
+        browser.configuration.userContentController.removeScriptMessageHandler(forName: "studioPrivacy")
+        browser.configuration.userContentController.removeScriptMessageHandler(forName: "studioTailscale")
+        coordinator.webView = nil
         browser.navigationDelegate = nil
         browser.uiDelegate = nil
         browser.stopLoading()
@@ -278,6 +314,12 @@ private struct StudioBrowser: UIViewRepresentable {
             super.init()
             NotificationCenter.default.addObserver(self, selector: #selector(cover),
                 name: UIApplication.willResignActiveNotification, object: nil)
+            NotificationCenter.default.addObserver(self, selector: #selector(resumeWorkspace),
+                name: UIApplication.didBecomeActiveNotification, object: nil)
+        }
+
+        @objc private func resumeWorkspace() {
+            webView?.evaluateJavaScript("window.studioResume?.()")
         }
 
         @objc private func cover() {
@@ -358,6 +400,7 @@ private struct StudioBrowser: UIViewRepresentable {
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            parent.privacy = true
             parent.error = "Studio closed unexpectedly. Reconnect to check your jobs."
         }
 
@@ -376,9 +419,72 @@ private struct StudioBrowser: UIViewRepresentable {
         }
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard message.name == "studioForget", message.frameInfo.isMainFrame, host.owns(webView?.url),
-                  message.body as? String == "forget" else { return }
-            parent.forget()
+            guard message.frameInfo.isMainFrame, host.owns(webView?.url),
+                  let action = message.body as? String else { return }
+            if message.name == "studioPrivacy" {
+                parent.privacy = action != "off"
+            } else if message.name == "studioTailscale", action == "open",
+                      let page = webView, message.webView === page, host.owns(message.frameInfo.request.url) {
+                requestTailscaleListing(page)
+            } else if message.name == "studioForget", action == "forget" {
+                parent.forget()
+            } else if message.name == "studioNotifications" {
+                Task { @MainActor in await notification(action) }
+            }
+        }
+
+        private func activeGuide(_ page: WKWebView) -> Bool {
+            page === webView && host.owns(page.url) && page.url?.path == "/" &&
+                page.window?.windowScene?.activationState == .foregroundActive && parent.error == nil
+        }
+
+        private func requestTailscaleListing(_ page: WKWebView) {
+            guard activeGuide(page) else { return }
+            page.evaluateJavaScript("window === window.top && !document.hidden && navigator.userActivation?.isActive === true") {
+                [weak self, weak page] result, _ in
+                guard let self, let page, result as? Bool == true, self.activeGuide(page),
+                      let presenter = page.window?.rootViewController,
+                      presenter.presentedViewController == nil else { return }
+                let prompt = UIAlertController(title: "Open App Store?",
+                    message: "View Tailscale by Tailscale Inc. Choose Get there if you need it.", preferredStyle: .alert)
+                prompt.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+                prompt.addAction(UIAlertAction(title: "Open App Store", style: .default) { [weak self, weak page] _ in
+                    guard let self, let page, self.activeGuide(page) else { return }
+                    UIApplication.shared.open(TailscaleListing.appStore)
+                })
+                presenter.present(prompt, animated: true)
+            }
+        }
+
+        private func notification(_ action: String) async {
+            let center = UNUserNotificationCenter.current()
+            let key = "alerts:" + host.id.uuidString
+            let settings = UserDefaults.standard
+            if action == "enable" || action == "disable" || action == "status" {
+                if action == "enable" && UIApplication.shared.applicationState == .active {
+                    let granted = try? await center.requestAuthorization(options: [.alert, .sound])
+                    settings.set(granted == true, forKey: key)
+                } else if action == "disable" {
+                    settings.removeObject(forKey: key)
+                }
+                let auth = await center.notificationSettings()
+                let enabled = settings.bool(forKey: key) && auth.authorizationStatus == .authorized
+                if host.owns(webView?.url) {
+                    webView?.evaluateJavaScript("window.studioNotificationStatus?.(\(enabled))")
+                }
+                return
+            }
+            guard settings.bool(forKey: key) else { return }
+            let content = UNMutableNotificationContent()
+            switch action {
+            case "success": content.title = "✓ Generation complete"
+            case "failure": content.title = "✕ Request failed"
+            case "chat": content.title = "New Chat reply"
+            default: return
+            }
+            content.body = "Open Studio Remote for details."
+            content.sound = UNNotificationSound(named: UNNotificationSoundName(rawValue: "studio_\(action).wav"))
+            try? await center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
         }
 
         func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {

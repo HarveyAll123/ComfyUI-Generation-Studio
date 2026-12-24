@@ -8,10 +8,15 @@ async function test(){
   const browser=await chromium.launch({headless:true,args:['--disable-gpu','--disable-background-networking','--disable-sync']});
   try{
     const ctx=await browser.newContext({offline:true,serviceWorkers:'block',viewport:{width:360,height:740}});
-    const errors=[];
+    const errors=[],previews=[];
     await ctx.route('**/*',route=>{
       const url=new URL(route.request().url());
       if(url.hostname!=='offline.invalid')throw Error('Unexpected address');
+      if(url.pathname==='/api/view'){
+        previews.push(Object.fromEntries(url.searchParams));
+        return route.fulfill({contentType:'image/png',body:Buffer.from(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64')});
+      }
       if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:
         '<meta name="viewport" content="width=device-width"><link rel="stylesheet" href="remote.css">'+
         '<div id="desktop" hidden></div><main class="sr-mobile"><section id="phone" class="sr-shell"></section></main>'});
@@ -37,11 +42,15 @@ async function test(){
         enqueue(spec){queued.push({id:'job',status:'queued',spec});return 'job'}
       });
       window.rpc=(req,who='device-one')=>desktop.remoteCommand(req,async()=>window.auth,who);
-      const call=req=>{
+      const call=async req=>{
         if(req.refs)req.refs=req.refs.map(index=>({type:'image',path:'H3_Studio/phone-'+'a'.repeat(32)+'.png',width:1,height:1}));
-        return rpc(req);
+        const result=await rpc(req);
+        if(result.shots)result.acceptsLabels=true;
+        return result;
       };
+      const {mountPhoneControls}=await import('/phone-controls.mjs');
       window.client=mountPhoneDirector(document.querySelector('#phone'),{
+        referenceField:mountPhoneControls(document.body,{}).referenceField,
         call,models,notify:t=>messages.push(t),library:()=>{},privacy:()=>true,upload:async file=>String(uploads.push(file.name))
       });
       await client.refresh();
@@ -78,18 +87,32 @@ async function test(){
       await call('edit',{prompt:'New scenery'});
       await rejected(send);
       window.auth=false;await rejected({action:'state'});window.auth=true;
-      const edited=await call('edit',{mode:'frames',refs:[{type:'image',path:'H3_Studio/phone-'+'f'.repeat(32)+'.png',width:1,height:1}]});
+      const edited=await call('edit',{mode:'frames',labels:['First frame.png'],refs:[
+        {type:'image',path:'H3_Studio/phone-'+'f'.repeat(32)+'.png',width:1,height:1}]});
       if(JSON.stringify(edited).includes('H3_Studio'))throw Error('Leaked a local path.');
+      const [{name,tag}]=edited.shot.savedItems;
+      if(name!=='First frame.png'||tag!=='@Image-1')throw Error('Wrong frame tag or label');
+      const poster={action:'previewTag',shot:edited.shot.id,project:edited.project,revision:edited.revision,tag};
+      const result=await rpc(poster);
+      if(result.tag!==tag||!result.poster?.startsWith('/9j/')||Object.keys(result).length!==2)throw Error('Missing frame poster');
+      window.auth=false;
+      await rejected(poster);
+      window.auth=true;
+      await rejected({...poster,shot:'unavailable'});
+      await rejected({...poster,project:'unavailable'});
+      await rejected({...poster,tag:'@Image-2'});
       await rejected({action:'edit',project:edited.project,revision:edited.revision,shot:edited.shot.id,
         refs:[{type:'image',path:'H3_Studio/unknown.png'}]});
       await call('restore',{version:0});
+      await rejected(poster);
       await call('duplicate');
       await call('move',{offset:-1});
       await call('remove');
       await client.refresh();
       return failures;
     });
-    assert.deepEqual(results,['queue','queue','state','edit']);
+    assert.deepEqual(results,['queue','queue','state','previewTag','previewTag','previewTag','previewTag','edit','previewTag']);
+    assert.deepEqual(previews,[{filename:'phone-'+'f'.repeat(32)+'.png',subfolder:'H3_Studio',type:'input'}]);
     assert.equal((await state()).shots.length,1);
     await click('Review selected');
     await click('Approve & queue');
@@ -104,7 +127,8 @@ async function test(){
     assert.equal((await state()).shots.length,0);
     await page.setViewportSize({width:320,height:660});
     await click('+ image');
-    await page.getByRole('combobox',{name:'Workflow'}).selectOption('edit');
+    await click('Workflow · Text');
+    await click('Edit image');
     await page.locator('input[type=file]').setInputFiles({name:'ref.png',mimeType:'image/png',buffer:Buffer.from(
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64')});
     assert.equal(await page.locator('img').count(),0);
@@ -116,7 +140,16 @@ async function test(){
     await click('@Image-1');
     await click('Save shot');
     assert.equal((await state()).shot.refs,1);
+    assert.deepEqual((await state()).shot.savedItems,[{tag:'@Image-1',name:'ref.png'}]);
     assert.deepEqual(await page.evaluate(()=>uploads),['ref.png']);
+    await page.evaluate(async()=>{
+      const picker=document.querySelector('#phone input[type=file]');
+      picker.pendingSelection=document.createElement('input');
+      document.body.append(picker.pendingSelection);
+      client.cover();await client.refresh();
+      if(!picker.isConnected)throw Error('Director lost its attachment target on resume');
+      picker.pendingSelection.remove();delete picker.pendingSelection;
+    });
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
     await page.getByLabel('Prompt',{exact:true}).fill('Updated @Image-1 prompt');
     await click('Save shot');

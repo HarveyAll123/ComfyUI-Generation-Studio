@@ -321,6 +321,32 @@ class TestHost(unittest.TestCase):
             studio.launch_comfy(path)
             self.assertEqual(start.call_args[0], ([str(path)],))
 
+    def test_tailscale_links(self):
+        host = MagicMock(closed=False, online=True, port=8000)
+        host.web.get_uri.return_value = "http://127.0.0.1:8000" + studio.STUDIO + "?desktop=1"
+        event = MagicMock()
+
+        def send(command):
+            event.get_js_value.return_value.to_string.return_value = command
+            studio.Studio.bridge(host, None, event)
+
+        for action, page in [
+            ("download", "https://tailscale.com/download"),
+            ("android", "https://play.google.com/store/apps/details?id=com.tailscale.ipn"),
+            ("ios", "https://apps.apple.com/app/tailscale/id1470499037"),
+        ]:
+            send("studio:tailscale-" + action)
+            host.open_uri.assert_called_once_with(page)
+            host.open_uri.reset_mock()
+        send("studio:tailscale-download?url=https://example.org")
+        send("studio:tailscale-https://example.org")
+        host.online = False
+        send("studio:tailscale-android")
+        host.online = True
+        host.web.get_uri.return_value = "https://example.org"
+        send("studio:tailscale-ios")
+        host.open_uri.assert_not_called()
+
     def test_desktop_bridge(self):
         host = MagicMock(closed=False, online=True, port=8000)
         event = MagicMock()

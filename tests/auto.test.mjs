@@ -127,7 +127,42 @@ test('Aliases compile to native Qwen and custom recipe syntax while preserving l
   assert.equal(createGraph(graph,state,13)[474].inputs.prompt,'Combine <image1> and <image2> for @artist.');
   const profile={kind:'image',id:'klein',tag:'image',modes:['edit'],build:s=>s.prompt};
   assert.equal(createGraph(null,{...state,model:'klein',profile,prompt:'Combine @Image-2 and image1'},5),'Combine image2 and image1');
-  assert.deepEqual(displayTags({...state,profile:{tag:'source'}}).get(first),[]);
+  assert.deepEqual([...displayTags({...state,profile:{tag:'source'}})],[[first,['@Image-1']]]);
+});
+
+test('Frame tags describe the wired endpoints and preserve the editable prompt',()=>{
+  const prompt='From @image_1 to the @IMAGE2, use a second image for two seconds.';
+  const state=Object.freeze({...base,mode:'frames',first,last,refs:[video],guides:[{...first,index:30}],prompt});
+  assert.deepEqual([...displayTags(state)],[[first,['@Image-1']],[last,['@Image-2']]]);
+  assert.deepEqual(referencePlan(state),{
+    tagged:['@Image-1','@Image-2'],ordered:[],
+    prompt:'From the first frame to the last frame, use a second image for two seconds.'
+  });
+  const baseGraph=JSON.parse(readFileSync(new URL('../local_generation_studio/web/graphs/h3-text.json',import.meta.url)));
+  const g=createGraph(baseGraph,state,43),input=g[136].inputs;
+  assert.equal(input.prompt,referencePlan(state).prompt);
+  assert.equal(g[g[input.first_frame[0]].inputs.image[0]].inputs.image,first.path);
+  assert.equal(g[g[input.last_frame[0]].inputs.image[0]].inputs.image,last.path);
+  assert.equal(state.prompt,prompt);
+  for(const bad of ['@Video-1','@Audio-1','@Image-3','<Picture 1>']){
+    assert.ok(issue({...state,prompt:bad}).includes(bad));
+  }
+  assert.match(issue({...state,last:null}),/@Image-2/);
+  assert.match(issue({...state,last:{...last,missing:true}}),/missing/);
+  assert.match(issue({...state,first:null,last:null,prompt:'@Image1'}),/@Image-1/);
+});
+
+test('Frame numbering follows the attached files, including the last frame alone and first-only models',()=>{
+  const state={...base,mode:'frames',first,last,prompt:'@image1 to @Image_2'};
+  const onlyLast={...state,first:null,prompt:'Move toward @Image-1'};
+  assert.equal(referencePlan(onlyLast).prompt,'Move toward the last frame');
+  assert.equal(remapMentions({...state,first:null},displayTags(state)),'[Missing Image-1] to @Image-1');
+  assert.equal(remapMentions({...state,prompt:onlyLast.prompt},displayTags(onlyLast)),'Move toward @Image-2');
+  const profile={id:'first-only',kind:'video',modes:['frames'],last:false,build:s=>s.prompt};
+  const limited={...state,model:'first-only',profile};
+  assert.match(issue(limited),/@Image-2/);
+  assert.equal(createGraph(null,{...limited,prompt:'Use @Image-1'},1),'Use the first frame');
+  assert.deepEqual([...displayTags(limited)],[[first,['@Image-1']]]);
 });
 
 test('Removed, missing and inactive references cannot enter a graph',()=>{

@@ -1,4 +1,4 @@
-import {bindMedia} from './media-clipboard.mjs?v=686f753d7084';
+import {bindMedia} from './media-clipboard.mjs?v=1819adbc0954';
 import {el,btn} from './ui.mjs?v=dbe7632316be';
 
 // Keep only the output descriptor, never media bytes or a saved reveal flag.

@@ -3,6 +3,12 @@
 export function mountPhoneDirector(root,api){
   let state,epoch=0,busy=false,timer,dirty=false,projectDirty=false,shotDirty=false;
   let hideFiles=()=>{};
+  let shotField;
+  function clearEditor(){
+    hideFiles();hideFiles=()=>{};
+    shotField?.dispose();shotField=null;
+  }
+  const approve=api.confirm||window.confirm.bind(window);
   const node=(tag,text='',name='')=>{
     const n=document.createElement(tag);n.textContent=text;if(name)n.className=name;return n;
   };
@@ -12,6 +18,15 @@ export function mountPhoneDirector(root,api){
   const grid=(...items)=>container('sr-grid',...items);
   const line=(...items)=>container('sr-line',...items);
   const fine=text=>node('p',text,'sr-fine');
+  const badge=text=>node('span',text,'sr-dr-badge');
+  const heading=(title,info)=>container('sr-line sr-dr-head',node('h2',title),badge(info));
+  const hints={
+    'Creative brief':'What story are you telling, and who is it for?',
+    'Continuity sheet':'Describe characters, voices and details to keep consistent across shots.',
+    'Direction':'Camera movement or performance',
+    'Dialogue':'What should the characters say?',
+    'Sound cues':'Ambience, voices or effects'
+  };
   const button=(text,fn,main=false)=>{
     const b=node('button',text,main?'sr-main':'');b.type='button';
     b.onclick=()=>{if(!busy)fn()};return b;
@@ -24,8 +39,8 @@ export function mountPhoneDirector(root,api){
     const control=node(kind==='area'?'textarea':kind==='select'?'select':'input');
     if(kind==='area')control.rows=4;
     else if(kind!=='select')control.type=kind;
-    if(kind==='number'){control.min='0';control.max=String(limit);control.step='any'}
-    if(kind==='area'||kind==='text')control.maxLength=limit;
+    if(kind==='number'){control.min='0';control.max=String(limit);control.step='any';control.inputMode=title==='Seed'?'numeric':'decimal'}
+    if(kind==='area'||kind==='text'){control.maxLength=limit;control.placeholder=hints[title]||''}
     if(kind==='checkbox'){label.className='sr-tick';control.checked=value;label.prepend(control)}
     else{control.value=value??'';label.append(control)}
     control.oninput=()=>{dirty=true;shotDirty=true};
@@ -39,8 +54,8 @@ export function mountPhoneDirector(root,api){
     const f=field(title,'','select');options(f.control,items,value);return f;
   }
   function cleanDraft(){dirty=false;projectDirty=false;shotDirty=false}
-  function cover(){hideFiles();clearTimeout(timer);epoch++;busy=false;root.inert=false}
-  function reset(){cover();hideFiles=()=>{};cleanDraft();state=null;root.replaceChildren()}
+  function cover(){hideFiles();shotField?.closeTip();clearTimeout(timer);epoch++;busy=false;root.inert=false}
+  function reset(){cover();clearEditor();cleanDraft();state=null;root.replaceChildren()}
   function schedule(){
     clearTimeout(timer);
     if(state?.plan.remaining||state?.exporting)timer=setTimeout(()=>{
@@ -56,6 +71,8 @@ export function mountPhoneDirector(root,api){
     try{
       if(files.length){
         data.refs=[];
+        if(state?.acceptsLabels)data.labels=files.map(file=>
+          file.name.split(/[\\/]/).at(-1).replace(/[\x00-\x1f]/g,'').slice(-140)||'Attachment');
         for(const file of files){
           if(stamp!==epoch)return;
           api.notify('Uploading '+(data.refs.length+1)+' of '+files.length+'…');
@@ -69,7 +86,9 @@ export function mountPhoneDirector(root,api){
       if(result.review){review(result.review);return}
       if(!result.plan||!Array.isArray(result.shots))throw Error('Refresh Director to reconnect.');
       state=result;cleanDraft();render();
-      if(action!=='state')api.notify(action==='queue'?'Approved on this phone.':'Director updated.');
+      if(action!=='state')api.notify(({queue:'Approved. Check progress in Director.',new:'Project created.',add:'Shot added. Write a prompt and save your shot.',
+        edit:'Shot saved.',project:'Project saved.',remove:'Shot removed.',restore:'Version restored.',duplicate:'Shot duplicated.',
+        resume:'Resuming the plan.',pause:'Pausing after the current clip.',cancel:'Plan canceled.'})[action]||'Director updated.');
       schedule();
     }catch(e){
       if(stamp!==epoch)return;
@@ -79,6 +98,8 @@ export function mountPhoneDirector(root,api){
     }finally{if(stamp===epoch){root.inert=false;busy=false}}
   }
   function refresh(){
+    if(dirty&&api.privacy?.()===false&&!document.hidden&&!root.hidden)hideFiles(true);
+    if(root.querySelector('input[type=file]')?.pendingSelection?.isConnected)return;
     if(dirty){api.notify('Save your changes or tap Refresh to discard them.');return}
     if(!state)root.replaceChildren(fine('Opening Director…'));
     return request('state');
@@ -88,21 +109,26 @@ export function mountPhoneDirector(root,api){
     api.notify('Save your changes or tap Refresh to discard them.');return false;
   }
   function review(r){
-    hideFiles();hideFiles=()=>{};
+    clearEditor();
     const panel=card(node('h2',r.title),fine(r.description));
-    for(const item of r.lines)panel.append(node('p',item));
+    if(r.lines.length){
+      const list=node('ol','','sr-dr-list');
+      for(const item of r.lines)list.append(node('li',item));
+      panel.append(list);
+    }
     panel.append(fine('This review expires in two minutes.'),
       actions(button('Back',render),button(r.label,()=>request('queue',{approval:r.approval}),true)));
     root.replaceChildren(node('h1','Director'),panel);
     root.scrollIntoView({block:'start'});
   }
   function render(){
-    hideFiles();hideFiles=()=>{};
+    clearEditor();
     const d=state,s=d.shot,locked=!!(d.plan.remaining||d.exporting);
-    const reload=button('Refresh',()=>{
-      if(!dirty||confirm('Discard your unsaved Director changes?')){cleanDraft();refresh()}
+    const reload=button('Refresh',async()=>{
+      if(!dirty||await approve('Discard your unsaved Director changes?')){cleanDraft();refresh()}
     });
-    root.replaceChildren(line(node('h1','Director'),reload));
+    if(api.icon)reload.prepend(api.icon('refresh'));
+    root.replaceChildren(container('sr-line sr-dr-title',node('h1','Director'),reload));
     if(d.warning)root.append(fine(d.warning));
     const choose=select('Project',d.projects.map(p=>[p.id,p.title||'Untitled film']),d.project);
     choose.control.oninput=null;
@@ -110,19 +136,19 @@ export function mountPhoneDirector(root,api){
       const project=choose.read();choose.control.value=d.project;
       if(clean())request('choose',{project});
     };
-    const project=card(choose.label);
+    const project=card(container('sr-dr-project',choose.label,badge(d.ratio)));
     if(!locked){
       const title=field('Project name',d.title),brief=field('Creative brief',d.brief,'area',4000),
         continuity=field('Continuity sheet',d.continuity,'area',4000),
         ratio=select('Canvas',['16:9','9:16','1:1'].map(r=>[r,r]),d.ratio);
       for(const f of [title,brief,continuity,ratio])f.control.oninput=()=>{dirty=true;projectDirty=true};
-      const save=button('Save project',()=>{
-        if(shotDirty&&!confirm('Save the project settings and discard the unsaved shot edits?'))return;
+      const save=button('Save project',async()=>{
+        if(shotDirty&&!await approve('Save the project settings and discard the unsaved shot edits?'))return;
         request('project',{title:title.read(),brief:brief.read(),continuity:continuity.read(),ratio:ratio.read()});
       },true);
-      project.append(d.longProject?fine('Open this long brief on your computer to edit it.'):
-        details('Project settings',title.label,ratio.label,brief.label,continuity.label,save));
-      project.append(actions(button('New project',()=>clean()&&request('new'))));
+      project.append(container('sr-dr-config',d.longProject?fine('Open this long brief on your computer to edit it.'):
+        details('Project settings',title.label,ratio.label,brief.label,continuity.label,save),
+        button('New project',()=>clean()&&request('new'))));
     }
     if(d.otherPlan)project.append(button('Go to active plan',()=>clean()&&request('choose',{project:d.otherPlan})));
     root.append(project);
@@ -131,12 +157,17 @@ export function mountPhoneDirector(root,api){
       const p=card(node('h2',remaining+' job'+(remaining===1?'':'s')+' remaining'),
         fine([paused?'Paused':status||'Preparing',blocked,Number.isFinite(progress)?Math.round(progress)+'%':''].filter(Boolean).join(' · ')),
         actions(button(paused?'Resume':'Pause after clip',()=>request(paused?'resume':'pause'),true),
-          button('Cancel plan',()=>{if(confirm('Cancel the current job and remaining shots?'))request('cancel')})));
+          button('Cancel plan',async()=>{if(await approve('Cancel the current job and remaining shots?'))request('cancel')})));
+      if(Number.isFinite(progress)){
+        const bar=node('progress');bar.max=100;bar.value=progress;bar.setAttribute('aria-label','Current clip');
+        p.insertBefore(bar,p.lastChild);
+      }
       root.append(p);
     }
     if(d.exporting)root.append(card(fine('Encoding the film on your computer…')));
     if(d.exported)root.append(card(line(fine('Last export · '+Number(d.exported).toFixed(1)+' s'),button('Library',api.library))));
-    const board=card(line(node('h2','Storyboard'),node('span',String(d.shots.length),'sr-pill')));
+    const count=d.shots.length,selectedCount=d.shots.filter(x=>x.selected).length;
+    const board=card(heading('Storyboard',count+' shot'+(count===1?'':'s')));
     if(d.shots.length){
       const picker=select('Shot',d.shots.map((item,i)=>[item.id,(i+1)+' · '+item.title+' · '+item.kind+' · '+item.seconds+' s'+
         (item.changed?' · Edited':item.done?' · '+item.done+' saved':'')]),s?.id);
@@ -146,18 +177,27 @@ export function mountPhoneDirector(root,api){
         if(clean())request('state',{shot});
       };
       board.append(picker.label);
-    }else board.append(fine('Add a shot or ask Chat to create a storyboard in Director.'));
+    }else board.append(fine('Choose a shot type to start, or ask Chat to draft a storyboard.'));
     if(!locked){
       const kinds=['video','image','audio'].filter(k=>api.models().some(m=>m.kind===k));
-      board.append(actions(...kinds.map(kind=>button('+ '+kind,()=>clean()&&request('add',{kind})))));
+      if(kinds.length){
+        const add=container('sr-dr-add',...kinds.map(kind=>{
+          const b=button('+ '+kind,()=>clean()&&request('add',{kind}));
+          if(api.icon){b.textContent=kind;b.prepend(api.icon(kind));b.dataset.kind=kind}
+          b.setAttribute('aria-label','+ '+kind);return b;
+        }));
+        add.setAttribute('role','group');add.setAttribute('aria-label','Add a shot');board.append(add);
+      }else board.append(fine('Check available models on the computer to add shots.'));
     }
     root.append(board);
     if(s&&!locked)inspector(s);
     if(!s)return;
-    const film=card(node('h2','Production'));
+    const film=card(heading('Production',selectedCount+' selected'));
     if(!locked){
-      film.append(fine('Review your plan before starting. Jobs run one at a time on the computer.'),
-        actions(button('Review selected',()=>clean()&&request('review',{scope:'selected'})),
+      const selected=button('Review selected',()=>clean()&&request('review',{scope:'selected'}));
+      selected.disabled=!selectedCount;
+      film.append(fine('Review the shots, then approve the plan. Your computer runs one job at a time.'),
+        actions(selected,
           button('Review project',()=>clean()&&request('review',{scope:'project'}),true)));
       if(d.runtime>0)film.append(fine('Timeline · '+d.runtime.toFixed(2)+' s · '+d.ratio),
         actions(button('Build preview',()=>clean()&&request('preview')),button('Export MP4',()=>clean()&&request('export'))));
@@ -168,7 +208,8 @@ export function mountPhoneDirector(root,api){
   function inspector(s){
     const choices=api.models().filter(m=>m.kind===s.kind);
     const index=state.shots.findIndex(x=>x.id===s.id);
-    const panel=card(node('h2','Shot '+(index+1)+' · '+s.kind));
+    const panel=card(heading('Shot '+(index+1),s.kind));
+    panel.classList.add('sr-dr-editor');
     root.append(panel);
     const controls={};
     const bind=(key,f)=>{controls[key]=f;return f.label};
@@ -177,12 +218,19 @@ export function mountPhoneDirector(root,api){
     const mode=select('Workflow',[],null);
     const duration=bind('seconds',field(s.kind==='image'?'Hold (s)':'Seconds',s.seconds,'number',600));
     const prompt=field('Prompt',s.prompt,'area',4000);
+    const tags=shotField=api.referenceField(root,prompt.control,{
+      privacy:()=>api.privacy?.()!==false,
+      poster:tag=>api.call({action:'previewTag',project:state.project,revision:state.revision,shot:s.id,tag})
+    });
+    prompt.control.placeholder=({video:'Describe the action, framing and camera movement…',
+      image:'Describe the subject, composition and lighting…',audio:'Describe the sound, atmosphere and timing…'})[s.kind];
     const attach=node('div'),settings=node('div');
     let files=[];
     const current=()=>choices.find(m=>m.id===model.read());
     function setMode(){
       hideFiles();hideFiles=()=>{};
       files=[];attach.replaceChildren();settings.replaceChildren();delete controls.audio;delete controls.flashSteps;
+      tags.update(files);
       const m=current(),workflow=mode.read();
       if(!m)return;
       if(m.id==='hyperflow')settings.append(bind('flashSteps',select('Quality',[[4,'Quick · 4'],[6,'Balanced · 6'],[8,'Fine · 8']],s.flashSteps)));
@@ -198,30 +246,30 @@ export function mountPhoneDirector(root,api){
       let peek=false,urls=[];
       const toggle=button('Show previews',()=>{peek=!peek;renderFiles()});
       toggle.hidden=true;
-      hideFiles=()=>{peek=false;renderFiles()};
+      hideFiles=(visible=false)=>{peek=visible;renderFiles()};
       function renderFiles(){
         for(const player of list.querySelectorAll('audio,video')){player.pause();player.removeAttribute('src');player.load()}
         for(const url of urls)URL.revokeObjectURL(url);
         urls=[];toggle.hidden=!files.length;toggle.textContent=peek?'Hide previews':'Show previews';
         list.replaceChildren();
-        const counts={Image:0,Video:0,Audio:0};
-        files.forEach((f,i)=>{
-          const type=/\.wav$/i.test(f.name)?'Audio':/\.mp4$/i.test(f.name)?'Video':'Image';
-          const tag=frames?(i?'Last':'First'):'@'+type+'-'+(++counts[type]);
-          const insert=button(tag,()=>{const p=prompt.control;p.setRangeText(tag+' ',p.selectionStart,p.selectionEnd,'end');p.oninput();p.focus()});
-          const remove=button('×',()=>{files.splice(i,1);renderFiles()});
+        tags.update(files,same?s.savedItems:[]).forEach(({file:f,type,tag,name},i)=>{
+          const insert=tags.tagButton(tag);
+          const role=frames?(i?'Last · ':'First · '):'';
+          if(!f){list.append(container('sr-ref',insert,node('span',role+name),node('small','Saved')));return}
+          const remove=button('×',()=>{tags.remove(files,i);renderFiles()});
           remove.setAttribute('aria-label','Remove '+f.name);
-          const row=container('sr-ref',frames?node('b',tag):insert,node('span',f.name),remove);
+          const row=container('sr-ref',insert,node('span',role+f.name),remove);
           if(peek){
             const media=node(type==='Image'?'img':type.toLowerCase());
             if(type!=='Image'){media.controls=true;media.playsInline=true;media.preload='metadata'}
-            const url=URL.createObjectURL(f);urls.push(url);media.src=url;row.append(media);
+            if(api.previewUrl)media.src=api.previewUrl(f,urls);
+            else{const url=URL.createObjectURL(f);urls.push(url);media.src=url}
+            row.append(media);
           }
           list.append(row);
         });
       }
-      picker.onchange=()=>{
-        const added=Array.from(picker.files);picker.value='';
+      function addFiles(added){
         if(!added.length)return;
         if(added.length+files.length>max)return api.notify('Choose up to '+max+' files.');
         if(added.some(f=>!f.size||f.size>24*1024*1024))return api.notify('Each reference must be under 24 MB.');
@@ -229,10 +277,13 @@ export function mountPhoneDirector(root,api){
           return api.notify('Choose supported files for this workflow.');
         dirty=true;shotDirty=true;peek=api.privacy?.()===false;
         files.push(...added);renderFiles();
-      };
+      }
+      renderFiles();
+      picker.onchange=()=>{const added=Array.from(picker.files);picker.value='';addFiles(added)};
       wrapper.append(picker);attach.append(wrapper,toggle,list,fine((same&&s.refs?s.refs+' saved. ':'')+
         (frames?'First frame'+(max===2?' and optional last frame. ':'. '):'Up to '+max+' files. ')+
         'Images'+(video?', H.264 MP4':'')+(audio?', PCM WAV':'')+'. Uploads when you save this shot.'));
+      api.attach?.(picker,addFiles,()=>Math.max(0,max-files.length));
     }
     function setModel(){
       const labels={text:'Text',edit:'Edit image',frames:'Frames',omni:'Omni'};
@@ -252,8 +303,8 @@ export function mountPhoneDirector(root,api){
     const random=field('New seed each time',s.random,'checkbox'),seed=field('Seed',s.seed,'number',Number.MAX_SAFE_INTEGER);
     seed.control.step='1';seed.label.hidden=random.read();random.control.onchange=()=>seed.label.hidden=random.read();
     extras.append(bind('random',random),bind('seed',seed));
-    function save(){
-      if(projectDirty&&!confirm('Save this shot and discard the unsaved project settings?'))return;
+    async function save(){
+      if(projectDirty&&!await approve('Save this shot and discard the unsaved project settings?'))return;
       const patch={};
       for(const [k,f] of Object.entries(controls)){
         if(k==='seed'&&random.read())continue;
@@ -261,12 +312,12 @@ export function mountPhoneDirector(root,api){
         const v=k==='flashSteps'?Number(f.read()):f.read();
         if(v!==s[k]||['model','mode','random','seed','audio','flashSteps'].includes(k))patch[k]=v;
       }
-      if((patch.model!==s.model||patch.mode!==s.mode)&&s.refs&&!confirm('Changing the model or workflow replaces the saved references. Continue?'))return;
+      if((patch.model!==s.model||patch.mode!==s.mode)&&s.refs&&!await approve('Changing the model or workflow replaces the saved references. Continue?'))return;
       request('edit',patch,files);
     }
     if(s.longShot||!choices.length)panel.append(fine('Open this shot on your computer to edit its full settings.'));
     else panel.append(title,bind('model',model),grid(bind('mode',mode),duration),
-      fine(s.split.length>1?'Planned clips · '+s.split.join(' + ')+' s':''),
+      fine(s.split.length>1?'Saved plan · '+s.split.join(' + ')+' s':''),
       settings,attach,bind('prompt',prompt),extras,selected,actions(button('Save shot',save,true),
         button('Review shot',()=>clean()&&request('review',{scope:'shot'}))));
     const tools=details('Order and versions');
@@ -274,11 +325,11 @@ export function mountPhoneDirector(root,api){
     if(index>0)moves.append(button('Move up',()=>clean()&&request('move',{offset:-1})));
     if(index<state.shots.length-1)moves.append(button('Move down',()=>clean()&&request('move',{offset:1})));
     moves.append(button('Duplicate',()=>clean()&&request('duplicate')),
-      button('Remove',()=>clean()&&confirm('Remove this shot and its versions from the storyboard? Saved results stay in Library.')&&request('remove')));
+      button('Remove',async()=>clean()&&await approve('Remove this shot and its versions from the storyboard? Saved results stay in Library.')&&request('remove')));
     tools.append(moves);
     s.versions.forEach((v,i)=>tools.append(actions(button('Restore '+new Date(v).toLocaleString(),
-      ()=>clean()&&confirm('Restore this saved version?')&&request('restore',{version:i})))));
-    panel.append(actions(tools));
+      async()=>clean()&&await approve('Restore this saved version?')&&request('restore',{version:i})))));
+    panel.append(tools);
     s.parts.forEach((part,i)=>{
       if(!part)return;
       panel.append(line(fine('Clip '+(i+1)+' · '+part.length+' s · Seed '+(part.seed??'Auto')),

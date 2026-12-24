@@ -1,16 +1,16 @@
-import {bindMedia} from './media-clipboard.mjs?v=686f753d7084';
-import {installEditorTagHover} from './chat-hover.mjs?v=f8665b6fe288';
-import {mountSuite} from './suite.mjs?v=db098d6dffa3';
-import {resolveDraft,draftSettings} from './drafts.mjs?v=d120b337429a';
-import {restoreMedia,getType} from './reuse-media.mjs?v=6e5ec5f51898';
-import {syncMentionHighlights} from './mentions.mjs?v=1d9ce1fb3f34';
+import {bindMedia} from './media-clipboard.mjs?v=1819adbc0954';
+import {installEditorTagHover} from './chat-hover.mjs?v=27aa5387e20c';
+import {mountSuite} from './suite.mjs?v=36f20dd4babc';
+import {resolveDraft,draftSettings} from './drafts.mjs?v=9823574c0cb0';
+import {restoreMedia,getType} from './reuse-media.mjs?v=b7d41e5e998e';
+import {syncMentionHighlights} from './mentions.mjs?v=88ad1ff3e3e9';
 import {editSize,editPresets,editRatios,editCapabilities,largeImage} from './edit-size.mjs?v=b179717573b6';
-import {models,names,modes,ratios,resolveAuto,frameCount,dimensions,steps,issue,guideMode,active,soundOut} from './graph.mjs?v=4f94a6e5f303';
+import {models,names,modes,ratios,resolveAuto,frameCount,dimensions,steps,issue,guideMode,active,soundOut} from './graph.mjs?v=cd21934b8756';
 import {library,bridge} from './library.mjs?v=00b7712f7c17';
 import {el,btn,$,icon,check,error,toast,select,badge,ideas} from './ui.mjs?v=dbe7632316be';
-import {mediaTools} from './media.mjs?v=0b8cbd09fdc5';
-import {historyPanel,label} from './history.mjs?v=6c6b6186e9d8';
-import {queue,view,storage,recentFiles} from './queue.mjs?v=f306ddc016c0';
+import {mediaTools} from './media.mjs?v=60e13005dfe1';
+import {historyPanel,label} from './history.mjs?v=a44dd37f6bd3';
+import {queue,view,storage,recentFiles} from './queue.mjs?v=76512db735fa';
 import {completionNotices} from './notifications.mjs?v=8e2c721a4897';
 
 const embedded=window.parent!==window;
@@ -633,7 +633,7 @@ setVisibility(privacy,concealed,{save:false});
 const jobs=queue(()=>s,generated,()=>notices.failed(()=>{
   if(!$('taskView').open)$('tasks').click();
 }));
-const suite=mountSuite({jobs,notices,openResult:record=>openCompletion(record,false),privacy:()=>privacy,get:()=>s,profiles:()=>inventory.ready,blank:blankState,protected:()=>privacy||concealed,
+const suite=mountSuite({jobs,notices,bridge,openResult:record=>openCompletion(record,false),privacy:()=>privacy,get:()=>s,profiles:()=>inventory.ready,blank:blankState,protected:()=>privacy||concealed,
   async paste(files){
     if(!s)throw Error('Choose a model in Models first.');
     const pictures=files.every(file=>getType(file)==='image');
