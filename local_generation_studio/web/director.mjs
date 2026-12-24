@@ -25,6 +25,14 @@ export function mountDirector(root,api){
   let project=book.projects.find(p=>p.id===book.current)||book.projects[0];
   let scene=project.scenes[0],paused=true,working=false,exporting=false,viewing=false;
   let issue='',storageError=false;
+  let revision=id();
+  const reviews=new Map();
+  const planIds=new WeakMap();
+  function planId(){
+    if(!jobs().length)return;
+    if(!planIds.has(project.plan))planIds.set(project.plan,id());
+    return planIds.get(project.plan);
+  }
   const dialog=el('dialog','dr-review'),status=el('div','dr-status'),preview=el('div','dr-preview');
   document.body.append(dialog);
   const active=()=>book.projects.find(p=>p.plan?.length);
@@ -35,6 +43,7 @@ export function mountDirector(root,api){
     if(watching!==needed){watching=needed;api.watchSequence?.(needed)}
   }
   function save(){
+    revision=id();reviews.clear();
     book.current=project.id;
     try{localStorage.setItem(key,JSON.stringify(book));storageError=false;return true}
     catch{if(!storageError)api.toast('Storage full. Export the project before closing Studio.');storageError=true;paused=true;return false}
@@ -428,20 +437,21 @@ export function mountDirector(root,api){
     dialog.append(row(action('Back',()=>dialog.close()),action(label,async()=>{dialog.close();await fn()},'dr-primary')));
     dialog.showModal();
   }
-  function exportFilm(isPreview){
+  function exportFilm(isPreview,present=confirm){
     const p=project,clips=editList(p);
     if(!clips.length)throw Error('Add shots first.');
     if(exporting||active()||api.busy()||api.assistantBusy())throw Error('Wait for the queue and local assistant to finish before exporting.');
     const lines=p.scenes.filter(changed).map(s=>s.title+' · saved clip differs from the current draft.');
-    confirm(isPreview?'Build preview':'Export film',runningTime(clips).toFixed(2)+' seconds · '+p.ratio+' · 24 fps. Saves a new MP4 in Library. Audio ends with the picture.',lines,'Continue',async()=>{
-      exporting=true;status.textContent='Encoding on CPU…';
+    present(isPreview?'Build preview':'Export film',runningTime(clips).toFixed(2)+' seconds · '+p.ratio+' · 24 fps. Saves a new MP4 in Library. Audio ends with the picture.',lines,'Continue',async()=>{
+      if(exporting||active()||api.busy()||api.assistantBusy())throw Error('Wait for the queue and local assistant to finish before exporting.');
+      exporting=true;issue='';status.textContent='Encoding on CPU…';
       try{
         const file=await post('export',{clips,preview:isPreview,ratio:p.ratio});
         p.export=file;save();render();api.toast('MP4 saved to Library. Choose Show to view.');
       }finally{exporting=false}
     });
   }
-  function review(shots,only){
+  function review(shots,only,present=confirm){
     if(!shots.length)throw Error('Select at least one shot first.');
     if(active())throw Error('Finish the current plan or clear its remaining steps.');
     const entries=[],lines=[];
@@ -474,13 +484,220 @@ export function mountDirector(root,api){
       });
     }
     if(entries.length>120)throw Error('Select at most 120 jobs per plan.');
-    confirm('Review '+entries.length+' job'+(entries.length===1?'':'s'),'One at a time. Studio checks available memory before dispatch. Keep Studio open. Existing versions stay in Library.',lines,'Approve & queue',()=>{
+    present('Review '+entries.length+' job'+(entries.length===1?'':'s'),'One at a time. Studio checks available memory before dispatch. Keep Studio open. Existing versions stay in Library.',lines,'Approve & queue',()=>{
       if(active())throw Error('A plan is already running.');
       for(const s of shots)remember(s);
       project.plan=entries;paused=false;issue='';
       if(!save()){delete project.plan;throw Error('Free local storage before approving.')}
       cover();render();tick();
     });
+  }
+  async function cancelPlan(){
+    const p=project,entry=p.plan[0];paused=true;watchPlan();
+    if(working)throw Error('Finishing preparation. Try again in a moment.');
+    if(entry.job&&!await api.cancel(entry.job)){
+      const current=api.jobs().find(j=>j.id===entry.job);
+      if(current&&['queued','running'].includes(current.status))throw Error('This job is busy. Wait a moment and try cancel again.');
+    }
+    p.plan=[];issue='';save();render();
+  }
+  // The phone gets a storyboard and one inspector, never the stored recipes,
+  // workflow graphs, output paths, file identifiers, or undo snapshots.
+  function phoneState(requested){
+    const s=project.scenes.find(item=>item.id===requested)||scene||project.scenes[0];
+    const short=(value,n=64)=>String(value??'').slice(0,n).replace(/[\uD800-\uDBFF]$/,'');
+    const entry=jobs()[0],job=entry&&queuedJob(entry,api.jobs());
+    const textFields=(item,keys,max)=>Object.fromEntries(keys.map(k=>[k,short(item?.[k],max)]));
+    const fields=['prompt','direction','dialogue','sound'];
+    let split=[],runtime;
+    if(s)try{split=pieces(s,profile(s)).map(c=>c.duration)}catch{}
+    try{runtime=runningTime(editList(project))}catch{}
+    const projects=[project,...book.projects.filter(p=>p!==project)].slice(0,80);
+    const snapshot={
+      projects:projects.map(p=>({id:p.id,title:short(p.title,40)})),project:project.id,revision,
+      title:short(project.title,120),...textFields(project,['brief','continuity'],4000),ratio:project.ratio,
+      longProject:project.title.length>120||[project.brief,project.continuity].some(v=>v?.length>4000),
+      runtime,exported:project.export?.seconds,exporting,otherPlan:active()&&active()!==project?active().id:null,
+      warning:storageError?'Storage full. Free space on your computer.':issue?'Check Director on the computer for details.':'',
+      plan:{id:planId(),remaining:jobs().length,paused,blocked:entry?.blocked,status:job?.status,progress:job?.progress},
+      shots:project.scenes.map((x,i)=>({id:x.id,title:short(x.title,40)||'Shot '+(i+1),kind:x.kind,
+        seconds:x.seconds,selected:x.selected,done:x.parts.filter(p=>p?.file).length,changed:changed(x)})),
+      shot:s?{id:s.id,title:short(s.title,120),kind:s.kind,model:s.model,mode:s.mode,
+        ...textFields(s,['prompt'],4000),...textFields(s,fields.slice(1),800),
+        longShot:s.title.length>120||fields.some(k=>s[k]?.length>(k==='prompt'?4000:800)),
+        selected:s.selected,pin:s.pin,seconds:s.seconds,transition:s.transition,
+        audio:s.settings.audio!==false&&!!profile(s)?.audio,flashSteps:s.settings.flashSteps||6,
+        random:s.settings.random!==false,seed:s.settings.seed??0,trim:s.trim||0,tail:s.tail||0,
+        position:s.position||0,volume:s.volume??1,fade:s.fade||0,versions:s.versions.map(v=>v.saved),
+        split,refs:names(s).length,missing:!!s.relink?.length,
+        parts:s.parts.map(p=>p?.file?{seed:p.seed,length:p.length}:null)}:null,
+    };
+    return snapshot;
+  }
+  function editPhoneShot(source,req){
+    const s=structuredClone(source);
+    const p=available(s).find(x=>x.id===(req.model??s.model));
+    if(!p)throw Error('Choose an installed model.');
+    const mode=req.mode??(p.id===s.model?s.mode:p.modes[0]);
+    if(!p.modes.includes(mode))throw Error('Select a supported workflow.');
+    if(p.id!==s.model||mode!==s.mode){
+      const seconds=s.seconds;assign(s,p);s.mode=mode;s.seconds=seconds;
+      delete s.relink;
+    }
+    for(const k of ['title','prompt','direction','dialogue','sound'])if(k in req){
+      if(typeof req[k]!=='string'||req[k].length>(k==='prompt'?4000:k==='title'?120:800))throw Error('Shorten the '+k+' field.');
+      s[k]=req[k];
+    }
+    for(const k of ['seconds','trim','tail','position','volume','fade'])if(k in req){
+      if(!Number.isFinite(req[k])||req[k]<(k==='seconds'?0.1:0)||req[k]>(['volume','fade'].includes(k)?2:600))throw Error('Check '+k+'.');
+      s[k]=req[k];
+    }
+    if('transition' in req&&s.kind==='video'){
+      if(!['cut','continue'].includes(req.transition))throw Error('Choose a supported transition.');
+      s.transition=req.transition;
+    }
+    for(const k of ['selected','pin','random','audio'])if(k in req){
+      if(typeof req[k]!=='boolean')throw Error('Invalid setting.');
+      if(k==='audio'&&req.audio&&!p.audio)throw Error('This model has no sound output.');
+      if(k==='selected'||k==='pin')s[k]=req[k];else s.settings[k]=req[k];
+    }
+    if('seed' in req){
+      if(!Number.isSafeInteger(req.seed)||req.seed<0||req.seed>(s.kind==='audio'?Number.MAX_SAFE_INTEGER:999999999999999))throw Error('Check the fixed seed.');
+      s.settings.seed=req.seed;
+    }
+    if('flashSteps' in req){
+      if(p.id!=='hyperflow'||![4,6,8].includes(req.flashSteps))throw Error('Choose 4, 6 or 8 steps.');
+      s.settings.flashSteps=req.flashSteps;
+    }
+    if('refs' in req){
+      const list=req.refs;
+      const limit=mode==='frames'?(p.last===false?1:2):mode==='text'?0:Math.min(p.maxRefs||1,mode==='omni'?12:16);
+      if(!Array.isArray(list)||list.length>limit)throw Error('Too many references for this workflow.');
+      const refs=list.map(r=>{
+        // The server resolves paired-device upload IDs before queueing this command.
+        const m=/^H3_Studio\/(phone-[0-9a-f]{32}\.(png|jpg|webp|mp4|wav))$/.exec(r?.path);
+        if(!m)throw Error('Choose a file from this phone.');
+        const type=m[2]==='wav'?'audio':m[2]==='mp4'?'video':'image';
+        if(type!==r.type||type!=='image'&&(mode!=='omni'||p.videoRefs===false||type==='audio'&&p.audioRefs===false))
+          throw Error('This reference type is unavailable for this workflow.');
+        if(type!=='image'&&(!Number.isFinite(r.duration)||r.duration<2||r.duration>15))throw Error('Use a clip between 2 and 15 seconds.');
+        return {type,path:r.path,name:m[1],width:r.width,height:r.height,duration:r.duration,sound:false};
+      });
+      if(mode==='omni'){
+        if(refs.length&&!refs.some(r=>r.type!=='audio'))throw Error('Include an image or video alongside audio.');
+        for(const type of ['image','video','audio']){
+          const items=refs.filter(r=>r.type===type);
+          if(items.length>(type==='image'?9:3)||items.reduce((n,r)=>n+(r.duration||0),0)>15.005)throw Error('Check '+type+' reference limits.');
+        }
+      }
+      s.guides=[];s.first=s.last=null;delete s.relink;
+      s.refs=mode==='frames'?[]:refs;
+      if(mode==='frames'){s.first=refs[0]||null;s.last=refs[1]||null}
+    }
+    return s;
+  }
+  async function remoteCommand(req,checkAccess,device){
+    if(!device||typeof checkAccess!=='function'||await checkAccess()===false)throw Error('Reconnect your phone.');
+    const {action,shot:target}=req;
+    if(action==='state')return phoneState(target);
+    const controlling=['pause','resume','cancel'].includes(action);
+    if(req.revision!==(controlling?planId():revision)||action!=='choose'&&req.project!==project.id)throw Error('Director changed on the computer. Refresh before continuing.');
+    if(dialog.open||exporting||root.contains(document.activeElement)&&document.activeElement.matches('input,select,textarea'))
+      throw Error('Finish the current edit or review on the computer first.');
+    const s=project.scenes.find(item=>item.id===target);
+    if(action==='choose'){
+      const p=book.projects.find(p=>p.id===req.project);
+      if(!p)throw Error('Project not found.');
+      choose(p);return phoneState();
+    }
+    if(controlling){
+      if(!jobs().length)throw Error('No active plan in this project.');
+      if(action==='cancel')await cancelPlan();
+      else{
+        paused=action==='pause';issue='';
+        if(!paused)delete jobs()[0].blocked;
+        if(!save())throw Error('Check storage on the computer.');
+        render();tick();
+      }
+      return phoneState(target);
+    }
+    if(jobs().length)throw Error('Finish or cancel the current plan first.');
+    if(['review','preview','export'].includes(action)){
+      const approval=id();
+      let summary;
+      const present=(title,description,lines,label,run)=>{
+        // Never relay a local reference name or the desktop-only review text.
+        summary={approval,title,description,label,lines:lines.slice(0,120).map(line=>Array.from(line.split('\n')[0].split(' · ').slice(0,4).join(' · ')).slice(0,100).join(''))};
+        for(const [key,value] of reviews)if(value.expires<=Date.now())reviews.delete(key);
+        reviews.set(device,{approval,revision,run,exporting:action!=='review',expires:Date.now()+120000});
+      };
+      if(action==='review'){
+        const shots=req.scope==='shot'&&s?[s]:req.scope==='selected'?project.scenes.filter(x=>x.selected):req.scope==='project'?project.scenes:[];
+        if(req.offset!=null&&(req.scope!=='shot'||!Number.isInteger(req.offset)||req.offset<0))throw Error('Invalid clip.');
+        review(shots,req.offset,present);
+      }else exportFilm(action==='preview',present);
+      return {review:summary,revision};
+    }
+    if(action==='queue'){
+      const pending=reviews.get(device);
+      reviews.delete(device);
+      if(!pending||pending.revision!==revision||pending.approval!==req.approval||pending.expires<=Date.now())
+        throw Error('Review the current shots again before starting.');
+      if(pending.exporting&&(api.busy()||api.assistantBusy()||active()))throw Error('Wait for the queue and local assistant to finish before exporting.');
+      const result=pending.run();
+      if(result?.catch)result.catch(warn);
+      return phoneState(target);
+    }
+    if(!['new','project','add','edit','move','duplicate','remove','restore'].includes(action))
+      throw Error('Unknown Director action.');
+    const previous=structuredClone(project),selected=scene?.id,oldProject=project;
+    if(action==='new'){
+      if(book.projects.length>=80)throw Error('Manage existing projects on the computer first.');
+      project=newProject();book.projects.push(project);scene=undefined;
+    }else if(action==='project'){
+      const patch={};
+      for(const k of ['title','brief','continuity'])if(k in req){
+        if(typeof req[k]!=='string'||req[k].length>(k==='title'?120:4000))throw Error('Shorten the '+k+' field.');
+        patch[k]=req[k];
+      }
+      if('ratio' in req){
+        if(!['16:9','9:16','1:1'].includes(req.ratio))throw Error('Choose a supported canvas.');
+        patch.ratio=req.ratio;
+      }
+      Object.assign(project,patch);
+    }else if(action==='add'){
+      if(project.scenes.length>=120||!['image','video','audio'].includes(req.kind))throw Error('Choose a valid shot type within the 120-shot limit.');
+      const next=shot(req.kind);assign(next,available(next)[0]);
+      next.title='Shot '+(project.scenes.length+1);
+      scene=editPhoneShot(next,req);project.scenes.push(scene);
+    }else{
+      if(!s)throw Error('Choose a shot.');
+      const index=project.scenes.indexOf(s);
+      if(action==='edit'){
+        const next=editPhoneShot(s,req);remember(s);
+        Object.assign(s,next,{versions:s.versions});scene=s;
+      }else if(action==='restore'){
+        if(!Number.isInteger(req.version)||!s.versions[req.version])throw Error('Version not found.');
+        const copy=structuredClone(s.versions[req.version]);remember(s);
+        Object.assign(s,shot(copy.kind),copy,{versions:s.versions});scene=s;
+      }else if(action==='duplicate'){
+        if(project.scenes.length>=120)throw Error('This project has 120 shots.');
+        scene={...structuredClone(s),id:id(),title:(s.title||'Shot').slice(0,115)+' copy',parts:[],versions:[]};
+        delete scene.groupId;project.scenes.push(scene);
+      }else if(action==='move'){
+        if(![-1,1].includes(req.offset)||!project.scenes[index+req.offset])throw Error('Cannot move beyond the storyboard.');
+        project.scenes.splice(index,1);project.scenes.splice(index+req.offset,0,s);scene=s;
+      }else{
+        project.scenes.splice(index,1);scene=project.scenes[index]||project.scenes.at(-1);
+      }
+    }
+    if(!save()){
+      if(action==='new')book.projects.pop();
+      project=oldProject;Object.assign(project,previous);book.current=project.id;
+      scene=project.scenes.find(item=>item.id===selected);
+      throw Error('Free storage on the computer before changing the project.');
+    }
+    cover();render();return phoneState(action==='project'?target:scene?.id);
   }
   function render(){
     if(root.hidden)return;
@@ -493,15 +710,7 @@ export function mountDirector(root,api){
         if(!paused)delete jobs()[0].blocked;
         save();render();tick();
       }),
-        action('Cancel plan',async()=>{
-          const p=project,entry=p.plan[0];paused=true;watchPlan();
-          if(working)throw Error('Finishing preparation. Try again in a moment.');
-          if(entry.job&&!await api.cancel(entry.job)){
-            const current=api.jobs().find(j=>j.id===entry.job);
-            if(current&&['queued','running'].includes(current.status))throw Error('This job is busy. Wait a moment and try cancel again.');
-          }
-          p.plan=[];issue='';save();render();
-        }));
+        action('Cancel plan',cancelPlan));
     }else toolbar.append(action('Generate selected',()=>review(project.scenes.filter(s=>s.selected))),
       action('Generate project',()=>review(project.scenes),'dr-primary','spark'));
     tools.append(toolbar);work.append(tools);
@@ -573,7 +782,7 @@ export function mountDirector(root,api){
   }
   window.addEventListener('studio-background-tick',tick);
   setInterval(tick,1300);
-  return {cover,refresh:render,modelUpdate:()=>{if(!root.contains(document.activeElement))render()},
+  return {cover,refresh:render,remoteCommand,modelUpdate:()=>{if(!root.contains(document.activeElement))render()},
     project:()=>({id:project.id,title:project.title,brief:project.brief,continuity:project.continuity,
       selected:scene?{title:scene.title,prompt:scene.prompt}:null,shots:project.scenes.slice(0,24).map(({title,prompt,kind,direction,seconds})=>({title,prompt:prompt.slice(0,400),kind,direction,seconds}))}),
     busy:()=>!!active()&&!paused||exporting,plan,revise,runChat,addSequence,sequenceStatus};

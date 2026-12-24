@@ -14,7 +14,7 @@ async function main(){
     const context=await browser.newContext({offline:true,serviceWorkers:'block',viewport:{width:375,height:800},
       hasTouch:true,isMobile:true});
     const errors=[],jobs=[],reads=[];
-    let paired=false,request;
+    let paired=false,request,reconnect=false;
     await context.route('**/*',async route=>{
       const req=route.request(),url=new URL(req.url());
       assert.equal(url.host,'offline.invalid');
@@ -45,11 +45,23 @@ async function main(){
       }
       if(url.pathname==='/desktop')return route.fulfill({contentType:'text/html',body:
         '<link rel=stylesheet href="/remote.css"><section id="remotePanel" hidden></section><script type=module>'+
-        'import {mountRemote} from "/remote.mjs";window.remote=mountRemote(document.querySelector("section"),{models:()=>[],jobs:()=>[],toast:()=>{}})</script>'});
+        'import {mountRemote} from "/remote.mjs";window.scanCount=0;window.remote=mountRemote(document.querySelector("section"),'+
+        '{loadAudioModels:async()=>{window.scanCount++},models:()=>window.scanCount?[{kind:"audio",id:"sound"}]:[],jobs:()=>[],busy:()=>false,toast:()=>{}})</script>'});
       if(url.pathname==='/api/generation-studio/remote'){
         reads.push('desktop');
         assert.equal(req.headers()['x-studio-remote'],'1');
-        return route.fulfill({json:{enabled:false,devices:[],interfaces:[{name:'Adapter',ip:'192.168.1.40'}]}});
+        if(reconnect){
+          const data=req.postDataJSON();
+          if(data.op==='hello')return route.fulfill({json:{enabled:true,owner:true,auto:true,devices:[]}});
+          if(data.op==='sync'){
+            assert.equal(data.models[0]?.kind,'audio');
+            return route.fulfill({json:{enabled:false,owner:false,devices:[],commands:[]}});
+          }
+        }
+        const enabled=['start','sync'].includes(req.postDataJSON().op);
+        if(req.postDataJSON().op==='sync')await new Promise(resolve=>setTimeout(resolve,80));
+        return route.fulfill({json:{enabled,owner:enabled,devices:[{name:'Test phone',id:'device'}],commands:[],
+          interfaces:[{name:'Adapter',ip:'192.168.1.40'}]}});
       }
       return route.abort();
     });
@@ -116,6 +128,20 @@ async function main(){
     await field('host').selectOption('192.168.1.40');
     assert.equal(await field('start').isEnabled(),true);
     await fit();
+    assert.equal(await page.evaluate(()=>window.scanCount),0);
+    const permission=page.getByRole('button',{name:'Enable workspace'});
+    assert.equal(await permission.isDisabled(),true);
+    await field('start').click();
+    await field('stop').waitFor();
+    assert.equal(await permission.isEnabled(),true);
+    await field('stop').click();
+    await field('start').waitFor();
+    assert.equal(await permission.isDisabled(),true);
+    reconnect=true;
+    await page.evaluate(()=>localStorage.setItem('studio.remote.connectOnOpen','1'));
+    await page.reload();
+    await page.waitForFunction(()=>window.scanCount===1&&document.querySelector('[data-sr="state"]').textContent==='Off');
+    assert.equal(await page.evaluate(()=>window.scanCount),1);
     assert.deepEqual(errors,[]);
     console.log('Offline remote OK: 320px, 375px, desktop, pairing, model modes, hidden result, reveal and forget');
   }finally{await browser.close()}

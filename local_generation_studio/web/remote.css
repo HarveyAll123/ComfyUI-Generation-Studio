@@ -95,6 +95,38 @@
 .sr-mobile nav{position:fixed;z-index:4;left:0;right:0;bottom:0;margin:auto;max-width:580px;padding:6px 8px max(8px,env(safe-area-inset-bottom));display:flex;background:#191b1efc;border-top:1px solid #ffffff17}
 .sr-mobile nav button{flex-direction:column;gap:4px;font-size:12px;padding:8px 2px}
 .sr-mobile nav button[aria-pressed=true]{color:var(--lime)}
+.sr-mobile nav button{min-width:0;font-size:clamp(11px,3.2vw,13px)}
+.sr-mobile [data-sr=device]{background:none;color:var(--muted);padding:9px}
+.sr-mobile header .sr-line{gap:5px}
+.sr-mobile details{margin-bottom:16px;min-width:0}
+.sr-mobile summary{cursor:pointer;font-weight:650;padding:12px 0;font-size:14px}
+.sr-mobile .sr-advanced{border-block:1px solid var(--edge);color:#ced2d8}
+.sr-mobile .sr-advanced .sr-grid{gap:0 10px}
+.sr-mobile .sr-chat-log{display:grid;gap:12px;min-width:0;max-height:49dvh;overflow:auto;overscroll-behavior:contain;padding:4px 0 12px}
+.sr-mobile .sr-chat-log article{margin:0;line-height:1.55;font-size:15px;padding:14px}
+.sr-mobile .sr-chat-log .sr-user{margin-left:7%;background:#292d30}
+.sr-mobile .sr-chat-log .sr-chat-body,.sr-mobile .sr-prompt{white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
+.sr-mobile .sr-chat-tools{display:flex;gap:8px;align-items:center;margin:10px 0;flex-wrap:wrap}
+.sr-mobile .sr-chat-tools label{margin:0}
+.sr-mobile .sr-chat-tools :is(button,label){font-size:14px;padding:10px 12px;min-height:44px}
+.sr-mobile .sr-chat-flex{min-width:0;flex:1}
+.sr-mobile .sr-chat-tools select{margin-top:0}
+.sr-mobile .sr-chat-missing{color:#ffaca1}
+.sr-mobile .sr-chat-tag{color:#81e4a2}
+.sr-mobile .sr-chat-state{overflow-wrap:anywhere}
+.sr-mobile [data-sr=results] .sr-card{padding:16px;margin-bottom:12px}
+.sr-mobile [data-sr=results] .sr-kicker{display:block;font-weight:650;letter-spacing:.08em;margin-bottom:6px;font-size:11px}
+.sr-mobile [data-sr=results] p{margin:4px 0;font-size:13px}
+.sr-mobile [data-sr=results] .sr-prompt{margin-top:14px;font-size:15px}
+.sr-mobile :is([data-sr=results],[data-sr=director]) .sr-actions{gap:7px}
+.sr-mobile :is([data-sr=results],[data-sr=director]) :is(button,a){font-size:14px;padding:10px 12px;min-height:44px}
+.sr-mobile [data-sr=director] :is(h1,h2){overflow-wrap:anywhere}
+.sr-mobile [data-sr=director] .sr-card{padding:16px}
+@media(max-width:380px){
+  .sr-mobile .sr-shell{padding-left:14px;padding-right:14px}
+  .sr-mobile [data-sr=privacy]{padding-inline:9px}
+  .sr-mobile .sr-chat-log{max-height:44dvh}
+}
 @media(prefers-reduced-motion:no-preference){
   .sr-mobile [data-page],.sr-mobile .sr-ref,.sr-mobile article{animation:sr-arrive .21s ease-out}
   @keyframes sr-arrive{from{opacity:0;transform:translateY(5px)}}

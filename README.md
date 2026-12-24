@@ -30,7 +30,7 @@ The package includes locally built, unsigned Windows executables and the source 
 | [Audio](docs/audio.md) | Generate local effects and ambience, play an output on demand and reuse its prompt. |
 | [Chat](docs/assistant.md) | Ask for drafts or generate media directly. Reuse saved references, hover over tags to preview them and send longer sequences to Director. |
 | [Director](docs/director.md) | Review shots, pin references, continue longer scenes, edit a timeline and export MP4. |
-| [Phone](docs/remote.md) | Pair a browser or the [Android](mobile/android/README.md) or [iOS](mobile/ios/README.md) companion. Private previews start covered. |
+| [Phone](docs/remote.md) | Pair the [Android](mobile/android/README.md) or [iOS](mobile/ios/README.md) app or a mobile browser. Create and download on a trusted network. Enable Chat, Director and the PC Library per device. Previews start covered. |
 
 Wait for the queue to finish before an update. Close Studio and ComfyUI, install the matching package and reopen both. Weights, llama.cpp and VPN software are separate. See the [beta verification notes](docs/director.md#verification).
 

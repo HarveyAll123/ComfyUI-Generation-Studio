@@ -1,6 +1,9 @@
 """Exercises the companion without opening sockets, reading user files, or running ComfyUI."""
 import importlib.util
 import json
+import asyncio
+import sys
+from unittest.mock import patch
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -220,9 +223,101 @@ class TestRemote(unittest.IsolatedAsyncioTestCase):
         path.parent.mkdir()
         path.touch()
         self.assertEqual(remote._output(self.root,dict(filename=path.name,subfolder="H3_Studio")),path)
+        for extension in ("opus","wav","flac","mp3","mp4"):
+            other=path.with_suffix("."+extension)
+            other.touch()
+            self.assertEqual(remote._output(self.root,dict(filename=other.name,subfolder="H3_Studio")),other)
         for filename in ("../other.png","other.txt",r"C:\other.mp4","other/file.jpg"):
             with self.assertRaises(remote.web.HTTPNotFound):
                 remote._output(self.root,dict(filename=filename,subfolder="H3_Studio"))
+
+    async def test_workspace_scope_library_and_invalidation(self):
+        s=self.remote
+        token, owner=self.approve()
+        _, other=self.approve("Second")
+        s.runner=True
+        s.owner="desktop-connection"
+        async def desktop(op,**kv):
+            return await s.desktop(dict(op=op,client=s.owner,device=owner,**kv))
+        media=self.root/"H3_Studio"
+        media.mkdir()
+        for name in ("video.mp4","picture.png","song.flac","private.txt"):
+            (media/name).write_bytes(b"test output")
+        with patch.dict(sys.modules,folder_paths=SimpleNamespace(get_output_directory=lambda:str(self.root))):
+            with self.assertRaises(remote.web.HTTPForbidden):
+                await s.library(owner,{})
+            await desktop("access",allow=True)
+            items=json.loads((await s.library(owner,{"sort":"az"})).text)["items"]
+            self.assertEqual([item["name"] for item in items],["picture.png","song.flac","video.mp4"])
+            self.assertNotIn("file",items[0])
+            req=SimpleNamespace(match_info={"ticket":items[0]["id"]},query={"download":"1"},cookies={remote.COOKIE:token})
+            response=await s.result(req)
+            self.assertIn('filename="picture.png"',response.headers["Content-Disposition"])
+            outputs=[dict(kind="video",status="completed",filename="video.mp4")]
+            s.chat_results(owner,dict(messages=[dict(outputs=outputs)]))
+            self.assertNotIn("filename",outputs[0])
+            self.assertIn(outputs[0]["id"],s.shared[owner])
+            with self.assertRaises(remote.web.HTTPForbidden):
+                await s.library(other,{})
+            self.assertEqual(json.loads((await s.library(owner,dict(kind="audio"))).text)["total"],1)
+            request=asyncio.create_task(s.relay(owner,"recipe",dict(id=items[0]["id"])))
+            await asyncio.sleep(0)
+            cmd,=s.sync({})
+            self.assertEqual(cmd["spec"]["file"]["filename"],"picture.png")
+            self.assertFalse(s.sync({}))
+            await desktop("reply",revision=cmd["revision"],ticket=cmd["ticket"],reply={"prompt":"test"})
+            self.assertEqual(json.loads((await request).text),{"prompt":"test"})
+            pending=asyncio.create_task(s.relay(owner,"chat",{"request":{"action":"state","thread":""}}))
+            await asyncio.sleep(0)
+            await desktop("access",allow=False)
+            with self.assertRaises(remote.web.HTTPForbidden):
+                await pending
+            with self.assertRaises(remote.web.HTTPForbidden):
+                await s.result(req)
+            await desktop("access",allow=True)
+            with self.assertRaises(remote.web.HTTPForbidden):
+                await desktop("workspace-check",revision=cmd["revision"])
+            with self.assertRaises(remote.web.HTTPNotFound):
+                await s.result(req)
+            self.assertFalse(s.requests)
+
+    async def test_phone_copy_rechecks_access_after_conversion(self):
+        s = self.remote
+        token, owner = self.approve()
+        s.grant(owner, True)
+        s.busy = False
+        media = self.root / "H3_Studio"
+        media.mkdir()
+        (media / "picture.png").write_bytes(b"test output")
+        def convert(*args, **kwargs):
+            s.grant(owner, False)
+            return b"preview", "image/jpeg", ".jpg"
+        with patch.dict(sys.modules, folder_paths=SimpleNamespace(get_output_directory=lambda: str(self.root))):
+            item, = json.loads((await s.library(owner, {})).text)["items"]
+            req = SimpleNamespace(match_info={"ticket": item["id"]}, query={"small":"1"},
+                                  method="GET", cookies={remote.COOKIE: token})
+            with patch.object(asyncio, "to_thread", AsyncMock(side_effect=convert)) as worker:
+                with self.assertRaises(remote.web.HTTPForbidden):
+                    await s.result(req)
+                worker.assert_awaited_once()
+
+    def test_mobile_requests_and_advanced_settings(self):
+        self.assertTrue(remote._mobile_script().count(b'function mountPhoneChat(')>=2)
+        ref={"type":"image","name":"test.jpg"}
+        req=remote._workspace_request("chat",dict(action="send",thread="",text="hi",refs=["a"]),{"a":ref})
+        self.assertEqual(req["refs"],[ref])
+        self.assertNotIn("refs",remote._workspace_request("director",dict(action="edit",shot="shot1",revision="rev"),{}))
+        with self.assertRaises(remote.web.HTTPBadRequest):
+            remote._workspace_request("chat",dict(action="send",text="hi",refs=["b"]),{"a":ref})
+        with self.assertRaises(remote.web.HTTPBadRequest):
+            remote._workspace_request("director",dict(action="add",path="other"),{})
+        _,device=self.approve()
+        self.remote.models.append(dict(VIDEO,id="hyperflow",modes=["text"]))
+        spec=dict(DRAFT,model="hyperflow",kind="video",seconds="auto",options={"steps":6,"seed":0})
+        ticket=self.remote.submit(device,spec)
+        self.assertEqual(self.remote.queue[ticket]["spec"]["options"],spec["options"])
+        with self.assertRaises(remote.web.HTTPBadRequest):
+            self.remote.submit(device,dict(spec,options={"steps":24}))
 
 
 if __name__ == "__main__":

@@ -461,8 +461,9 @@ export function mountAudio(root,api){
     if(root.hidden||!player.paused)renderLibrary();
     else select(record);
   }
+  function loadModels(){return catalog.length?null:scan()}
   function refresh(){
-    if(!refreshing)refreshing=Promise.all([catalog.length?null:scan(),library()])
+    if(!refreshing)refreshing=Promise.all([loadModels(),library()])
       .then(models).finally(()=>{refreshing=null});
     return refreshing;
   }
@@ -485,5 +486,5 @@ export function mountAudio(root,api){
     }
   };
   window.addEventListener('studio-open-audio',refresh);
-  return {getDraft,applyPrompt,result,models,prepare,restore,refresh};
+  return {getDraft,applyPrompt,result,models,prepare,restore,refresh,loadModels};
 }

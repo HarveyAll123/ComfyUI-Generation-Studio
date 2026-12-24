@@ -18,6 +18,13 @@ require('../assets/bridge.js');
   const up=await send('/upload','image/png',new Blob([data]));
   assert.equal((await up.json()).path,'/upload');
   assert.deepEqual(Buffer.concat(parts),data);
+  for(const mime of ['video/mp4','audio/wav','audio/x-wav','audio/wave','audio/vnd.wave']){
+    parts.length=0;
+    const response=await send('/upload',mime,new Blob([data]));
+    assert.equal((await response.json()).mime,mime.startsWith('audio/')?'audio/wav':mime);
+    assert.deepEqual(Buffer.concat(parts),data);
+  }
+  await assert.rejects(send('/upload','image/png',new Blob([])));
   const msg=JSON.stringify({op:'state'});
   assert.equal((await (await send('/phone','application/json',msg)).json()).body,msg);
   await assert.rejects(send('/unexpected','application/json',msg));

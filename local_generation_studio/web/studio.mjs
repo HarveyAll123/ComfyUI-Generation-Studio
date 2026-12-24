@@ -1,6 +1,6 @@
 import {bindMedia} from './media-clipboard.mjs?v=686f753d7084';
 import {installEditorTagHover} from './chat-hover.mjs?v=f8665b6fe288';
-import {mountSuite} from './suite.mjs?v=c2cd50a566de';
+import {mountSuite} from './suite.mjs?v=db098d6dffa3';
 import {resolveDraft,draftSettings} from './drafts.mjs?v=d120b337429a';
 import {restoreMedia,getType} from './reuse-media.mjs?v=6e5ec5f51898';
 import {syncMentionHighlights} from './mentions.mjs?v=1d9ce1fb3f34';

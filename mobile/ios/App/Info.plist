@@ -18,6 +18,7 @@
     <key>NSCameraUsageDescription</key><string>Take a photo or video to use as a reference on your computer.</string>
     <key>NSMicrophoneUsageDescription</key><string>Record audio when you choose to capture a video reference.</string>
     <key>NSPhotoLibraryUsageDescription</key><string>Select photos and videos to attach to a Studio job.</string>
+    <key>NSPhotoLibraryAddUsageDescription</key><string>Save the Studio image or video you selected to Photos.</string>
     <key>NSAppTransportSecurity</key><dict>
         <key>NSAllowsLocalNetworking</key><true/>
     </dict>

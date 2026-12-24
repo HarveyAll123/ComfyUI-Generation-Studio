@@ -11,6 +11,8 @@ extension Color {
 struct StudioRemoteApp: App {
     @Environment(\.scenePhase) private var phase
 
+    init() { RemoteScreen.cleanInterruptedExports() }
+
     var body: some Scene {
         WindowGroup {
             Home()
@@ -74,6 +76,10 @@ private struct Home: View {
                             .accessibilityLabel("Remove \(host.name)")
                         }
                         .padding(14).background(.white.opacity(0.065), in: RoundedRectangle(cornerRadius: 18))
+                    }
+                    if !computers.isEmpty {
+                        Label("For Chat, Director and PC Library, open Phone on your computer and choose Enable workspace for this device.", systemImage: "desktopcomputer")
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
                     VStack(alignment: .leading, spacing: 16) {
                         Text("Add a computer").font(.title2.bold())

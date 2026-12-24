@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="studio.generation.remote" android:versionCode="6" android:versionName="1.0.0-beta.6">
+    package="studio.generation.remote" android:versionCode="8" android:versionName="1.0.0-beta.5-remote.2">
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="36"/>
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-feature android:name="android.hardware.camera" android:required="false"/>

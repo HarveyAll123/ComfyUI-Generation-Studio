@@ -42,16 +42,20 @@ export function chatMemory({current,save,paint,toast,busy}){
     if(!msg?.refs)return msg?.files?.length?[]:refs(t);
     return msg.refs.map(r=>s.all.get(r.id)||s.items.find(x=>x.id===r.id)||{...r,missing:true});
   }
-  function add(files){
-    const t=current(),s=state();
+  function prepare(files,t=current()){
+    const s=state(t);
     const taken=[...records(t),...s.items];
     const fresh=chatFiles(files.map(file=>({file})));
-    checkChatFiles([...s.items,...fresh]);
     for(const item of fresh){
       let n=1,tag;
       do{tag=item.tag.replace(/\d+$/,String(n++))}while(byTag(taken,tag));
       Object.assign(item,{id:uuid(),tag});taken.push(item);
     }
+    return fresh;
+  }
+  function add(files){
+    const s=state(),fresh=prepare(files);
+    checkChatFiles([...s.items,...fresh]);
     s.items.push(...fresh);
   }
   function remove(index){
@@ -64,8 +68,8 @@ export function chatMemory({current,save,paint,toast,busy}){
   function target(items){
     return items.every(f=>f.type==='image')?'image':items.every(f=>f.type==='audio')?'audio':'video';
   }
-  function select(question,prior,includePrior=false){
-    const s=state(),selected=[...s.items],tags=new Set();
+  function select(question,prior,includePrior=false,s=state()){
+    const selected=[...s.items],tags=new Set();
     mapMentions(question,tag=>{tags.add(tag);return tag});
     if(!tags.size){
       // Select just the requested medium when a previous turn mixed media.
@@ -203,5 +207,5 @@ export function chatMemory({current,save,paint,toast,busy}){
     }
     list();dialog.showModal();
   }
-  return {state,refs,forMessage,add,remove,select,remember,forget,manage,metadata};
+  return {state,refs,forMessage,prepare,add,remove,select,remember,forget,manage,metadata};
 }

@@ -17,7 +17,6 @@ import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.*;
-import java.util.regex.*;
 import javax.net.ssl.HttpsURLConnection;
 import org.json.JSONObject;
 
@@ -136,18 +135,28 @@ public final class MainActivity extends Activity {
             info.setOnClickListener(v->connect(host));card.setOnClickListener(v->connect(host));
             card.addView(action("Remove",false,()->remove(host)));body.addView(card,box(-1,-2,14));
         }
+        if(!hosts.isEmpty())body.addView(text("For Chat, Director and PC Library, open Phone on your computer and choose Enable workspace for this phone.",14,MUTED,false),box(-1,-2,18));
         TextView label=text(hosts.isEmpty()?"CONNECT TO STUDIO":"ADD A COMPUTER",12,LIME,true);
         label.setLetterSpacing(.11f);body.addView(label,box(-1,-2,32));
         body.addView(text("On your PC open Phone and enable the remote. Enter the private address it displays.",14,MUTED,false),box(-1,-2,10));
         address=new EditText(this);address.setSingleLine(true);address.setTextColor(WHITE);address.setHintTextColor(MUTED);
         address.setHint("192.168.1.20");address.setBackground(surface(CARD,14));address.setPadding(dp(14),dp(12),dp(14),dp(12));
+        // USB setup may suggest an address, never credentials, a pin or automatic trust.
+        if(hosts.isEmpty()&&getIntent().hasExtra("studio_address")){
+            try{
+                String suggested=getIntent().getStringExtra("studio_address");
+                if(suggested!=null&&suggested.equals(new Endpoint(suggested).host))address.setText(suggested);
+            }catch(IllegalArgumentException ignored){}
+            getIntent().removeExtra("studio_address");
+        }
         address.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
         address.setImeOptions(EditorInfo.IME_ACTION_GO);
         address.setOnEditorActionListener((v,a,e)->{if(a==EditorInfo.IME_ACTION_GO){connect(v.getText().toString());return true;}return false;});
         body.addView(address,box(-1,dp(56),16));
         body.addView(action("Connect",true,()->connect(address.getText().toString())),box(-1,dp(52),12));
         state=text("",14,MUTED,false);body.addView(state,box(-1,-2,12));
-        body.addView(text("Use the same trusted Wi-Fi or private VPN as your computer. Studio verifies its certificate before pairing.",13,MUTED,false),box(-1,-2,16));
+        body.addView(text("Away from home? Connect both devices to your private Tailscale network. In Studio, select the Tailscale address under Phone. Keep Studio open.",13,MUTED,false),box(-1,-2,16));
+        body.addView(text("On trusted Wi-Fi you can also use a local address. Always match the certificate before pairing.",13,MUTED,false),box(-1,-2,8));
     }
     private void forget(String host,String pin){
         vault.saveSession(pin,"");vault.prefs.edit().remove("pin:"+host).apply();home();
@@ -265,11 +274,33 @@ public final class MainActivity extends Activity {
             @Override public boolean onShowFileChooser(WebView w,ValueCallback<Uri[]> result,FileChooserParams options){
                 if(client!=current||chooser!=null)return false;
                 chooser=result;
-                String filters=String.join(",",options.getAcceptTypes());
-                boolean video=filters.contains("video");
-                String[] choices=video?new String[]{"Choose files","Take photo","Record video"}:new String[]{"Choose files","Take photo"};
+                String filters=String.join(",",options.getAcceptTypes()).toLowerCase(Locale.ROOT);
+                boolean video=filters.contains("video"),audio=filters.contains("audio")||filters.contains(".wav");
+                boolean multi=options.getMode()==FileChooserParams.MODE_OPEN_MULTIPLE;
+                List<String> choices=new ArrayList<>();
+                List<Runnable> actions=new ArrayList<>();
+                if(multi&&(video||audio)){
+                    choices.add("Choose multiple file types");
+                    actions.add(()->pick(PICK,filters,multi));
+                }
+                choices.add("Images · JPG, PNG, WebP");
+                actions.add(()->pick(PICK,"image/",multi));
+                if(video){
+                    choices.add("Videos · MP4");
+                    actions.add(()->pick(PICK,"video/",multi));
+                }
+                if(audio){
+                    choices.add("Audio · WAV");
+                    actions.add(()->pick(PICK,"audio/",multi));
+                }
+                choices.add("Take photo");
+                actions.add(()->pick(PHOTO,"",false));
+                if(video){
+                    choices.add("Record video");
+                    actions.add(()->pick(MOVIE,"",false));
+                }
                 new AlertDialog.Builder(MainActivity.this).setTitle("Add references")
-                    .setItems(choices,(d,which)->pick(which,filters,options.getMode()==FileChooserParams.MODE_OPEN_MULTIPLE))
+                    .setItems(choices.toArray(new String[0]),(d,which)->actions.get(which).run())
                     .setOnCancelListener(d->finishPick(null)).show();
                 return true;
             }
@@ -318,6 +349,7 @@ public final class MainActivity extends Activity {
     private static final class Pending {
         final Endpoint.Client client;
         final String path;
+        MediaDownload file;
         Pending(Endpoint.Client c,String p){client=c;path=p;}
     }
     private void prepareDownload(Endpoint.Client client,String path){
@@ -326,58 +358,111 @@ public final class MainActivity extends Activity {
             try{
                 String query=path.substring(0,path.indexOf('?'))+"?download=1";
                 HttpsURLConnection c=client.open(query,null);
-                String file;
                 try{
                     c.setRequestMethod("HEAD");
                     if(c.getResponseCode()!=200)throw new IOException();
-                    String disposition=c.getHeaderField("Content-Disposition");
-                    Matcher m=Pattern.compile("filename=\"([A-Za-z0-9_-]+\\.(?:png|jpg|jpeg|webp|mp4|webm|mov|wav|mp3|flac|ogg|opus))\"",Pattern.CASE_INSENSITIVE).matcher(disposition);
-                    if(!m.find())throw new IOException();file=m.group(1);
+                    item.file=new MediaDownload(c.getHeaderField("Content-Disposition"),
+                        c.getHeaderFieldLong("Content-Length",-1),path.endsWith("?small=1"));
                 }finally{c.disconnect();}
-                final String name=path.endsWith("?small=1")?(file.toLowerCase(Locale.US).matches(".*[.](mp4|webm|mov)")?"Studio-mobile.mp4":"Studio-mobile.jpg"):file;
-                String type=MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substring(name.lastIndexOf('.')+1).toLowerCase(Locale.US));
                 runOnUiThread(()->{
                     if(pending!=item)return;
                     if(!foreground){pending=null;return;}
-                    try{
-                        Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE);
-                        i.setType(type==null?"application/octet-stream":type);i.putExtra(Intent.EXTRA_TITLE,name);
-                        startActivityForResult(i,SAVE);
-                    }catch(ActivityNotFoundException e){pending=null;message("Open your Files app to enable saving.");}
+                    chooseDestination(item);
                 });
             }catch(Exception e){runOnUiThread(()->{if(pending==item){pending=null;message("File unavailable. Reconnect to Studio and try again.");}});}
         });
     }
-    private void saveTo(Pending item,Uri uri){
-        if(!"content".equals(uri.getScheme())||Captures.AUTHORITY.equals(uri.getAuthority()))return;
-        message("Saving to Files…");
+    private void chooseDestination(Pending item){
+        MediaDownload file=item.file;
+        String size=file.compact?"Smaller copy with reduced quality.":"Original quality · "+
+            android.text.format.Formatter.formatFileSize(this,file.length)+" · Includes metadata.";
+        String library=file.audio()?"Music":"Gallery";
+        new AlertDialog.Builder(this).setTitle(file.compact?"Save phone copy?":"Save original?")
+            .setMessage(size+"\n\nFiles saved to "+library+" are visible outside Studio and may sync to your cloud backup.")
+            .setPositiveButton("Save to "+library,(dialog,w)->{
+                if(pending==item&&foreground)saveTo(item,null);
+                else if(pending==item)pending=null;
+            })
+            .setNeutralButton("Files…",(dialog,w)->{
+                if(pending!=item)return;
+                if(!foreground){pending=null;return;}
+                try{
+                    Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE);
+                    i.setType(file.mime);i.putExtra(Intent.EXTRA_TITLE,file.name);
+                    startActivityForResult(i,SAVE);
+                }catch(ActivityNotFoundException e){pending=null;message("Open your Files app to enable saving.");}
+            })
+            .setNegativeButton("Cancel",(d,w)->pending=null)
+            .setOnCancelListener(d->pending=null).show();
+    }
+    private Uri newLibraryEntry(ContentResolver resolver,MediaDownload file)throws IOException{
+        String volume=MediaStore.VOLUME_EXTERNAL_PRIMARY;
+        Uri collection=file.audio()?MediaStore.Audio.Media.getContentUri(volume):
+            file.video()?MediaStore.Video.Media.getContentUri(volume):MediaStore.Images.Media.getContentUri(volume);
+        String folder=file.audio()?Environment.DIRECTORY_MUSIC:
+            file.video()?Environment.DIRECTORY_MOVIES:Environment.DIRECTORY_PICTURES;
+        ContentValues values=new ContentValues();
+        values.put(MediaStore.MediaColumns.DISPLAY_NAME,file.name);
+        values.put(MediaStore.MediaColumns.MIME_TYPE,file.mime);
+        values.put(MediaStore.MediaColumns.RELATIVE_PATH,folder+"/Generation Studio/");
+        values.put(MediaStore.MediaColumns.IS_PENDING,1);
+        Uri entry=resolver.insert(collection,values);
+        if(entry==null)throw new IOException("Cannot create media");
+        return entry;
+    }
+    private void saveTo(Pending item,Uri document){
+        if(document!=null&&(!"content".equals(document.getScheme())||Captures.AUTHORITY.equals(document.getAuthority()))){
+            pending=null;message("Select a file in Files.");return;
+        }
+        message(item.file.compact?"Saving smaller copy…":"Saving original…");
         pool.execute(()->{
+            ContentResolver resolver=getContentResolver();
+            Uri entry=null;
+            boolean done=false;
             try{
                 HttpsURLConnection c=item.client.open(item.path,null);
                 try{
                     if(c.getResponseCode()!=200)throw new IOException();
-                    try(InputStream in=c.getInputStream();OutputStream out=getContentResolver().openOutputStream(uri,"w")){
-                        byte[] bytes=new byte[65536];long count=0;
-                        for(int n;(n=in.read(bytes))!=-1;){out.write(bytes,0,n);count+=n;}
-                        if(count==0||c.getContentLengthLong()>0&&count!=c.getContentLengthLong())throw new IOException();
+                    if(!item.file.compact){
+                        MediaDownload actual=new MediaDownload(c.getHeaderField("Content-Disposition"),c.getContentLengthLong(),false);
+                        if(!actual.name.equals(item.file.name)||actual.length!=item.file.length)throw new IOException();
                     }
+                    if(document==null)entry=newLibraryEntry(resolver,item.file);
+                    try(InputStream in=c.getInputStream();OutputStream out=resolver.openOutputStream(document==null?entry:document,"w")){
+                        item.file.copy(in,out,c.getContentLengthLong());
+                    }
+                    if(entry!=null){
+                        ContentValues publish=new ContentValues();
+                        publish.put(MediaStore.MediaColumns.IS_PENDING,0);
+                        if(resolver.update(entry,publish,null,null)!=1)throw new IOException();
+                    }
+                    done=true;
                 }finally{c.disconnect();}
-                runOnUiThread(()->message("Saved to Files."));
-            }catch(Exception e){runOnUiThread(()->message("Download interrupted. Check the file before retrying."));}
+            }catch(Exception e){
+                if(entry!=null&&!done)try{resolver.delete(entry,null,null);}catch(Exception ignored){}
+            }
+            final boolean saved=done;
+            runOnUiThread(()->{
+                if(pending==item)pending=null;
+                if(isDestroyed())return;
+                if(saved)message(document!=null?"Saved to Files.":item.file.audio()?"Saved to Music / Generation Studio.":"Saved to Gallery / Generation Studio.");
+                else message(document==null?"Could not save. Check your connection and storage or try Files.":"Download interrupted. Check the file before retrying.");
+            });
         });
     }
     private void pick(int choice,String filters,boolean multi){
         try{
-            if(choice==0){
+            if(choice==PICK){
                 Intent pick=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
-                ArrayList<String> types=new ArrayList<>(Arrays.asList("image/png","image/jpeg","image/webp"));
+                ArrayList<String> types=new ArrayList<>();
+                if(filters.contains("image"))Collections.addAll(types,"image/png","image/jpeg","image/webp");
                 if(filters.contains("video"))types.add("video/mp4");
-                if(filters.contains("audio")){types.add("audio/wav");types.add("audio/x-wav");}
+                if(filters.contains("audio")||filters.contains(".wav"))Collections.addAll(types,"audio/wav","audio/x-wav","audio/wave","audio/vnd.wave");
                 pick.putExtra(Intent.EXTRA_MIME_TYPES,types.toArray(new String[0]));
                 pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,multi);
                 startActivityForResult(pick,PICK);return;
             }
-            boolean video=choice==2;
+            boolean video=choice==MOVIE;
             capture=Captures.create(this,video);captures.add(capture);
             Intent camera=new Intent(video?MediaStore.ACTION_VIDEO_CAPTURE:MediaStore.ACTION_IMAGE_CAPTURE);
             camera.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION|Intent.FLAG_GRANT_READ_URI_PERMISSION);
@@ -397,8 +482,9 @@ public final class MainActivity extends Activity {
     @Override protected void onActivityResult(int request,int status,Intent data){
         super.onActivityResult(request,status,data);
         if(request==SAVE){
-            Pending item=pending;pending=null;
+            Pending item=pending;
             if(status==RESULT_OK&&item!=null&&data!=null&&data.getData()!=null)saveTo(item,data.getData());
+            else pending=null;
             return;
         }
         if(chooser==null)return;

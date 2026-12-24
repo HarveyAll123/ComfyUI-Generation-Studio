@@ -7,6 +7,7 @@ import hashlib
 import io
 import ipaddress
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -188,7 +189,7 @@ def _save_upload(folder, raw, mime):
 def _output(folder, file):
     name = file.get("filename", "")
     _require(file.get("subfolder") == "H3_Studio" and isinstance(name, str)
-             and re.fullmatch(r"[\w-][\w-]{0,200}\.(png|jpg|jpeg|webp|mp4|webm|mov|wav|flac|mp3|ogg)", name, re.ASCII | re.I),
+             and re.fullmatch(r"[\w-][\w-]{0,200}\.(png|jpg|jpeg|webp|mp4|webm|mov|wav|flac|mp3|ogg|opus)", name, re.ASCII | re.I),
              web.HTTPNotFound)
     path = _folder(folder) / name
     _require(_plain(path, stat.S_ISREG), web.HTTPNotFound)
@@ -197,6 +198,100 @@ def _output(folder, file):
 
 def _digest(token):
     return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _mobile_script():
+    # The already-installed Android client allows only /remote.mjs. Serve the
+    # same modules to both native clients without adding a generic file route.
+    parts = [(STATIC / "remote.mjs").read_text(encoding="utf8")]
+    for module, name in (("phone-chat", "mountPhoneChat"), ("phone-director", "mountPhoneDirector")):
+        source = (STATIC / (module + ".mjs")).read_text(encoding="utf8")
+        parts.append(f"function {name}(root,api){{\n" +
+                     source.replace("export function " + name, "function " + name) +
+                     f"\nreturn {name}(root,api);\n}}")
+    return "\n".join(parts).encode("utf8")
+
+
+def _library_page(directory, body):
+    kind, order, offset = body.get("kind", "all"), body.get("sort", "new"), body.get("offset", 0)
+    search = body.get("search", "")
+    _require(isinstance(search, str) and len(search) <= 128 and type(offset) is int and offset >= 0)
+    _require(kind in ("image", "video", "audio", "all") and order in ("new", "old", "az", "za"))
+    try:
+        folder = _folder(directory)
+    except FileNotFoundError:
+        return [], 0
+    rows = []
+    with os.scandir(folder) as entries:
+        for entry in entries:
+            if search.casefold() not in entry.name.casefold():
+                continue
+            file = {"filename": entry.name, "subfolder": "H3_Studio"}
+            try:
+                path = _output(directory, file)
+                info = entry.stat(follow_symlinks=False)
+            except (OSError, web.HTTPException):
+                continue
+            media = ("video" if path.suffix.lower() in (".mp4", ".mov", ".webm") else
+                     "image" if path.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp") else "audio")
+            if kind in ("all", media) and info.st_size:
+                rows.append(dict(file=file, kind=media, size=info.st_size, time=info.st_mtime_ns // 1000000,
+                                 stamp=info.st_mtime_ns))
+    rows.sort(key=lambda r: (r["stamp"] if order in ("new", "old") else 0,
+                             r["file"]["filename"].casefold()), reverse=order in ("new", "za"))
+    return rows[offset:offset+20], len(rows)
+
+
+def _workspace_request(area, data, uploads):
+    _require(isinstance(data, dict) and len(data) <= 36)
+    chat = area == "chat"
+    actions = ("state", "send", "rename", "hide", "model") if chat else (
+        "state", "new", "choose", "project", "add", "edit", "move", "duplicate", "remove",
+        "review", "queue", "pause", "resume", "cancel", "preview", "export", "restore")
+    _require(data.get("action") in actions)
+    strings = ("action thread text title model sound" if chat else
+               "action project shot revision title brief continuity ratio kind model mode prompt direction "
+               "dialogue sound transition scope approval").split()
+    flags = ("visual",) if chat else ("selected", "pin", "audio", "random")
+    numbers = () if chat else ("seconds", "trim", "tail", "fade", "position", "volume", "seed",
+                               "flashSteps", "offset", "version")
+    out = {}
+    for field, value in data.items():
+        if field == "refs":
+            _require(data["action"] in ("send", "edit", "add") and isinstance(value, list)
+                     and len(value) <= (9 if chat else 16)
+                     and all(isinstance(item, str) and item in uploads for item in value))
+            out[field] = [uploads[item] for item in value]
+            continue
+        if field in strings:
+            _require(isinstance(value, str) and len(value) <= (4000 if chat else 12000))
+        elif field in flags:
+            _require(type(value) is bool)
+        elif field in numbers:
+            _require(type(value) in (int, float) and abs(value) <= 9007199254740991 and math.isfinite(value))
+        else:
+            raise web.HTTPBadRequest()
+        out[field] = value
+    if chat and out["action"] == "send":
+        _require(out.get("text", "").strip() and out.get("sound", "off") in
+                 ("off", "native", "speech", "sounds", "both", "levels"))
+    return out
+
+
+def _phone_options(body, model, kind, mode):
+    options = body.get("options", {})
+    _require(isinstance(options, dict))
+    allowed = {"seed": lambda v: type(v) is int and 0 <= v < 10**15}
+    if kind == "audio":
+        allowed["format"] = lambda v: v in ("flac", "mp3", "opus") and v in model.get("formats", [])
+    elif kind == "video":
+        if model["id"] in ("h3", "hyperflow"):
+            allowed["draft"] = lambda v: type(v) is bool
+            allowed["steps"] = lambda v: type(v) is int and v in ((4, 6, 8) if model["id"] == "hyperflow" else (16, 25, 50))
+    else:
+        allowed["pixels"] = lambda v: type(v) is int and v in model.get("editSizes" if mode == "edit" else "sizes", [])
+    _require(all(k in allowed and allowed[k](v) for k, v in options.items()))
+    return options
 
 
 def _smaller_copy(path, kind):
@@ -280,6 +375,9 @@ class Remote:
         self.models = []
         self.queue = {}
         self.refs = {}
+        self.shared = {}
+        self.requests = {}
+        self.index_lock = asyncio.Lock()
         self.owner = ""
         self.last = 0
         self.pending = None
@@ -304,11 +402,105 @@ class Remote:
         return f"https://{self.settings['host']}:{PORT}"
 
     def revoke(self, identity):
+        self.clear_workspace(identity)
         self.devices.pop(identity, None)
         self.refs.pop(identity, None)
         self.copy_times.pop(identity, None)
         self.queue = {k: v for k, v in self.queue.items() if v["owner"] != identity}
         self.save()
+
+    def clear_workspace(self, identity):
+        self.shared.pop(identity, None)
+        for ticket, (device, future, _) in list(self.requests.items()):
+            if device == identity:
+                self.requests.pop(ticket, None)
+                if not future.done():
+                    future.set_result(None)
+
+    def workspace(self, device, revision=None):
+        record = self.devices.get(device)
+        _require(record and record.get("workspace") is True and
+                 (revision is None or revision == record.get("revision", 0)), web.HTTPForbidden)
+        return record.get("revision", 0)
+
+    def grant(self, device, allow):
+        _require(isinstance(device, str) and device in self.devices and type(allow) is bool)
+        record = self.devices[device]
+        self.clear_workspace(device)
+        record.update(workspace=allow, revision=record.get("revision", 0)+1)
+        try:
+            self.save()
+        except Exception:
+            record["workspace"] = False
+            raise
+        self.signal.set()
+
+    def share_file(self, device, row):
+        records = self.shared.setdefault(device, {})
+        key = next((k for k,v in records.items() if v == row), None) or secrets.token_hex(12)
+        records.pop(key, None)
+        records[key] = row
+        while len(records) > 200:
+            records.pop(next(iter(records)))
+        return key
+
+    def chat_results(self, device, reply):
+        for message in reply.get("messages", []):
+            for item in message.get("outputs", []):
+                name = item.pop("filename", None)
+                if item.get("status") != "completed" or not name:
+                    continue
+                import folder_paths
+                file = dict(filename=name, subfolder="H3_Studio")
+                try:
+                    info = _output(folder_paths.get_output_directory(), file).stat()
+                except (OSError, web.HTTPException):
+                    continue
+                row = dict(file=file, kind=item["kind"], size=info.st_size, time=info.st_mtime_ns // 1000000,
+                           stamp=info.st_mtime_ns)
+                item.update(id=self.share_file(device, row), time=row["time"])
+
+    async def library(self, device, body):
+        import folder_paths
+        revision = self.workspace(device)
+        async with self.index_lock:
+            rows, total = await asyncio.to_thread(_library_page, folder_paths.get_output_directory(), body)
+        self.workspace(device, revision)
+        items = []
+        for row in rows:
+            name = row["file"]["filename"]
+            key = self.share_file(device, row)
+            items.append(dict(id=key, name=name, kind=row["kind"], size=row["size"], time=row["time"]))
+        return _json(dict(items=items, total=total))
+
+    async def relay(self, owner, area, body):
+        revision = self.workspace(owner)
+        if area == "recipe":
+            key = body.get("id")
+            record = self.shared.get(owner, {}).get(key) if isinstance(key, str) else None
+            _require(record, web.HTTPNotFound)
+            spec = dict(kind=record["kind"], file=record["file"], modified=record["time"])
+        elif area == "queue":
+            spec = dict(action="state")
+        else:
+            spec = _workspace_request(area, body.get("request"), self.refs.get(owner, {}))
+        _require(sum(device == owner for device, _, _ in self.requests.values()) < 4, web.HTTPTooManyRequests)
+        ticket = secrets.token_hex(12)
+        future = asyncio.get_running_loop().create_future()
+        cmd = dict(ticket=ticket, owner=owner, revision=revision, task=area, spec=spec)
+        self.requests[ticket] = (owner, future, cmd)
+        self.signal.set()
+        try:
+            reply = await asyncio.wait_for(future, timeout=12)
+            self.workspace(owner, revision)
+            _require(reply is not None, web.HTTPConflict)
+            if area == "chat":
+                self.chat_results(owner, reply)
+            return _json(reply)
+        except asyncio.TimeoutError:
+            raise web.HTTPGatewayTimeout() from None
+        finally:
+            self.requests.pop(ticket, None)
 
     def clear_code(self):
         self.code = self.qr = ""
@@ -371,7 +563,9 @@ class Remote:
             ratio = "auto"
         seconds = body.get("seconds", 5)
         if kind in ("video", "audio"):
-            _require(type(seconds) is int and seconds in settings.get("seconds", []))
+            _require((kind == "video" and seconds == "auto") or
+                     (type(seconds) is int and seconds in settings.get("seconds", [])))
+        options = _phone_options(body, settings, kind, mode)
         ref_ids = body.get("refs", [])
         _require(isinstance(ref_ids, list) and len(ref_ids) <= (16 if mode == "edit" else 12) and
                  all(isinstance(k, str) and k in self.refs.get(owner, {}) for k in ref_ids))
@@ -400,7 +594,7 @@ class Remote:
             if jobs[key]["status"] not in ("queued","running","sending"):
                 jobs.pop(key)
         ticket = secrets.token_hex(12)
-        spec = dict(kind=kind, model=model, mode=mode, prompt=prompt, refs=refs, ratio=ratio,
+        spec = dict(kind=kind, model=model, mode=mode, prompt=prompt, refs=refs, ratio=ratio, options=options,
                     seconds=seconds if kind != "image" else 5, audio=bool(kind == "video" and settings.get("audio") and body.get("audio") is True))
         jobs[ticket] = dict(kind=kind, model=settings["name"], status="sending", time=int(time.time()*1000))
         self.queue[ticket] = dict(owner=owner, task="submit", spec=spec)
@@ -423,6 +617,11 @@ class Remote:
         sources = {j["sourceId"]: j for j in live.values() if j.get("sourceId")}
         changed = False
         commands = []
+        for ticket, (device, future, command) in self.requests.items():
+            if command is not None and not future.done():
+                self.workspace(device, command["revision"])
+                commands.append(command)
+                self.requests[ticket] = (device, future, None)
         for identity, device in self.devices.items():
             for ticket, job in device["jobs"].items():
                 answer = updates.get(ticket)
@@ -474,7 +673,8 @@ class Remote:
                 "code": self.code, "qr": self.qr, "seconds": max(0, int(self.until-time.monotonic())),
                 "warning": self.warning,
                 "pending": {k:self.pending[k] for k in ("name","id","ip","check")} if self.pending else None,
-                "devices": [{"id": i, "name": d["name"]} for i,d in self.devices.items()]}
+                "devices": [{"id": i, "name": d["name"], "workspace": d.get("workspace") is True}
+                            for i,d in self.devices.items()]}
 
     async def stop(self):
         if self.maintenance and self.maintenance is not asyncio.current_task():
@@ -491,6 +691,8 @@ class Remote:
                 if job["status"] == "sending":
                     job["status"] = "failed"
         self.queue.clear()
+        for device in self.devices:
+            self.clear_workspace(device)
         self.refs.clear()
         runner, self.runner = self.runner, None
         if runner:
@@ -576,7 +778,7 @@ class Remote:
                 icon.resize((size,size),Image.Resampling.LANCZOS).save(png,"PNG")
                 return web.Response(body=png.getvalue(),content_type="image/png")
             css = request.path == "/remote.css"
-            return web.Response(body=(STATIC / ("remote.css" if css else "remote.mjs")).read_bytes(),
+            return web.Response(body=(STATIC / "remote.css").read_bytes() if css else _mobile_script(),
                                 content_type="text/css" if css else "text/javascript", charset="utf-8")
 
         app = web.Application(middlewares=[gate], client_max_size=MAX_UPLOAD + 1)
@@ -615,7 +817,12 @@ class Remote:
                          canCopy=not self.busy and (j["kind"] == "image" or
                                   j.get("file",{}).get("filename","").lower().endswith(".mp4")))
                     for ticket,j in reversed(list(device["jobs"].items()))]
-            return _json(dict(paired=True, name=device["name"], jobs=jobs, models=self.models))
+            return _json(dict(paired=True, name=device["name"], jobs=jobs, models=self.models,
+                              workspace=device.get("workspace") is True))
+        if op == "library":
+            return await self.library(key, body)
+        if op in ("chat", "director", "recipe", "queue"):
+            return await self.relay(key, op, body)
         if op == "submit":
             return _json({"id": self.submit(key, body)})
         if op == "cancel":
@@ -640,6 +847,7 @@ class Remote:
                                               payload, request.content_type)
             except Exception:
                 raise web.HTTPUnsupportedMediaType() from None
+            _require(owner == self.identify(token), web.HTTPUnauthorized)
             key = secrets.token_hex(12)
             refs[key] = ref
             return _json(dict(id=key, type=ref["type"]))
@@ -648,10 +856,18 @@ class Remote:
         import folder_paths
         owner = self.identify(request.cookies.get(COOKIE))
         _require(owner, web.HTTPUnauthorized)
-        record = self.devices[owner]["jobs"].get(request.match_info["ticket"])
+        ticket = request.match_info["ticket"]
+        record = self.devices[owner]["jobs"].get(ticket)
+        shared = record is None
+        if shared:
+            self.workspace(owner)
+            record = self.shared.get(owner, {}).get(ticket)
         _require(record and record.get("file"), web.HTTPNotFound)
         try:
             file = _output(folder_paths.get_output_directory(), record["file"])
+            if shared:
+                info = file.stat()
+                _require((info.st_size, info.st_mtime_ns) == (record["size"], record["stamp"]), web.HTTPNotFound)
         except OSError:
             raise web.HTTPNotFound() from None
         if "small" in request.query:
@@ -666,6 +882,8 @@ class Remote:
                 except Exception:
                     raise web.HTTPUnsupportedMediaType() from None
                 _require(owner == self.identify(request.cookies.get(COOKIE)), web.HTTPForbidden)
+                if shared:
+                    _require(self.shared.get(owner, {}).get(ticket) is record, web.HTTPForbidden)
                 return web.Response(body=raw,content_type=mime,headers={
                     "Content-Disposition": 'attachment; filename="Studio-mobile' + ext + '"'})
         # FileResponse may auto-select compressed siblings. Only the exact job output is shared.
@@ -679,6 +897,23 @@ class Remote:
         op, owner = body.get("op"), body.get("client")
         _require(isinstance(owner, str) and re.fullmatch(r"[\w-]{16,80}", owner))
         self.expire()
+        if op in ("workspace-check", "reply", "access"):
+            _require(self.runner and self.owner == owner, web.HTTPConflict)
+            device = body.get("device")
+            _require(isinstance(device, str))
+            if op == "access":
+                self.grant(device, body.get("allow"))
+                return dict(self.status(), owner=True, interfaces=_interfaces())
+            revision = body.get("revision")
+            _require(type(revision) is int)
+            self.workspace(device, revision)
+            if op == "reply":
+                pending = self.requests.get(body.get("ticket"))
+                _require(pending and pending[0] == device and pending[2] is None, web.HTTPConflict)
+                reply = body.get("reply")
+                _require(isinstance(reply, dict) and not pending[1].done(), web.HTTPConflict)
+                pending[1].set_result(reply)
+            return {"valid": True}
         if op == "verify":
             _require(self.runner and self.owner == owner, web.HTTPConflict)
             device = self.devices.get(body.get("device"))

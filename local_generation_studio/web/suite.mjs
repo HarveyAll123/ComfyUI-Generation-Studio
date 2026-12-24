@@ -1,13 +1,13 @@
 import {installClipboard} from './media-clipboard.mjs?v=686f753d7084';
 import {planRender} from './chat-render-settings.mjs?v=bbf9b3e7f33a';
-import {editCapabilities} from './edit-size.mjs?v=b179717573b6';
-import {mountAudio} from './audio.mjs?v=29b175a638f9';
-import {mountAssistant} from './assistant.mjs?v=c0176c703121';
-import {mountRemote} from './remote.mjs?v=8ba190d890c0';
-import {mountDirector} from './director.mjs?v=9d369b4fdf71';
+import {editCapabilities,editPresets} from './edit-size.mjs?v=b179717573b6';
+import {mountAudio} from './audio.mjs?v=ee248d2692cf';
+import {mountAssistant} from './assistant.mjs?v=a592c708b4c9';
+import {mountRemote} from './remote.mjs?v=0df76f33c86c';
+import {mountDirector} from './director.mjs?v=4d4cc5cb4284';
 import {active,createGraph,displayTags,issue,mapMentions,ratios,resolveAuto,steps,template} from './graph.mjs?v=4f94a6e5f303';
 import {restoreMedia,inspect} from './reuse-media.mjs?v=6e5ec5f51898';
-import {captureDraft,draftSettings} from './drafts.mjs?v=d120b337429a';
+import {captureDraft,draftSettings,resolveDraft} from './drafts.mjs?v=d120b337429a';
 import {upload,recentFiles,view} from './queue.mjs?v=f306ddc016c0';
 import {$,toast,icon} from './ui.mjs?v=dbe7632316be';
 
@@ -176,7 +176,10 @@ export function mountSuite(editor){
   }
   const models=()=>[...editor.profiles(),...(audio?.models()||[])].map(p=>{
     const {id,name,kind,modes,seconds,maxRefs,audio,first,last,guides,audioRefs,videoRefs,requiresFirst}=p;
-    return {id,name,kind,modes,seconds,maxRefs,audio,first,last,guides,audioRefs,videoRefs,requiresFirst,ratios,
+    const sizes=kind!=='image'?[]:p.maxPixels===512?[512]:
+      (id==='h3'?[1024,2048,3072,4096]:[1024,1536,2048]).filter(n=>n<=(p.maxPixels||2048));
+    const editSizes=kind==='image'&&editCapabilities({model:id,profile:p}).resolution?editPresets({model:id,profile:p}):[];
+    return {id,name,kind,modes,seconds,maxRefs,audio,first,last,guides,audioRefs,videoRefs,requiresFirst,ratios,sizes,editSizes,formats:p.formats,
       editRatio:kind==='image'&&editCapabilities({model:id,profile:p}).ratio};
   });
   async function planChat(question,kind,items,describedAudio){
@@ -202,6 +205,7 @@ export function mountSuite(editor){
       const paragraphs=prompt.split(/\n\s*\n/).map(line=>line.trim()).filter(Boolean);
       const parts=plan.parts&&paragraphs.length===plan.parts.length?paragraphs:null;
       const spec=await prepare({...plan,prompt:parts?.[0]||prompt,refs},{question,check});
+      await check.authorize?.();
       check();
       if(plan.parts){
         const {note}=director.addSequence({...spec.recipe,prompt},plan,parts,id,run);
@@ -288,10 +292,52 @@ export function mountSuite(editor){
     if(device==='auto'&&gpu&&['cuda','hip','xpu'].includes(gpu.type)&&gpu.vram_total&&gpu.vram_free<2*GiB)
       throw Error('Low VRAM. Choose CPU in Language models or wait for free memory.');
   }});
-  remote=mount(mountRemote,'remote',{busy:()=>assistantBusy||shared.busy(),jobs:jobs.jobs,cancel:jobs.cancel,submit:async(req,sourceId,verify)=>{
+  async function phoneCommand(task,req,check,device){
+    await check();
+    if(task==='chat'&&chat?.remoteCommand){
+      const state=await chat.remoteCommand(req,check,device);
+      const byId=new Map(jobs.jobs().map(j=>[j.id,j]));
+      // Resolve only results linked to turns in this visible conversation.
+      let remaining=24;
+      for(const turn of [...state.messages].reverse()){
+        if(!turn.jobIds?.length)continue;
+        turn.outputs=[];
+        for(const id of turn.jobIds){
+          if(!remaining)break;
+          const job=byId.get(id);
+          if(!job)continue;
+          remaining--;
+          const {kind,status,file}=job;
+          turn.outputs.push({kind,status,filename:file?.subfolder==='H3_Studio'?file.filename:undefined});
+        }
+      }
+      return state;
+    }
+    if(task==='director'&&director?.remoteCommand)return director.remoteCommand(req,check,device);
+    if(task==='queue'){
+      return {jobs:jobs.jobs().filter(j=>['running','queued'].includes(j.status)).slice(0,60)
+        .map(j=>({kind:j.kind,status:j.status,progress:j.progress||0,source:j.sourceId?.startsWith('chat:')?'Chat':
+          j.sourceId?.startsWith('phone:')?'Phone':j.sourceId?.startsWith('director:')?'Director':'Studio'}))};
+    }
+    if(task==='recipe'){
+      const {file,modified,kind}=req;
+      const saved=recentFiles().find(r=>r.file.subfolder===file.subfolder&&r.file.filename===file.filename&&
+        r.kind===kind&&r.finished>=modified-5000);
+      const result=await resolveDraft({...saved,file,modified,kind},AbortSignal.timeout(9000));
+      if(!result?.recipe)throw Error('No prompt was saved for this file.');
+      const {model,mode,prompt,settings={}}=result.recipe;
+      return {model,mode,kind,prompt:String(prompt||'').slice(0,12000),settings:{
+        ...draftSettings(settings),format:settings.format},references:!!(result.recipe.refs?.length||result.recipe.first)};
+    }
+    throw Error('This workspace is unavailable. Check Studio on the computer.');
+  }
+  remote=mount(mountRemote,'remote',{phoneCommand,loadAudioModels:()=>audio?.loadModels(),busy:()=>assistantBusy||shared.busy(),jobs:jobs.jobs,cancel:jobs.cancel,submit:async(req,sourceId,verify)=>{
     if(!['video','image','audio'].includes(req.kind))throw Error('Choose a supported model.');
     const {kind,model,mode,prompt,refs,seconds,ratio,audio}=req;
-    const spec=await prepare({kind,model,mode,prompt,refs,seconds,ratio,audio});
+    const {seed,pixels,steps,draft,format}=req.options||{};
+    const settings={random:seed==null,seed,draft,format,
+      ...(mode==='edit'?{editResolution:pixels}:{pixels}),...(model==='hyperflow'?{flashSteps:steps}:{steps})};
+    const spec=await prepare({kind,model,mode,prompt,refs,seconds,ratio,audio,settings});
     await verify?.();return jobs.enqueue(spec,sourceId);
   }});
   installClipboard({toast,

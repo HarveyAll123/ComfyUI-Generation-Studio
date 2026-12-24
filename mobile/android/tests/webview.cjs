@@ -25,16 +25,29 @@ async function main(){
     });
     const page=await context.newPage();
     await page.addInitScript(()=>{
-      const models=[{kind:'image',id:'test',name:'Photo',modes:['text','edit'],maxRefs:4}];
+      const models=[{kind:'image',id:'test',name:'Photo',modes:['text','edit'],maxRefs:4},
+        {kind:'video',id:'motion',name:'Motion',modes:['frames','omni'],seconds:[5],maxRefs:12},
+        {kind:'video',id:'pictures',name:'Pictures',modes:['omni'],seconds:[5],audioRefs:false,videoRefs:false,maxRefs:9}];
       let paired=false;
       const jobs=[];
       window.saved=[];
+      window.sent=[];
+      window.uploaded=[];
       window.StudioAndroid={
+        chunk(id,b64){return atob(b64).length>0},
         submit(id,path,mime,payload){
+          if(path==='/upload'){
+            window.uploaded.push(mime);
+            window.__studioReply(id,200,JSON.stringify({id:'ref'+window.uploaded.length}));
+            return;
+          }
           const body=JSON.parse(payload);
           if(path!=='/phone'||mime!=='application/json')throw Error('Unexpected request');
           if(body.op==='pair')paired=body.code==='12345678';
-          if(body.op==='submit')jobs.push({kind:'image',model:'Photo',id:'abcdef1234567890abcdef12',status:'completed',ready:true,canCopy:true,time:Date.now()});
+          if(body.op==='submit'){
+            window.sent.push(body);
+            jobs.push({kind:body.kind,model:body.model,id:'abcdef1234567890abcdef12',status:'completed',ready:true,canCopy:true,time:Date.now()});
+          }
           setTimeout(()=>window.__studioReply(id,200,JSON.stringify(body.op==='pair'?{check:'654321'}:{paired,jobs,models})),0);
         },
         save(url){window.saved.push(new URL(url).search)}
@@ -46,9 +59,33 @@ async function main(){
     await page.goto('https://offline.invalid/#12345678');
     await field('request').click();
     await field('studio').waitFor();
+    await page.getByRole('button',{name:'Video',exact:true}).click();
+    const picker=field('files');
+    assert.doesNotMatch(await picker.getAttribute('accept'),/audio|video/);
+    await field('models').selectOption('video:pictures');
+    assert.doesNotMatch(await picker.getAttribute('accept'),/audio|video/);
+    await picker.setInputFiles({name:'clip.mp4',mimeType:'video/mp4',buffer:Buffer.from('offline fixture')});
+    assert.equal(await field('tags').locator('.sr-ref').count(),0);
+    await field('models').selectOption('video:motion');
+    await field('mode').selectOption('omni');
+    assert.match(await picker.getAttribute('accept'),/video\/mp4.*audio\/wav/);
+    await field('prompt').fill('Test visual requirement');
+    await picker.setInputFiles({name:'voice.wav',mimeType:'audio/wav',buffer:Buffer.from('offline fixture')});
+    await field('send').click();
+    assert.equal(await page.evaluate(()=>window.uploaded.length),0);
+    await field('tags').getByRole('button',{name:'Remove voice.wav'}).click();
+    // Only the picker and bridge are exercised. No media is decoded or sent to a real server.
+    await picker.setInputFiles(['image/png','video/mp4','audio/wav'].map(mimeType=>({
+      name:'ref.'+mimeType.split('/')[1],mimeType,buffer:Buffer.from('offline fixture')
+    })));
+    assert.equal(await field('tags').locator('img,video,audio').count(),0);
+    for(const type of ['Image','Video','Audio'])await field('tags').getByText('@'+type+'-1',{exact:true}).click();
+    assert.deepEqual(await page.evaluate(()=>window.uploaded),[]);
     await field('prompt').fill('Offline UI check');
     await field('send').click();
     await page.getByText('Download',{exact:true}).click();
+    assert.deepEqual(await page.evaluate(()=>window.uploaded),['image/png','video/mp4','audio/wav']);
+    assert.deepEqual(await page.evaluate(()=>window.sent[0].refs),['ref1','ref2','ref3']);
     await page.getByText('Phone copy',{exact:true}).click();
     await page.evaluate(()=>window.studioCover());
     assert.deepEqual(await page.evaluate(()=>window.saved),['?download=1','?small=1']);

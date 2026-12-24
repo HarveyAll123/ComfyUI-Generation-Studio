@@ -1,0 +1,36 @@
+name: Build Studio Remote for iOS Simulator
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  simulator:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: mobile/ios
+      - name: Compile the iPhone and iPad target
+        working-directory: mobile/ios
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcodebuild -project StudioRemote.xcodeproj -scheme StudioRemote \
+            -configuration Debug -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/StudioBuild" CODE_SIGNING_ALLOWED=NO build
+          app="$RUNNER_TEMP/StudioBuild/Build/Products/Debug-iphonesimulator/StudioRemote.app"
+          test -x "$app/StudioRemote"
+          plutil -lint "$app/Info.plist" "$app/PrivacyInfo.xcprivacy"
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/StudioRemote-Simulator.zip"
+      - name: Save the simulator app
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: StudioRemote-iOS-Simulator
+          path: ${{ runner.temp }}/StudioRemote-Simulator.zip
+          if-no-files-found: error
+          retention-days: 7

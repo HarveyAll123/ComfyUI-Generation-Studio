@@ -20,6 +20,7 @@
     const payload=options.body;
     const signal=options.signal;
     if(url.pathname==='/upload'&&payload instanceof Blob){
+      if(!payload.size)throw new Error('Select a non-empty file.');
       if(payload.size>24*1024*1024)throw new Error('Limit each file to 24 MB.');
       for(let i=0;i<payload.size;i+=196608){
         if(signal?.aborted)throw new Error('Upload timed out.');
@@ -37,7 +38,8 @@
       signal?.addEventListener('abort',()=>{
         if(callbacks.delete(id))reject(new Error('Connection timed out. Check your jobs before retrying.'));
       },{once:true});
-      window.StudioAndroid.submit(id,url.pathname,mime||'',typeof payload==='string'?payload:'');
+      const type=url.pathname==='/upload'&&/^audio\/(?:x-wav|wave|vnd\.wave)$/i.test(mime)?'audio/wav':mime;
+      window.StudioAndroid.submit(id,url.pathname,type||'',typeof payload==='string'?payload:'');
     });
   };
   document.addEventListener('click',event=>{

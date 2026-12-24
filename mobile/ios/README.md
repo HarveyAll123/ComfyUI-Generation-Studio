@@ -1,13 +1,13 @@
 # Studio Remote for iPhone and iPad
 
-The iOS app connects to Generation Studio Beta 6 on a computer you control. It includes a native computer list, certificate verification, a per-computer WebKit profile and a Save to Files dialog. The computer serves the mobile interface and runs the models. Keep Studio open. iOS 17 or later is required.
+Studio Remote 1.0.0 (build 8) runs on iOS and iPadOS 17 or later. Open it from the Home Screen. The app includes a native computer list, certificate verification, a separate WebKit profile for each computer, and native export controls. Generation Studio on your computer provides the workspace and runs the models. Keep Studio open and your computer awake.
 
 ## Run on an Apple device
 
-1. On a Mac, open **StudioRemote.xcodeproj** with Xcode 16 or later. Choose **StudioRemote** and your connected iPhone or iPad.
-2. In **Signing & Capabilities**, select your Apple development team. Choose a unique bundle identifier if required. The project uses automatic signing and includes no certificates or private keys.
-3. Click **Run**. Follow Apple's instructions for [installing a development build on your device](https://developer.apple.com/documentation/xcode/running-your-app-in-simulator-or-on-a-device). To distribute a signed build, archive the Release scheme and use Apple's distribution tools. This source package contains no signed IPA.
-4. For an alternative without Xcode, use the browser link in the desktop Phone workspace. Safari and the iOS app have separate logins.
+1. On a Mac, open **StudioRemote.xcodeproj** with Xcode 16 or later and an iOS SDK compatible with your device. Choose the **StudioRemote** scheme and your connected iPhone or iPad.
+2. In the StudioRemote target under **Signing & Capabilities**, select your Apple development team. Choose a unique bundle identifier if required. Keep it consistent for future updates. The project uses automatic signing and includes no certificates or private keys.
+3. Click **Run**. Follow Apple's instructions for [installing a development build on your device](https://developer.apple.com/documentation/xcode/running-your-app-in-simulator-or-on-a-device). Once installed, launch Studio Remote directly. Safari has a separate login.
+4. For distribution, choose a device destination, use **Product → Archive**, then validate and distribute the archive through Organizer. This is an Xcode source project. It contains no signed IPA.
 
 For a compile check on a Mac with the iOS simulator SDK installed, run the following in the directory containing this file.
 
@@ -16,6 +16,10 @@ xcodebuild -project StudioRemote.xcodeproj -scheme StudioRemote -configuration D
   -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
 ```
 
+### Optional simulator build on GitHub
+
+The full repository includes a manual workflow in `.github/workflows/studio-remote-ios.yml`. Once that file is on the default branch, choose **Actions → Build Studio Remote for iOS Simulator → Run workflow**. It uses a hosted Mac, which may consume GitHub Actions minutes. The artifact contains a simulator app and cannot be installed on a physical iPhone. The workflow has no signing keys or automatic triggers. See [GitHub's manual workflow guide](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow).
+
 ## Connect
 
 1. On your computer, open **Phone**, select a private network address, then enable remote access. For access beyond your Wi-Fi, use a private VPN on both devices. Keep the computer and ComfyUI off the public internet.
@@ -23,7 +27,17 @@ xcodebuild -project StudioRemote.xcodeproj -scheme StudioRemote -configuration D
 3. Compare all 32 pairs of the SHA-256 fingerprint with **Verify certificate** on the computer before accepting. A change blocks reconnection. Check the computer's identity before removing a saved entry and verifying a replacement.
 4. Use **Pair a phone** on the desktop. Enter its one-time eight-digit code on the phone, compare the confirmation numbers and approve the matching device on the computer.
 5. Select the saved computer next time. If your session expires, pair again. A saved address by itself does not grant access.
-6. Use the reference picker to add supported files from Photos or Files. For unsupported HEIC or MOV media, select compatible JPEG or H.264 MP4 files from Files. **Download** and **Phone copy** present the Files picker. The operating system may suspend downloads when you leave the app.
+6. Use the reference picker to add compatible JPEG, PNG, WebP, H.264 MP4 or PCM WAV files. The available references depend on the model and input mode. To share visible chats, projects, the queue and Library, open **Phone → Trusted devices** on your computer and select **Enable workspace** beside the intended phone. Reconnect to the saved computer to load the latest interface.
+
+## Save results
+
+Choose **Download** to keep the original, including its embedded metadata. **Phone copy** requests a smaller file from the computer when available. Leave the app open until the transfer finishes. Studio checks the received byte count against the server's response before presenting a destination.
+
+- **Save to Photos** appears for JPEG, PNG, WebP, MP4, MOV and M4V files. The app requests [add-only permission](https://developer.apple.com/documentation/photos/phaccesslevel/addonly) when you choose this option. It [passes the downloaded file directly to Photos](https://developer.apple.com/documentation/photos/phassetcreationrequest/addresource(with:fileurl:options:)). If access is denied or Photos cannot import a particular format or codec, choose **Save to Files** using the same download.
+- **Save to Files** supports all downloads, including audio. Choose **On My iPhone** or **On My iPad** to keep the file in local storage. A cloud storage destination can upload the file.
+- **Cancel** discards the temporary download when you dismiss the export sheet. A canceled Files picker returns to the destination choices.
+
+**Privacy matters after saving.** Your Studio privacy cover only applies inside the app. Originals can include prompts or other metadata. Photos and cloud folders can sync the saved media to other devices.
 
 **Forget this computer** inside the connected workspace revokes that login on the computer and removes its local profile. The trash icon on the native computer list removes the local connection only. On the desktop, remove any unneeded phone using **Trusted devices**. Removing an entry leaves existing downloads in place.
 
@@ -31,4 +45,6 @@ The app covers its workspace when inactive. It only contacts the selected privat
 
 ## Verification
 
-The project and source were checked on Windows using Swift syntax parsing, OpenStep project validation, plist parsing and icon inspection. Xcode compilation, Apple signing, physical pairing, file pickers, task-switcher behavior and downloads require testing on Apple hardware.
+From this folder, run `python -B tests/check_project.py` for offline Swift syntax, Xcode project, plist, export source and icon checks. The script uses `tree-sitter`, `tree-sitter-swift` and `openstep-parser` from your Python environment or a local `.qa` directory.
+
+These checks do not compile an Apple binary. On an Apple device, verify pairing, background preview protection, Photos access allowed and denied, Files cancellation, audio export, interrupted downloads, and original file size. For an exact comparison, export the original to Files and compare its SHA-256 checksum with the desktop output.
