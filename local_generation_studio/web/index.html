@@ -5,22 +5,34 @@
 <title>Studio · ComfyUI</title>
 <link rel="stylesheet" href="./studio.css?v=c2be4e0e6257">
 <link rel="stylesheet" href="./workspace.css?v=5ad60d581c87">
-<link rel="stylesheet" href="./privacy.css?v=e2a9096e06c4">
+<link rel="stylesheet" href="./privacy.css?v=37adea9781c1">
 <link rel="stylesheet" href="./library-filters.css?v=a0d21a3b0167">
-<link rel="stylesheet" href="./attachment-privacy.css?v=b45c6d16729c">
+<link rel="stylesheet" href="./attachment-privacy.css?v=f52072e9e7d1">
+<link rel="stylesheet" href="./audio.css?v=997d44e39aee">
+<link rel="stylesheet" href="./chat-hover.css?v=9ce4b3eadcee">
+<link rel="stylesheet" href="./assistant.css?v=954f6646217b">
+<link rel="stylesheet" href="./remote.css?v=513597ae4def">
+<link rel="stylesheet" href="./director.css?v=1c81311cac2a">
+<link rel="stylesheet" href="./suite.css?v=5aa8c665caae">
 <link rel="icon" href="./logo.svg">
 </head><body>
 <header>
   <div class="brand"><img src="./logo.svg" alt="" width="30" height="30"><strong>Studio</strong><span>ComfyUI</span></div>
-  <nav class="segment" aria-label="Creation type"><button data-kind="image"><i data-icon="image"></i>Image</button><button data-kind="video"><i data-icon="video"></i>Video</button></nav>
+  <nav class="segment" aria-label="Creation type"><button data-kind="image"><i data-icon="image"></i><span>Image</span></button><button data-kind="video"><i data-icon="video"></i><span>Video</span></button>
+    <button data-space="audio"><i data-icon="audio"></i><span>Audio</span></button>
+    <button data-space="assistant"><i data-icon="spark"></i><span>Chat</span></button>
+    <button data-space="director"><i data-icon="grid"></i><span>Director</span></button>
+    <button data-space="remote"><i data-icon="phone"></i><span>Phone</span></button>
+  </nav>
   <div class="right"><span id="gpu" class="offline" role="status">Connecting</span>
+    <button id="workspaceQueue" hidden title="Generation queue" aria-label="Generation queue"><i data-icon="list"></i><b id="workspaceCount" hidden></b></button>
     <button id="privacy" aria-label="Privacy mode" aria-pressed="false" aria-keyshortcuts="Alt+Shift+H"><i data-icon="shield"></i><span>Privacy</span></button>
     <button id="library" title="Models and setup"><i data-icon="layers"></i><span>Models</span><b id="attention" hidden></b></button>
     <button id="back" title="Back to ComfyUI"><i data-icon="graph"></i><span>Workflow</span></button>
     <button id="fullscreen" aria-label="Full screen" aria-keyshortcuts="F11" aria-pressed="false" title="Full screen (F11)" hidden><i data-icon="fullscreen"></i></button>
   </div>
 </header>
-<main>
+<main id="creator">
   <section id="panel" aria-label="Generation controls">
     <div id="controls">
       <div class="row"><label for="model">Model</label><span id="stepHint" class="sub"></span></div>
@@ -87,6 +99,11 @@
     <div id="shelf"><div id="rail"></div></div>
   </section>
 </main>
+<section class="studioSpace" hidden id="audioPanel" aria-label="Audio"></section>
+<section class="studioSpace" hidden id="assistantPanel" aria-label="Creative chat"></section>
+<section class="studioSpace" hidden id="directorPanel" aria-label="Director"></section>
+<section class="studioSpace" hidden id="remotePanel" aria-label="Phone remote"></section>
+
 <div id="toast" role="status" hidden></div>
 <div id="libraryMenu" role="menu" aria-label="Library actions" hidden>
   <button id="menuOpenLibrary" role="menuitem"><i data-icon="folder"></i><span>Open library folder</span></button>
@@ -136,13 +153,14 @@
   <div class="row dialogHead"><div><h2 id="taskTitle">Generation queue</h2><span id="taskHint" class="sub"></span></div>
     <button id="closeTasks" aria-label="Close queue" class="closeButton"><i data-icon="close"></i></button></div>
   <div id="taskContent"><div id="memory"></div><p id="capacity" class="sub"></p>
-    <button id="unload" hidden title="Release idle ComfyUI models and cached results. Saved files are kept.">Release idle models</button><div id="taskList"></div></div>
+    <button id="unload" hidden title="Release idle ComfyUI models and cached results. Saved files are kept.">Release idle models</button><div id="taskList"></div>
+    <label class="check"><input type="checkbox" id="alertSounds" checked>Notification sounds</label></div>
   <div class="row queueControls"><span id="taskSummary" class="sub"></span><button id="pauseTasks">Pause queue</button></div>
 </dialog>
 <dialog id="modelsDialog" aria-labelledby="libraryTitle">
   <div class="row libraryHeading"><div><h2 id="libraryTitle">Models &amp; setup</h2><div class="sub" id="scanState" role="status">Checking your installation…</div></div><button id="closeLibrary" aria-label="Close models and setup"><i data-icon="close"></i></button></div>
   <div id="libContent"></div>
-  <div class="row controlsBar"><button id="help">Setup guide</button><button id="folder" hidden>Model folder</button><button id="repair" hidden>Repair</button><button id="scan" class="primary">Scan models</button></div>
+  <div class="row controlsBar"><button id="languageModels">Language models</button><button id="audioModels">Audio</button><button id="help">Setup guide</button><button id="folder" hidden>Model folder</button><button id="repair" hidden>Repair</button><button id="scan" class="primary">Scan models</button></div>
 </dialog>
 <dialog id="zoom"><button title="Close preview" aria-label="Close preview" class="glass"><i data-icon="close"></i></button><button data-shield title="Hide previews in Privacy mode" aria-label="Enable Privacy mode" class="glass"><i data-icon="shield"></i></button><div></div></dialog>
-<script type="module" src="./studio.mjs?v=7e285dfd1135"></script></body></html>
+<script type="module" src="./studio.mjs?v=847418c478bc"></script></body></html>

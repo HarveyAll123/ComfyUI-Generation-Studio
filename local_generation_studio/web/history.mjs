@@ -1,7 +1,8 @@
-import {libraryFolder} from './library-folder.mjs?v=594128b2b884';
-import {$,el,btn,icon,ideas,toast} from './ui.mjs?v=d8f9f7132bf8';
-import {names} from './graph.mjs?v=032cfa629122';
-import {view,recentFiles,storage} from './queue.mjs?v=5ba6cd16bfa7';
+import {bindMedia} from './media-clipboard.mjs?v=686f753d7084';
+import {libraryFolder} from './library-folder.mjs?v=8659b04a9200';
+import {$,el,btn,icon,ideas,toast} from './ui.mjs?v=dbe7632316be';
+import {names} from './graph.mjs?v=4f94a6e5f303';
+import {view,recentFiles,storage} from './queue.mjs?v=f306ddc016c0';
 import {libraryPage,stamp} from './order.mjs?v=157c7eb5716f';
 
 const key=f=>f.subfolder+'/'+f.filename;
@@ -20,7 +21,7 @@ async function get(path){
 async function outputs(){
   try{
     const {items,total}=await get('generation-studio/creations?all=1');
-    return {items:items.filter(canShow),total,folder:true};
+    return {items:items.filter(canShow),total:Math.max(0,total-items.filter(f=>f.kind==='audio').length),folder:true};
   }catch{
     const {jobs}=await get('jobs?status=completed&limit=250');
     const items=[];
@@ -107,6 +108,7 @@ export function historyPanel(chooseIdea,chooseResult,privateMode=false){
       return b;
     }
     b.title=[name,time,r.file.filename].filter(Boolean).join(' · ');
+    bindMedia(b,{url:view(r.file),name:r.file.filename});
     b.setAttribute('aria-label','Open '+r.kind+' · '+b.title);
     b.classList.toggle('active',key(r.file)===selected);
     const m=el(video?'video':'img');

@@ -1,0 +1,7 @@
+DerivedData/
+*.xcuserstate
+xcuserdata/
+*.ipa
+*.xcarchive/
+.qa/
+!App/Assets.xcassets/AppIcon.appiconset/AppIcon.png

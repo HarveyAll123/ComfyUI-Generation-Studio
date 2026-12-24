@@ -2,6 +2,22 @@
 
 Open **Generation Studio** from your Windows Start menu, your Mac’s Applications folder, or your Linux applications menu. The app connects to ComfyUI locally and starts a configured launcher when needed. You can also open Studio from its ComfyUI sidebar icon.
 
+## New workspaces
+
+**Audio** uses local Stable Audio models. Install the matching checkpoint and text encoder using the ComfyUI templates. Select Rescan, choose duration and format, then Generate audio. Finished clips stay paused.
+
+Choose **⋯ → Hide** beside a conversation to move it to **Hidden conversations**. Choose **Restore** to bring it back. The same local profile can read hidden chats.
+
+**Chat** uses a local llama.cpp server executable and compatible single-file GGUF weights. Open Models → Language models and scan the folders you use. Select a model, adapter and profile. Direct requests like “generate a video” start a render. Name a model and duration to use them in your draft. Director splits longer requests into supported lengths and renders each part in order. Say “draft only” to review it first, then “generate it now” to run that prompt. Ask for help, a plan or a refinement to keep the discussion in Chat. Check the hint under the message before sending. In a Ready card, choose Show to reveal a private image or video in Chat and Hide to cover it again. Audio has a player in either mode. Open result goes to the editor. Chat can also send a storyboard to Director or guide Phone pairing. Use Attach or paste files in Chat. After a successful exchange, Clear leaves copies in Saved files. Use a tag again, replace its file or delete a saved version there. Hover over image and video tags for previews when Privacy is off. By default Chat reads only tags, names and notes. Opt in to vision with a compatible projector, or select Speech + sounds with local Whisper and AudioSet tools. Choose solo pitch analysis only for recordings of one speaker without background sound. Audio tools and GGUF models are installed separately.
+
+**Director** lets you save a project, order shots and reuse the current editor or a recent Library item. Review selected shots or the whole project before approving the queue. Choose Continue to start a shot from a previous frame when supported. Use Build preview to check a cut or dissolve. Export MP4 creates a new file in H3_Studio.
+
+**Phone** offers optional private HTTPS access for Android and iPhone through a browser or the Studio Remote companion. Phone Privacy starts on. Open My jobs to review results and Device to forget the computer. Choose the local network or your private VPN, check the certificate fingerprint, and compare pairing numbers on both devices before approving. Keep Studio open. Turn the remote off when you are done.
+
+## Move media between drafts
+
+Select a filename or media card, then press **Ctrl+C** to copy or **Ctrl+X** to cut an attachment. Paste with **Ctrl+V**. On macOS use **⌘**. Cut removes only the draft attachment. Outputs are copy-only. Copy works within the same Studio window. Use Download for another app. Studio also accepts pasted screenshots or supported files when the system makes them available.
+
 ## Start a generation
 
 1. Choose **Image** or **Video** and select the model.
@@ -10,7 +26,7 @@ Open **Generation Studio** from your Windows Start menu, your Mac’s Applicatio
 
 ## Using references
 
-Studio sends every active attachment to your local model. In **Edit image**, the first image is the source. In **Omni**, the model can use pictures, video and audio together. Try any of these approaches.
+Studio sends every active attachment to your local model. In **Edit image**, the first image is the source. In **Omni**, MiniMax H3 and Pika H3 Flex can use pictures, video and audio together. HyperFlow accepts images only. Try any of these approaches.
 
 | Prompt | What happens |
 | --- | --- |
@@ -55,7 +71,7 @@ Click **Privacy** in the header or press **Alt+Shift+H** to cover results, colla
 
 When you turn off Privacy, choose **Show result**, **Show previews** or **Show library** under the viewer to bring each view back. The **Hide previews** control works across Edit image, Frames, Omni and timeline guides. These preferences are saved in the current Studio profile for this ComfyUI address. Privacy affects Studio’s display. Prompt text, filenames, files on disk, ComfyUI and other apps remain accessible.
 
-Desktop completion popups work while Studio is minimized. Click a popup to return to the result. Hidden results stay covered until you click **Show result**. A slow or unavailable preview falls back to a checkmark. Keep Studio running to receive popups.
+A background Chat reply, a successful generation and a failure each have a different alert sound. A red **×** indicates a failed generation or Chat request. A Chat job uses the same completion alert as an editor job. Desktop completion popups work while Studio is minimized. Click a popup to return to the result. Hidden results stay covered until you click **Show result**. A slow or unavailable preview falls back to a checkmark. Keep Studio running to receive popups.
 
 ## Library
 
@@ -92,7 +108,9 @@ For older results, Studio can sometimes recover the prompt and rendered settings
 
 - **MiniMax H3 Image** uses six steps. **Edit image** accepts up to 16 pictures including the source. **Qwen Image 2.1** uses 40 steps and accepts up to 10 pictures including the source. In both cases the source comes first.
 - **MiniMax H3 video** has 16, 25 and 50 step options. **Pika H3 Flex** uses six steps. In **Frames**, add the first frame, last frame or both. The connected pictures are center-cropped to the selected ratio.
-- **Omni** accepts 12 files combined. Use up to 9 pictures, 3 video clips and 3 separate audio clips. Include at least one picture or video. Use 24 fps video. Each video or audio clip must be 2–15 seconds long, up to 15 seconds combined for each media type. Embedded audio stays with the video and can be selected with **Use audio**. Check tags when removing or reordering references. Each upload must fit the local server's upload limit, often 100 MB.
+- **HyperFlow H3 Flash** uses 6 steps by default. Choose 4 for speed or 8 for detail. Use Text, a first frame with an optional last frame, or Omni with up to 9 still images. The model generates sound, but the ComfyUI workflow only takes images as references. The 5–15 second settings use the nearest supported frame count at or above the request. Longer Chat requests are split in Director.
+- **Ming Image 0.2 Design** uses 12 steps for text and editing. Edit accepts a source plus up to 7 reference images. Ming fits the image latents to the source canvas. Use the resolution and aspect ratio controls to change it.
+- **MiniMax and Pika Omni** accept 12 files combined. Use up to 9 pictures, 3 video clips and 3 separate audio clips. Include at least one picture or video. Use 24 fps video. Each video or audio clip must be 2–15 seconds long, up to 15 seconds combined for each media type. Embedded audio stays with the video and can be selected with **Use audio**. Check tags when removing or reordering references. Each upload must fit the local server's upload limit, often 100 MB.
 - **MiniMax H3 timeline guides** work with both Frames and Omni. Use the slider, a shortcut or an exact frame number to place each picture. The first frame is 0. The duration settings snap to the H3 frame grid. A 15-second request gives 362 frames at 24 fps. Guide pictures are separate from numbered Omni references.
 - For a new variation, leave **New seed each time** checked. **Use seed** copies the selected result's seed only. Matching other settings and inputs is necessary to reproduce a shot.
 
@@ -104,8 +122,14 @@ Long clips, multiple references, 4K images and maximum reference detail use more
 - **Models** shows the device ComfyUI selected, versions, files, available modes, missing components and format warnings. A ready model has a matching workflow and its expected files and node classes. A real generation still depends on memory, model data and backend support.
 - **Model folder** opens your local models folder. Use a matching ComfyUI template to install a model. Keep the original filenames and put the diffusion model, text encoder, VAE and any adapters in the template’s indicated subfolders. Shared libraries can be outside the build folder.
 - Click **Scan models** to recheck. Studio also checks folders on startup and periodically while active. Returning to the app triggers another check. Model changes keep the active prompt when that mode remains available.
-- The app includes profiles for MiniMax H3 video and image, Pika H3 Flex, Qwen Image 2.1 and Turbo, selected Z-Image, FLUX.1, FLUX.2 Klein and Wan 2.2 variants. It also checks compatible self-contained SD 1.x and SDXL safetensors in checkpoints. New architectures and renamed weights may need a new profile. Unrecognized files stay on disk.
+- The app includes profiles for MiniMax H3 video and image, Pika H3 Flex, HyperFlow H3 Flash, Ming Image 0.2 Design, Qwen Image 2.1 and Turbo, selected Z-Image, FLUX.1, FLUX.2 Klein and Wan 2.2 variants. It also checks compatible self-contained SD 1.x and SDXL safetensors in checkpoints. New architectures and renamed weights may need a new profile. Unrecognized files stay on disk.
 - **Repair** on Windows and Linux reopens setup for paths, the extension and shortcuts. Use the matching Comfy Desktop build's repair options to restore Python packages. On Mac use the app menu to reconnect a build. See [ComfyUI setup](https://docs.comfy.org/installation/system_requirements) and [Builds](https://docs.comfy.org/installation/desktop/usage/instance-management).
+
+### Installing HyperFlow and Ming on another computer
+
+Download the [HyperFlow ComfyUI INT8 files](https://huggingface.co/VideoRebirthAI/hyperflow-h3-flash) for FL2VA and Ref2VA to diffusion_models. Use the single-file ComfyUI versions. Install the [HyperFlow nodes](https://github.com/Video-Rebirth/ComfyUI-HyperFlow-Flash) and their requirements in your ComfyUI environment. Use the [MiniMax H3 companions](https://huggingface.co/Comfy-Org/MiniMax-H3) for text encoding, video decoding and audio decoding. The publisher uses the FP16 video VAE.
+
+For [Ming Image](https://huggingface.co/Comfy-Org/Ming-Image), use the 0.2 Design diffusion model, the 0.2 Ling Mini 2.0 text encoder and the BF16 Ming image VAE. Keep the original filenames and subfolders. The separate Layer model and prompt enhancer are unnecessary for this profile. Restart ComfyUI after installing nodes, then choose **Models → Scan models**. Weights and third-party nodes are separate downloads.
 
 ## How it runs
 

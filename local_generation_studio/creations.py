@@ -8,6 +8,7 @@ import stat
 
 FOLDER = "H3_Studio"
 IMAGES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif", ".bmp", ".tif", ".tiff"}
+AUDIO = {".wav", ".flac", ".mp3", ".ogg", ".aac", ".m4a", ".opus"}
 VIDEOS = {".mp4", ".webm", ".mov", ".mkv", ".m4v", ".avi"}
 LOOPBACK = {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
 MAX_PROMPT = 2 * 1024 * 1024
@@ -34,7 +35,7 @@ def _recent(full=False):
         with os.scandir(directory) as entries:
             for entry in entries:
                 suffix = os.path.splitext(entry.name)[1].lower()
-                if suffix not in IMAGES and suffix not in VIDEOS:
+                if suffix not in IMAGES and suffix not in VIDEOS and not (full and suffix in AUDIO):
                     continue
                 try:
                     info = entry.stat(follow_symlinks=False)
@@ -43,7 +44,7 @@ def _recent(full=False):
                 if not _plain(info, stat.S_ISREG):
                     continue
                 total += 1
-                row = (info.st_mtime_ns, entry.name, "video" if suffix in VIDEOS else "image")
+                row = (info.st_mtime_ns, entry.name, "video" if suffix in VIDEOS else "audio" if suffix in AUDIO else "image")
                 if full:
                     recent.append(row)
                 elif len(recent) < 250:

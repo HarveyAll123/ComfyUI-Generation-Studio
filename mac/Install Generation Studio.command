@@ -21,7 +21,7 @@ if [ "${version%%.*}" -lt 13 ]; then
   stop "This build needs macOS 13 or newer for the native interface. Update macOS in System Settings → General → Software Update and run this installer again."
 fi
 src="../local_generation_studio"
-for f in "$src/__init__.py" "$src/device_info.py" "$src/creations.py" "$src/workers.py" "$src/web/index.html" "$src/web/studio.mjs" "$src/web/graph.mjs" "$src/web/history.mjs" "$src/web/queue.mjs" "$src/web/capacity.mjs" "$src/web/workspace.css" Info.plist GenerationStudio.icns main.swift; do
+for f in "$src/__init__.py" "$src/device_info.py" "$src/creations.py" "$src/workers.py" "$src/assistant_runtime.py" "$src/remote.py" "$src/timeline.py" "$src/web/index.html" "$src/web/studio.mjs" "$src/web/graph.mjs" "$src/web/history.mjs" "$src/web/queue.mjs" "$src/web/capacity.mjs" "$src/web/workspace.css" Info.plist GenerationStudio.icns main.swift; do
   [ -f "$f" ] || stop "The package is incomplete. Extract the entire ZIP together, keep the mac folder next to local_generation_studio, and run this installer again."
 done
 check_tools() {

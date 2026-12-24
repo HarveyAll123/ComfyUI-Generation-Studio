@@ -1,14 +1,17 @@
-import {resolveDraft,draftSettings} from './drafts.mjs?v=6d020732a888';
-import {restoreMedia} from './reuse-media.mjs?v=6e5ec5f51898';
-import {syncMentionHighlights} from './mentions.mjs?v=1caf5cb9cfd1';
-import {editSize,editPresets,editRatios,editCapabilities,largeImage} from './edit-size.mjs?v=9c77dc9293fb';
-import {models,names,modes,ratios,resolveAuto,frameCount,dimensions,steps,issue,guideMode,active,soundOut} from './graph.mjs?v=032cfa629122';
-import {library,bridge} from './library.mjs?v=8ab975130873';
-import {el,btn,$,icon,check,error,toast,select,badge,ideas} from './ui.mjs?v=d8f9f7132bf8';
-import {mediaTools} from './media.mjs?v=b0ef06966a0c';
-import {historyPanel,label} from './history.mjs?v=36b4d3ca13ad';
-import {queue,view,storage,recentFiles} from './queue.mjs?v=5ba6cd16bfa7';
-import {completionNotices} from './notifications.mjs?v=14fc43609645';
+import {bindMedia} from './media-clipboard.mjs?v=686f753d7084';
+import {installEditorTagHover} from './chat-hover.mjs?v=f8665b6fe288';
+import {mountSuite} from './suite.mjs?v=c2cd50a566de';
+import {resolveDraft,draftSettings} from './drafts.mjs?v=d120b337429a';
+import {restoreMedia,getType} from './reuse-media.mjs?v=6e5ec5f51898';
+import {syncMentionHighlights} from './mentions.mjs?v=1d9ce1fb3f34';
+import {editSize,editPresets,editRatios,editCapabilities,largeImage} from './edit-size.mjs?v=b179717573b6';
+import {models,names,modes,ratios,resolveAuto,frameCount,dimensions,steps,issue,guideMode,active,soundOut} from './graph.mjs?v=4f94a6e5f303';
+import {library,bridge} from './library.mjs?v=00b7712f7c17';
+import {el,btn,$,icon,check,error,toast,select,badge,ideas} from './ui.mjs?v=dbe7632316be';
+import {mediaTools} from './media.mjs?v=0b8cbd09fdc5';
+import {historyPanel,label} from './history.mjs?v=6c6b6186e9d8';
+import {queue,view,storage,recentFiles} from './queue.mjs?v=f306ddc016c0';
+import {completionNotices} from './notifications.mjs?v=8e2c721a4897';
 
 const embedded=window.parent!==window;
 const fullscreen=$('fullscreen');
@@ -42,8 +45,12 @@ const states=new Map(), lastMode={image:'text',video:'text'}, lastModel={image:'
 let s,idea=0,preview,previewKind,inventory={ready:[],entries:[],hw:{}},audioPref=true;
 const media=mediaTools(()=>s,refresh,zoom,updateAuto);
 let privacy=!!storage.get('privacy',false),concealed=privacy||!!storage.get('hideResult',false);
+installEditorTagHover($('creator'),()=>s,()=>privacy);
 let selectedResult=null;
-const notices=completionNotices(openCompletion);
+const alertSounds=$('alertSounds');
+alertSounds.checked=storage.get('alertSounds',true);
+alertSounds.onchange=()=>storage.set('alertSounds',alertSounds.checked);
+const notices=completionNotices(openCompletion,()=>alertSounds.checked);
 const supported=(kind,mode)=>inventory.ready.filter(p=>p.kind===kind&&(!mode||p.modes.includes(mode)));
 const entry=(kind,id)=>supported(kind).find(p=>p.id===id);
 function adopt(data,initial){
@@ -83,7 +90,7 @@ function choose(kind,mode,model){
   if(s.model!==model){
     if(s.guides.length&&!p.guides)toast('Timeline guides stay in MiniMax. This model will skip them.');
     if(s.kind==='image'){
-      s.prompt=s.prompt.replace(/<(?:Picture |image)(\d+)>/g,(_,i)=>p.tag==='qwen'?'<image'+i+'>':p.tag==='image'?'image'+i:p.tag==='source'?'the source':'<Picture '+i+'>');
+      s.prompt=s.prompt.replace(/<(?:Picture |image)(\d+)>/g,(_,i)=>p.tag==='ming'?'@Image-'+i:p.tag==='qwen'?'<image'+i+'>':p.tag==='image'?'image'+i:p.tag==='source'?'the source':'<Picture '+i+'>');
     }
     s.model=model;
   }
@@ -116,8 +123,8 @@ function refresh(){
   Object.assign(s,resolveAuto(s));
   error();
   const video=s.kind==='video',h3=s.model==='h3',edit=s.mode==='edit';
-  for(const b of document.querySelectorAll('button[data-kind]'))press(b,b.dataset.kind===s.kind);
-  $('model').replaceChildren(...supported(s.kind).map(p=>new Option(p.name+'  ·  '+(p.stepCount?p.stepCount+' steps':'Quality'),p.id)));
+  for(const b of document.querySelectorAll('button[data-kind]'))press(b,!$('creator').hidden&&b.dataset.kind===s.kind);
+  $('model').replaceChildren(...supported(s.kind).map(p=>new Option(p.name+'  ·  '+(p.stepOptions?p.stepOptions.join('/')+' steps':p.stepCount?p.stepCount+' steps':'Quality'),p.id)));
   $('model').value=s.model;
   $('modelName').textContent=names[s.kind][s.model];badge(s.model);
   $('modelTag').textContent=s.profile.build?(video?'Video':'Image'):steps(s)<=8?'Fast':'Quality';
@@ -164,7 +171,8 @@ function settings(){
       setting('Duration','duration',[['auto','Auto · '+auto.seconds+' s'],...s.profile.seconds.map(n=>[n,n+' second'+(n===1?'':'s')])],
         s.autoDuration?'auto':s.seconds,v=>{s.autoDuration=v==='auto';if(!s.autoDuration)s.seconds=+v},s.autoDuration?'spark':'clock');
       $('duration').title='Auto uses the prompt, then the longest reference clip. Current suggestion from '+auto.durationSource.toLowerCase()+'.';
-      setting('Resolution','res',[[0,'Native'],[1,'Draft']],+s.draft,v=>s.draft=!!+v,'image',!h3);
+      setting('Resolution','res',[[0,'Native'],[1,'Draft']],+s.draft,v=>s.draft=!!+v,'image',!h3&&!s.profile.stepOptions);
+      if(s.model==='hyperflow')setting('Quality','quality',[[4,'Quick · 4'],[6,'Balanced · 6'],[8,'Fine · 8']],steps(s),v=>s.flashSteps=+v,'layers');
       if(h3)setting('Quality','quality',[[16,'Quick · 16'],[25,'Balanced · 25'],[50,'Fine · 50']],s.steps,v=>s.steps=+v,'layers');
     }else{
       const sizes=s.profile.maxPixels===512?[512]:(h3?[1024,2048,3072,4096]:[1024,1536,2048]).filter(n=>n<=s.profile.maxPixels);
@@ -237,7 +245,7 @@ function editSettings(area,setting){
     if(plan.warning||plan.caps.reason)notes.push(plan.warning||plan.caps.reason);
     else{
       if(custom)notes.push('Width and height round to the nearest 32 px.');
-      if(plan.cropped)notes.push('The source will be center-cropped to fit.'+(s.refs.length>1?' Other references keep their shape.':''));
+      if(plan.cropped)notes.push('The source will be center-cropped to fit.'+(s.refs.length>1?(s.model==='ming'?' Ming fits all references to this canvas.':' Other references keep their shape.'):''));
       else if(!plan.native&&(custom||plan.ratio!=='source')&&!plan.scaleSource)notes.push('The model uses the full source image.');
       else if(!custom&&plan.native)notes.push(s.autoRatio?'Auto follows the prompt, then the first image.':'The first image sets the shape and size.');
       else if(!custom&&plan.ratio==='source')notes.push('The first image sets the shape.');
@@ -328,10 +336,14 @@ function displayMedia(url,kind,art=false){
   else{x.controls=true;x.preload='metadata';x.playsInline=true}
   x.src=url;return x;
 }
-function zoom(url,kind){
+function zoom(url,kind,source,cut){
   pause();const x=displayMedia(url,kind);$('zoom').querySelector('div').replaceChildren(x);$('zoom').showModal();
+  if(source||url.startsWith('/api/view?')){
+    bindMedia(x,source||{url},cut?()=>{$('zoom').close();cut()}:undefined);
+    x.focus({preventScroll:true});
+  }
 }
-function pause(){for(const a of document.querySelectorAll('video,audio'))a.pause()}
+function pause(){for(const a of document.querySelectorAll('#creator video,#creator audio,dialog video,dialog audio'))a.pause()}
 $('zoom').querySelector('button').onclick=()=>$('zoom').close();
 $('zoom').onclose=()=>{$('zoom').querySelector('div').replaceChildren()};
 $('expand').onclick=()=>{if(!concealed)zoom(preview,previewKind)};
@@ -383,14 +395,16 @@ $('undoDraft').onclick=()=>{
   choose(origin.kind,origin.mode,origin.model);
   $('prompt').focus();
 };
-async function restoreDraft(recipe,signal){
+async function restoreDraft(recipe,signal,chatRefs){
   const {kind,mode,model,prompt}=recipe;
   if(!entry(kind,model)?.modes.includes(mode)){
     toast('Restore this model in Models, or copy the prompt to an available model.');
     return;
   }
   const origin=s,revision=editorRevision;
-  const restored=await restoreMedia(recipe);
+  const restored=chatRefs?(mode==='frames'
+    ?{refs:[],first:chatRefs[0],last:chatRefs[1]||null,guides:[]}
+    :{refs:chatRefs,first:null,last:null,guides:[]}):await restoreMedia(recipe);
   if(signal.aborted)return;
   if(origin!==s||revision!==editorRevision)return toast('Draft changed while loading. Click Reuse again to replace it.');
   if(!s||!entry(kind,model)?.modes.includes(mode))return toast('Open Models to restore the original model and mode.');
@@ -407,6 +421,7 @@ async function restoreDraft(recipe,signal){
   choose(kind,mode,model);
   $('prompt').focus({preventScroll:true});
   $('prompt').scrollIntoView({block:'center'});
+  return true;
 }
 async function copyPrompt(text,body){
   try{await navigator.clipboard.writeText(text)}
@@ -470,6 +485,7 @@ function resultActions(r){
 function renderResult(r){
   preview=view(r.file);previewKind=r.kind;
   const x=displayMedia(preview,previewKind);
+  bindMedia(x,{url:preview,name:r.file.filename});
   x.onerror=()=>toast('Preview unavailable. Check the original file in the output folder.');
   $('visual').replaceChildren(x);$('shot').classList.add('result');
   return x;
@@ -485,7 +501,7 @@ function paint(){
   stage.classList.toggle('private',privacy);
   stage.classList.toggle('covered',concealed);
   $('privacy').setAttribute('aria-pressed',String(privacy));
-  $('privacy').title=privacy?'Turn off Privacy mode. Previews will stay hidden until you show them.':'Privacy mode · Hide media previews and collapse the Library. Prompts stay visible. (Alt + Shift + H)';
+  $('privacy').title=privacy?'Turn off Privacy mode. Chat attachment previews will return. Results stay covered.':'Privacy mode · Hide media previews and collapse the Library. Prompts stay visible. (Alt + Shift + H)';
   $('privacy').querySelector('span').textContent=privacy?'Privacy on':'Privacy';
   $('shot').hidden=concealed;
   $('cover').hidden=!concealed;
@@ -510,6 +526,7 @@ function setVisibility(master,hide,{save=true,focus=false,shield=false}={}){
   notices.clear();
   if(master!==privacy||shield)history.protect(master);
   privacy=master;concealed=hide;
+  window.dispatchEvent(new CustomEvent('studio-privacy',{detail:privacy||concealed}));
   if(save){
     // A one-result reveal never changes the persistent privacy preference.
     storage.set('hideResult',privacy||concealed);
@@ -527,12 +544,26 @@ function showResult(record,masked=false,generated=false){
   history.update('recent',record,generated&&concealed);
   return mediaElement;
 }
-function generated(record){
+function generated(record,intermediate=false){
+  if(intermediate){
+    if(record.kind==='audio')suite.audioResult(record);
+    else history.update('recent',record,true);
+    return;
+  }
+  if(record.kind==='audio'){suite.audioResult(record);return notices.complete(record,null,false)}
   const mediaElement=showResult(record,false,true);
+  // Chat has its own privacy control. Keep a separately hidden editor covered.
+  if(!privacy&&!mediaElement&&record.sourceId?.startsWith('chat:')){
+    const preview=displayMedia(view(record.file),record.kind);
+    preview.hidden=true;preview.muted=true;document.body.append(preview);
+    return notices.complete(record,preview,false).finally(()=>preview.remove());
+  }
   return notices.complete(record,mediaElement,privacy||concealed);
 }
 function openCompletion(record,wasHidden){
   for(const dialog of document.querySelectorAll('dialog[open]'))dialog.close();
+  if(record.kind==='audio'){suite.open('audio');suite.audioResult(record);return}
+  suite.open('creator');
   if(wasHidden||privacy||concealed){
     concealed=true;
   }
@@ -593,10 +624,52 @@ window.addEventListener('keydown',e=>{if(e.key==='Escape'&&embedded&&!document.q
 $('controls').inert=true;
 if(/Mac/.test(navigator.platform))$('generate').querySelector('kbd').textContent='⌘ ↵';
 const history=historyPanel(selectIdea,showResult,privacy);
-const catalog=library(adopt,choose);
+const catalog=library(adopt,(...args)=>{suite.open('creator');choose(...args)});
 if(concealed){
   selectedResult=recentFiles().find(r=>r.file.subfolder==='H3_Studio'&&['image','video'].includes(r.kind))||null;
   if(selectedResult)history.update('recent',selectedResult);
 }
 setVisibility(privacy,concealed,{save:false});
-queue(()=>s,generated);
+const jobs=queue(()=>s,generated,()=>notices.failed(()=>{
+  if(!$('taskView').open)$('tasks').click();
+}));
+const suite=mountSuite({jobs,notices,openResult:record=>openCompletion(record,false),privacy:()=>privacy,get:()=>s,profiles:()=>inventory.ready,blank:blankState,protected:()=>privacy||concealed,
+  async paste(files){
+    if(!s)throw Error('Choose a model in Models first.');
+    const pictures=files.every(file=>getType(file)==='image');
+    if(s.kind==='image'&&!pictures)throw Error('Paste a picture here. Use Chat or Video Omni for clips.');
+    const slot=document.activeElement?.dataset.slot;
+    if(s.mode==='text'&&slot!=='guides'){
+      const target=s.kind==='image'?'edit':s.profile.modes.includes('omni')?'omni':'frames';
+      if(!s.profile.modes.includes(target))throw Error('Choose a model with reference support first.');
+      if(target==='frames'&&!pictures)throw Error('Choose a video model with Omni support to paste clips.');
+      const previous=s.prompt;
+      choose(s.kind,target,s.model);
+      if(!s.prompt&&previous){$('prompt').value=previous;$('prompt').oninput()}
+    }
+    const state=s;
+    if(slot==='guides'&&guideMode(state))return media.addFiles(state,'guides',files);
+    if(state.mode==='frames'){
+      if(!pictures)throw Error('Paste pictures for keyframes. Use Omni for video or audio.');
+      const slots=(state.profile.last===false?['first']:['first','last']).filter(name=>!state[name]);
+      if(slot==='last'&&slots.length===2&&files.length===1)slots.reverse();
+      if(files.length>slots.length)throw Error('There are not enough empty frame slots. Remove a frame first.');
+      for(const [i,file] of files.entries()){
+        const name=slots[i];
+        if(s!==state||state[name])return;
+        await media.addFiles(state,name,[file]);
+        if(!state[name])return;
+      }
+      return;
+    }
+    if(!['edit','omni'].includes(state.mode))throw Error('Choose Edit image or Omni to paste references.');
+    return media.addFiles(state,'refs',files);
+  },
+  async attach(state,slot,files){
+    error();await media.addFiles(state,slot,files);
+    if(!$('error').hidden)throw Error($('error').textContent);
+  },
+  chatDraft:(recipe,refs)=>restoreDraft(recipe,new AbortController().signal,refs),
+  restore:recipe=>restoreDraft(recipe,new AbortController().signal),
+  prompt:text=>{if(!s)return toast('Choose a model in Models first.');$('prompt').value=text;$('prompt').oninput();$('prompt').focus()}
+});

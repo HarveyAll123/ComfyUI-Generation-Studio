@@ -1,5 +1,5 @@
-import {$,toast} from './ui.mjs?v=d8f9f7132bf8';
-import {bridge} from './library.mjs?v=8ab975130873';
+import {$,toast} from './ui.mjs?v=dbe7632316be';
+import {bridge} from './library.mjs?v=00b7712f7c17';
 
 // Only the host resolves and opens the directory. Paths returned here are for
 // the Copy action and for users of the embedded ComfyUI interface.

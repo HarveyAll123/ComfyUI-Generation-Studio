@@ -1,0 +1,25 @@
+#assistantPanel :is(.as-rich mark.matched-mention,.as-ok):focus-visible,
+#creator #tags button:focus-visible{
+  outline:2px solid #93edb2;outline-offset:3px;border-radius:4px
+}
+#assistantPanel :is(.as-rich mark.matched-mention,.as-ok):hover{
+  background:#73e6a530;color:#acffcb
+}
+.as-tag-hover{
+  position:fixed;z-index:21;pointer-events:none;user-select:none;
+  display:grid;gap:7px;width:max-content;max-width:min(242px,100vw - 16px);
+  padding:7px;border:1px solid #ffffff26;border-radius:14px;
+  background:#222629;color:#eef2f4;box-shadow:0 14px 36px #0007,0 2px 7px #0004
+}
+.as-tag-hover :is(img,video){
+  display:block;width:min(226px,100vw - 32px);height:min(158px,38vh);
+  object-fit:contain;background:#101315;border-radius:8px
+}
+.as-tag-hover .as-tag-name{
+  min-width:0;padding:2px 5px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;
+  font-size:12px;font-weight:520;line-height:1.4
+}
+@media(prefers-reduced-motion:no-preference){
+  .as-tag-hover{animation:as-tag-show .13s ease-out}
+  @keyframes as-tag-show{from{opacity:0;scale:.975}}
+}

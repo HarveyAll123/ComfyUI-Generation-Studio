@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -26,6 +28,86 @@ internal sealed class ReadyWatch : IDisposable {
     public void Dispose(){timer.Dispose();}
 }
 
+// The focused window alone cannot tell whether Studio is covered. Two snapped
+// windows can obscure it together. Measure only when delivering a chat alert.
+internal static class StudioVisibility {
+    const int Prev=3,ExStyle=-20,Transparent=0x20,Layered=0x80000;
+    const int ExtendedBounds=9,Cloaked=14;
+    [StructLayout(LayoutKind.Sequential)]
+    struct Bounds {
+        internal int Left,Top,Right,Bottom;
+        internal Rectangle Rect {get{return Rectangle.FromLTRB(Left,Top,Right,Bottom);}}
+    }
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd,int relation);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd,out Bounds bounds);
+    [DllImport("user32.dll")] static extern int GetWindowLongW(IntPtr hwnd,int index);
+    [DllImport("user32.dll")] static extern bool GetLayeredWindowAttributes(IntPtr hwnd,out uint key,out byte alpha,out uint flags);
+    [DllImport("user32.dll")] static extern int GetWindowRgn(IntPtr hwnd,IntPtr region);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateRectRgn(int left,int top,int right,int bottom);
+    [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr obj);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd,int attribute,out Bounds bounds,int size);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd,int attribute,out int value,int size);
+
+    static bool Hidden(IntPtr hwnd){
+        int state;
+        return !IsWindowVisible(hwnd)||IsIconic(hwnd)||
+            (DwmGetWindowAttribute(hwnd,Cloaked,out state,sizeof(int))==0&&state!=0);
+    }
+    static bool Opaque(IntPtr hwnd){
+        int style=GetWindowLongW(hwnd,ExStyle);
+        if((style&Transparent)!=0)return false;
+        if((style&Layered)==0)return true;
+        uint key,flags;
+        byte alpha;
+        // Unknown per-pixel alpha and color-keyed overlays may leave content visible.
+        return GetLayeredWindowAttributes(hwnd,out key,out alpha,out flags)&&flags==2&&alpha==255;
+    }
+    static IEnumerable<Region> Above(IntPtr studio,Rectangle target,IntPtr ignore){
+        var visited=new HashSet<IntPtr>{studio};
+        for(IntPtr h=GetWindow(studio,Prev);h!=IntPtr.Zero&&visited.Add(h);h=GetWindow(h,Prev)){
+            Bounds outer,frame;
+            if(h==ignore||Hidden(h)||!GetWindowRect(h,out outer)||!outer.Rect.IntersectsWith(target)||!Opaque(h))continue;
+            // DWM's frame omits resize margins and shadows. A custom shape,
+            // if present, is relative to the original outer window rectangle.
+            var rect=DwmGetWindowAttribute(h,ExtendedBounds,out frame,16)==0?frame.Rect:outer.Rect;
+            if(!rect.IntersectsWith(target))continue;
+            using(var region=new Region(rect)){
+                IntPtr shape=CreateRectRgn(0,0,0,0);
+                if(shape!=IntPtr.Zero)try{
+                    int type=GetWindowRgn(h,shape);
+                    if(type==1)continue; // NULLREGION
+                    if(type>1)using(var clip=Region.FromHrgn(shape)){
+                        clip.Translate(outer.Left,outer.Top);
+                        region.Intersect(clip);
+                    }
+                }finally{DeleteObject(shape);}
+                yield return region;
+            }
+        }
+    }
+    internal static bool Covered(Rectangle client,IEnumerable<Rectangle> screens,IEnumerable<Region> above){
+        using(var visible=new Region())
+        using(var unit=new Matrix()){
+            visible.MakeEmpty();
+            foreach(var bounds in screens)visible.Union(bounds);
+            visible.Intersect(client);
+            foreach(var window in above){
+                visible.Exclude(window);
+                if(visible.GetRegionScans(unit).Length==0)return true;
+            }
+            return visible.GetRegionScans(unit).Length==0;
+        }
+    }
+    internal static bool Covered(IntPtr hwnd,Rectangle client,IntPtr ignore){
+        try{
+            return Hidden(hwnd)||Covered(client,Array.ConvertAll(Screen.AllScreens,s=>s.Bounds),Above(hwnd,client,ignore));
+        }catch(ExternalException){}catch(ArgumentException){}
+        return false;
+    }
+}
+
 // An unowned tool window stays visible when Studio is minimized. No shell notification
 // history, file paths, or on-disk thumbnail cache are involved.
 internal sealed class ReadyPopup : Form {
@@ -33,11 +115,12 @@ internal sealed class ReadyPopup : Form {
     readonly Timer expiry=new Timer();
     readonly Bitmap thumbnail;
     readonly float scale;
-    readonly string heading;
+    readonly string heading,kind,action;
     readonly Rectangle dismiss;
     readonly string token;
     bool hover;
     internal event Action<string> OpenResult;
+    internal event Action<string> ChatShown;
 
     internal static ReadyPopup Parse(string message,Rectangle area,int dpi,bool background=false){
         if(message==null||message.Length>MaxEncoded+68||!message.StartsWith("studio:ready:",StringComparison.Ordinal))return null;
@@ -46,7 +129,13 @@ internal sealed class ReadyPopup : Form {
         // Only these ASCII characters can reach the click event sent back to the page.
         foreach(char c in fields[2])
             if(!(c>='a'&&c<='z'||c>='A'&&c<='Z'||c>='0'&&c<='9'||c=='-'))return null;
-        if(fields[3]!="image"&&fields[3]!="video")return null;
+        switch(fields[3]){
+            case "image":case "video":break;
+            case "audio":case "failed":case "chat":case "chatfailed":
+                if(fields[4].Length!=0)return null;
+                break;
+            default:return null;
+        }
         return new ReadyPopup(fields[2],fields[3],fields[4],area,dpi,background);
     }
 
@@ -68,9 +157,12 @@ internal sealed class ReadyPopup : Form {
 
     ReadyPopup(string id,string kind,string data,Rectangle area,int dpi,bool background){
         token=id;
-        heading=kind=="video"?"Video ready":"Image ready";
+        this.kind=kind;
+        heading=kind=="failed"?"Generation failed":kind=="chatfailed"?"Chat failed":kind=="chat"?"Chat reply ready":
+            kind=="audio"?"Audio ready":kind=="video"?"Video ready":"Image ready";
+        action=kind=="failed"?"Open queue":(kind=="chat"||kind=="chatfailed")?"Open Chat":null;
         Text=AccessibleName=Studio.AppTitle+" · "+heading;
-        AccessibleDescription="Click to open Studio. Click the X to dismiss.";
+        AccessibleDescription=(action??"Open Studio")+". Click the X to dismiss.";
         FormBorderStyle=FormBorderStyle.None;
         StartPosition=FormStartPosition.Manual;
         ShowInTaskbar=false;ShowIcon=false;TopMost=true;
@@ -95,7 +187,13 @@ internal sealed class ReadyPopup : Form {
             return p;
         }
     }
-    protected override void OnShown(EventArgs e){base.OnShown(e);expiry.Start();}
+    protected override void OnShown(EventArgs e){
+        base.OnShown(e);
+        if(IsDisposed)return;
+        expiry.Start();
+        var shown=ChatShown;
+        if(kind=="chat"&&shown!=null)shown(token);
+    }
     protected override void Dispose(bool disposing){
         if(disposing){expiry.Dispose();if(thumbnail!=null)thumbnail.Dispose();}
         base.Dispose(disposing);
@@ -143,13 +241,23 @@ internal sealed class ReadyPopup : Form {
         if(thumbnail==null)g.TranslateTransform(42,42);
         else{g.TranslateTransform(65,63);g.ScaleTransform(.55f,.55f);}
         using(var edge=new SolidBrush(BackColor))g.FillEllipse(edge,-24,-24,48,48);
-        using(var green=new SolidBrush(Color.FromArgb(139,236,148)))g.FillEllipse(green,-20,-20,40,40);
-        using(var check=new Pen(BackColor,3.5f){StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round})
-            g.DrawLines(check,new[]{new Point(-8,0),new Point(-2,6),new Point(9,-6)});
+        bool failed=kind=="failed"||kind=="chatfailed";
+        var color=failed?Color.FromArgb(255,113,123):kind=="chat"?Color.FromArgb(208,250,101):Color.FromArgb(139,236,148);
+        using(var dot=new SolidBrush(color))g.FillEllipse(dot,-20,-20,40,40);
+        using(var pen=new Pen(BackColor,kind=="chat"?2.1f:3.5f){StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round}){
+            if(failed){
+                g.DrawLine(pen,-7,-7,7,7);g.DrawLine(pen,-7,7,7,-7);
+            }else if(kind=="chat"){
+                g.DrawPolygon(pen,new[]{new Point(-10,-8),new Point(10,-8),new Point(10,6),
+                    new Point(-3,6),new Point(-9,11),new Point(-9,6),new Point(-10,6)});
+                g.DrawLine(pen,-5,-3,5,-3);g.DrawLine(pen,-5,1,2,1);
+            }else g.DrawLines(pen,new[]{new Point(-8,0),new Point(-2,6),new Point(9,-6)});
+        }
         g.Restore(badge);
         using(var label=new Font("Segoe UI",13,FontStyle.Regular,GraphicsUnit.Pixel))
-        using(var muted=new SolidBrush(Color.FromArgb(178,184,195)))g.DrawString(Studio.AppTitle,label,muted,83,18);
-        using(var title=new Font("Segoe UI",17,FontStyle.Bold,GraphicsUnit.Pixel))g.DrawString(heading,title,Brushes.White,82,38);
+        using(var muted=new SolidBrush(Color.FromArgb(178,184,195)))g.DrawString(action??Studio.AppTitle,label,muted,83,action==null?18:45);
+        using(var title=new Font("Segoe UI",action==null?17:16,FontStyle.Bold,GraphicsUnit.Pixel))
+            g.DrawString(heading,title,Brushes.White,82,action==null?38:19);
         if(hover)using(var fill=new SolidBrush(Color.FromArgb(51,54,61)))g.FillEllipse(fill,248,26,32,32);
         using(var cross=new Pen(hover?Color.White:Color.FromArgb(180,186,197),1.7f){StartCap=LineCap.Round,EndCap=LineCap.Round}){
             g.DrawLine(cross,259,37,269,47);

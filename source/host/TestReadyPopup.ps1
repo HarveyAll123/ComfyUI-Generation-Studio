@@ -87,6 +87,51 @@ static class Studio {
             Check(p.IsDisposed&&received==(dismiss?null:"Az-6"),"Incorrect click or dismiss");
         }
     }
+    static void Coverage(){
+        var monitors=new[]{area,new Rectangle(-1280,0,1280,800)};
+        var client=new Rectangle(-400,100,800,460);
+        using(var left=new Region(new Rectangle(-500,0,500,600)))
+        using(var right=new Region(new Rectangle(0,0,600,600)))
+        using(var single=new Region(new Rectangle(-410,20,900,600))){
+            Check(!StudioVisibility.Covered(client,monitors,new Region[0]),"Unobstructed studio");
+            Check(!StudioVisibility.Covered(client,monitors,new[]{left}),"A partially covered client should stay quiet");
+            Check(StudioVisibility.Covered(client,monitors,new[]{single}),"Single covering window");
+            Check(StudioVisibility.Covered(client,monitors,new[]{left,right}),"Multiple covering windows");
+            right.Exclude(new Rectangle(130,200,1,20));
+            Check(!StudioVisibility.Covered(client,monitors,new[]{left,right}),"A gap between windows is visible");
+            Check(StudioVisibility.Covered(new Rectangle(-100,100,200,100),new[]{area},new[]{right}),"Off-screen edge");
+        }
+    }
+    static void Notice(string kind,string label,string action){
+        string message="studio:ready:Bg:"+kind+":";
+        Check(ReadyPopup.Parse(message+Red(144),area,96)==null,"Private notification must reject media");
+        using(var p=ReadyPopup.Parse(message,area,144,true)){
+            Check(p!=null&&!p.Visible&&p.Text.EndsWith(label),"Wrong notification title");
+            Check(p.AccessibleDescription.StartsWith(action),"Wrong notification action");
+            string shown=null;
+            p.ChatShown+=token=>shown=token;
+            Check(shown==null,"No event before display");
+            Invoke(p,"OnShown",EventArgs.Empty);
+            Check(shown==(kind=="chat"?"Bg":null),"Only chat replies should fire a chat alert");
+            using(var frame=new Bitmap(p.Width,p.Height))
+            using(var g=Graphics.FromImage(frame)){
+                Invoke(p,"OnPaint",new PaintEventArgs(g,p.ClientRectangle));
+                var pixel=frame.GetPixel(63,44);
+                if(kind=="failed"||kind=="chatfailed"){
+                    Check(pixel.R>230&&pixel.G<130,"Missing red failure badge");
+                    Check(frame.GetPixel(63,63).R<60&&frame.GetPixel(55,55).R<60&&frame.GetPixel(70,55).R<60,"Missing failure cross");
+                }
+                if(kind=="chat"){
+                    Check(pixel.G>230&&pixel.R>180,"Missing Chat badge");
+                    Check(frame.GetPixel(63,51).R<60&&frame.GetPixel(48,62).R<60,"Missing Chat bubble");
+                }
+            }
+            string received=null;
+            p.OpenResult+=token=>received=token;
+            Invoke(p,"OnMouseClick",new MouseEventArgs(MouseButtons.Left,1,120,50,0));
+            Check(p.IsDisposed&&received=="Bg","Notification did not activate");
+        }
+    }
     [STAThread] static int Main(){
         try{
             foreach(var bad in new[]{null,"","studio:ready::image:","studio:ready:x':image:","studio:ready:x\n:image:",
@@ -101,8 +146,13 @@ static class Studio {
             Test(Red(513),96,false,true);
             using(var p=ReadyPopup.Parse("studio:ready:"+new string('Z',48)+":image:",area,96))
                 Check(p!=null,"Maximum token length");
+            Coverage();
+            Notice("failed","Generation failed","Open queue");
+            Notice("chatfailed","Chat failed","Open Chat");
+            Notice("chat","Chat reply ready","Open Chat");
+            Notice("audio","Audio ready","Open Studio");
             Background();
-            Console.WriteLine("Passed rendering, JPEG and message limits, click, dismiss, background polling, expiry and DPI.");
+            Console.WriteLine("Passed coverage, generation and chat failures, chat alert, audio, rendering, JPEG and message limits, click, dismiss, background polling, expiry and DPI.");
             return 0;
         }catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
     }

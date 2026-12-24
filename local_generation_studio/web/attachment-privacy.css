@@ -52,7 +52,7 @@
 }
 
 
-#mentions{
+:is(#mentions,#chatMentions){
   position:fixed;z-index:20;width:min(316px,calc(100vw - 20px));padding:5px;
   background:#222427;border:1px solid #ffffff25;border-radius:15px;
   box-shadow:0 10px 32px #0007,0 1px 3px #0004;overflow:hidden
@@ -107,6 +107,6 @@
   #prompt[aria-invalid=true]{outline:1px dashed Highlight;outline-offset:-2px}
 }
 @media(prefers-reduced-motion:no-preference){
-  #mentions{animation:mention-open .14s ease-out}
+  :is(#mentions,#chatMentions){animation:mention-open .14s ease-out}
   @keyframes mention-open{from{opacity:0;transform:translateY(4px)}}
 }

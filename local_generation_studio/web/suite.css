@@ -1,0 +1,18 @@
+.studioSpace{height:calc(100dvh - 72px);overflow:auto;isolation:isolate;background:var(--base)}
+body>header nav.segment{position:static;transform:none;flex:none;gap:2px}
+body>header nav.segment button{padding:0 clamp(10px,1.12vw,24px);min-width:0;gap:7px;font-size:13px}
+body>header .right{gap:9px;flex:none}
+body>header .right #workspaceCount{color:var(--lime)}
+body>header .right #gpu{margin-right:6px}
+body>header nav button[aria-pressed=true] i{color:var(--lime)}
+body>header nav button[data-space=assistant]{margin-left:7px}
+body>header nav button[data-space=assistant]:not(.active){color:#d8e8b9}
+.row.controlsBar{flex-wrap:wrap}
+@media(max-height:780px){.studioSpace{height:calc(100dvh - 60px)}}
+@media(max-width:1430px){body>header{padding-inline:18px;gap:10px}body>header .brand span,body>header #gpu{display:none}}
+@media(max-width:1190px){body>header .right button{padding-inline:9px}body>header #library span,body>header #back span{display:none}body>header nav.segment button{padding-inline:10px}}
+@media(max-width:970px){body>header .brand strong,body>header nav.segment button i,body>header #privacy span{display:none}}
+@media(max-width:760px){body>header{height:auto;padding:8px 12px;flex-wrap:wrap}body>header .brand strong{display:block}body>header nav.segment{order:3;flex:1 0 100%;max-width:100%;overflow-x:auto}body>header nav.segment button{padding-inline:5px;flex:1;font-size:12px;min-width:max-content}body>header .right{gap:4px}body>header .right button{padding:7px}.studioSpace{height:calc(100dvh - 106px)}}
+@media(max-width:415px){body>header .brand strong{display:none}}
+@media(prefers-reduced-motion:no-preference){.studioSpace:not([hidden]){animation:enterStudio .24s ease-out}@keyframes enterStudio{from{opacity:.4;transform:translateY(5px)}}}
+[data-studio-media]:focus{outline:2px solid var(--lime);outline-offset:-2px}

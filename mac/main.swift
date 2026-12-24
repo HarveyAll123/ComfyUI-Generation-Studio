@@ -129,6 +129,8 @@ final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
         window.center()
         window.setFrameAutosaveName("GenerationStudioMain")
         let config = WKWebViewConfiguration()
+        // Permit short local alert clips after background jobs finish.
+        config.mediaTypesRequiringUserActionForPlayback = .video
         config.userContentController.add(self, name: "studio")
         let host = window.contentView!
         view = WKWebView(frame: host.bounds, configuration: config)
@@ -513,9 +515,12 @@ final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
     func windowDidFailToEnterFullScreen(_ window: NSWindow) { reportFullscreen() }
     func windowDidFailToExitFullScreen(_ window: NSWindow) { reportFullscreen() }
 
-    private var inBackground: Bool {
-        window.isMiniaturized || !NSApp.isActive || !window.occlusionState.contains(.visible)
+    // Losing focus while the window is still visible does not warrant a Chat alert.
+    private var windowHidden: Bool {
+        window.isMiniaturized || NSApp.isHidden || !window.isVisible || !window.occlusionState.contains(.visible)
     }
+
+    private var inBackground: Bool { windowHidden || !NSApp.isActive }
 
     private func watchReady(_ active: Bool) {
         guard active else {
@@ -572,20 +577,33 @@ final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
 
     private func showReady(_ command: String) {
         guard command.utf8.count <= 180068 else { return }
-        // Restored jobs may complete before the desktop window finishes loading.
-        if view.isHidden { pendingNotice = command; return }
-        guard let screen = window.screen ?? NSScreen.main else { return }
         let fields = command.split(separator: ":", maxSplits: 4, omittingEmptySubsequences: false)
         guard fields.count == 5, (1...48).contains(fields[2].utf8.count),
               fields[2].utf8.allSatisfy({ byte in
                   (65...90).contains(byte) || (97...122).contains(byte) ||
                   (48...57).contains(byte) || byte == 45
               }),
-              fields[3] == "image" || fields[3] == "video", fields[4].utf8.count <= 180000 else { return }
+              fields[4].utf8.count <= 180000 else { return }
+        let text: String
+        let action: String?
+        switch fields[3] {
+        case "image": text = "Image ready"; action = nil
+        case "video": text = "Video ready"; action = nil
+        case "audio": text = "Audio ready"; action = nil
+        case "failed": text = "Generation failed"; action = "Open queue"
+        case "chatfailed": text = "Chat failed"; action = "Open Chat"
+        case "chat": text = "Chat reply ready"; action = "Open Chat"
+        default: return
+        }
+        guard action == nil || fields[4].isEmpty else { return }
+        guard fields[3] != "chat" || windowHidden else { return }
+        // Restored jobs may complete before the desktop window finishes loading.
+        if view.isHidden { pendingNotice = command; return }
+        guard let screen = window.screen ?? NSScreen.main else { return }
         let image = fields[4].isEmpty ? nil : readyThumbnail(fields[4])
         guard fields[4].isEmpty || image != nil else { return }
         clearReady()
-        let width: CGFloat = image == nil ? 228 : 276
+        let width: CGFloat = action == nil ? (image == nil ? 228 : 276) : 264
         let area = screen.visibleFrame
         let frame = NSRect(x: area.maxX - width - 20, y: area.minY + 20, width: width, height: 76)
         let popup = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
@@ -613,21 +631,37 @@ final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
             preview.layer?.masksToBounds = true
             host.addSubview(preview)
         }
-        let text = fields[3] == "image" ? "Image ready" : "Video ready"
-        let check = NSTextField(labelWithString: "✓")
-        check.font = .systemFont(ofSize: 20, weight: .bold)
-        check.textColor = NSColor(calibratedRed: 0.8, green: 0.97, blue: 0.45, alpha: 1)
-        check.frame = NSRect(x: width - 208, y: 25, width: 26, height: 26)
-        host.addSubview(check)
+        let accent = NSColor(calibratedRed: 0.8, green: 0.97, blue: 0.45, alpha: 1)
+        let left: CGFloat = image == nil ? 20 : 68
+        if fields[3] == "chat" {
+            let message = NSImageView(frame: NSRect(x: left, y: 26, width: 23, height: 24))
+            message.image = NSImage(systemSymbolName: "message.fill", accessibilityDescription: nil)
+            message.contentTintColor = accent
+            host.addSubview(message)
+        } else {
+            let failed = fields[3] == "failed" || fields[3] == "chatfailed"
+            let check = NSTextField(labelWithString: failed ? "✕" : "✓")
+            check.font = .systemFont(ofSize: 20, weight: .bold)
+            check.textColor = failed ? NSColor.systemRed : accent
+            check.frame = NSRect(x: left, y: 25, width: 26, height: 26)
+            host.addSubview(check)
+        }
         let title = NSTextField(labelWithString: text)
         title.font = .systemFont(ofSize: 15, weight: .semibold)
         title.textColor = .white
-        title.frame = NSRect(x: width - 178, y: 27, width: 130, height: 21)
+        title.frame = NSRect(x: left + 30, y: action == nil ? 27 : 36, width: width - left - 78, height: 21)
         host.addSubview(title)
+        if let action = action {
+            let subtitle = NSTextField(labelWithString: action)
+            subtitle.font = .systemFont(ofSize: 12)
+            subtitle.textColor = .lightGray
+            subtitle.frame = NSRect(x: left + 30, y: 17, width: width - left - 78, height: 18)
+            host.addSubview(subtitle)
+        }
         let open = ReadyButton(frame: NSRect(x: 0, y: 0, width: width - 44, height: 76))
         open.isBordered = false
         open.title = ""
-        open.setAccessibilityLabel(text)
+        open.setAccessibilityLabel(text + (action.map { ". " + $0 } ?? ""))
         open.target = self
         open.action = #selector(openReady)
         host.addSubview(open)
@@ -642,6 +676,10 @@ final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
         readyToken = String(fields[2])
         readyPanel = popup
         popup.orderFrontRegardless()
+        if fields[3] == "chat", popup.isVisible {
+            view.evaluateJavaScript("window.dispatchEvent(new CustomEvent('studio-chat-alert',{detail:'\(fields[2])'}))",
+                                    completionHandler: nil)
+        }
         let timer = Timer(timeInterval: inBackground ? 15 : 7, target: self, selector: #selector(readyExpired(_:)),
                           userInfo: nil, repeats: false)
         readyTimer = timer
@@ -661,7 +699,8 @@ final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
         case "studio:fullscreen":
             if !view.isHidden { window.toggleFullScreen(nil) }
         case "studio:ready-support":
-            view.evaluateJavaScript("window.dispatchEvent(new Event('studio-ready-supported'))", completionHandler: nil)
+            view.evaluateJavaScript("window.dispatchEvent(new Event('studio-ready-extended'));" +
+                                    "window.dispatchEvent(new Event('studio-ready-supported'))", completionHandler: nil)
         case "studio:library-support":
             view.evaluateJavaScript("window.dispatchEvent(new Event('studio-library-supported'))", completionHandler: nil)
         case "studio:watch-ready": watchReady(true)

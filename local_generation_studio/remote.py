@@ -1,0 +1,759 @@
+"""Opt-in, separate HTTPS companion for trusted phones. No remote ComfyUI routes."""
+import asyncio
+import base64
+import datetime
+from fractions import Fraction
+import hashlib
+import io
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import ssl
+import stat
+import tempfile
+import time
+from urllib.parse import urlsplit
+
+from aiohttp import web
+
+PORT = 8643
+MAX_UPLOAD = 24 * 1024 ** 2
+NETWORKS = tuple(ipaddress.ip_network(net) for net in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"))
+COOKIE = "__Host-studio-remote"
+STATIC = Path(__file__).parent / "web"
+PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#101113"><title>Studio Remote</title>
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/icon-192.png">
+<link rel="stylesheet" href="/remote.css"></head>
+<body class="sr-mobile"><div id="studioPhone"></div>
+<script type="module" src="/remote.mjs"></script></body></html>"""
+WORKER = """self.addEventListener('notificationclick',event=>{
+  event.notification.close();
+  event.waitUntil((async()=>{
+    const windows=await self.clients.matchAll({type:'window',includeUncontrolled:true});
+    if(windows.length)return windows[0].focus();
+    return self.clients.openWindow('/');
+  })());
+});"""
+
+
+def _require(condition, status=web.HTTPBadRequest):
+    if not condition:
+        raise status()
+
+
+def _allowed(address):
+    try:
+        ip = ipaddress.ip_address(address)
+        return any(ip in net for net in NETWORKS)
+    except ValueError:
+        return False
+
+
+def _interfaces():
+    import psutil
+    return [{"name": name, "ip": addr.address} for name, addresses in psutil.net_if_addrs().items()
+            for addr in addresses if _allowed(addr.address)]
+
+
+def _local(request):
+    # Custom header and exact loopback origin protect desktop controls from other sites.
+    url = urlsplit(request.headers.get("Origin", ""))
+    return (request.remote in {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
+            and request.headers.get("X-Studio-Remote") == "1"
+            and url.scheme in ("http", "https") and url.hostname in ("127.0.0.1", "localhost", "::1")
+            and url.netloc == request.host)
+
+
+def _plain(path, predicate):
+    info = os.lstat(path)
+    return predicate(info.st_mode) and not getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+
+
+def _base():
+    import folder_paths
+    build = hashlib.sha256(os.fsencode(os.path.realpath(folder_paths.get_user_directory()))).hexdigest()[:16]
+    return Path.home() / (".generation-studio-remote-" + build)
+
+
+def _store(path, raw):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _require(_plain(path.parent, stat.S_ISDIR))
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        tmp = Path(f.name)
+        f.write(raw)
+    try:
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _tls(root, host):
+    # Keep a per-address local identity. The phone displays the same URL after restart.
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    path = root / ("local-" + host + ".pem")
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = x509.load_pem_x509_certificate(path.read_bytes()) if path.exists() else None
+    if cert is not None and not hasattr(cert,"not_valid_after_utc"):
+        raise ImportError("Upgrade cryptography to 42 or newer")
+    if cert is None or cert.not_valid_after_utc <= now:
+        key = ec.generate_private_key(ec.SECP256R1())
+        name = x509.Name([x509.NameAttribute(x509.oid.NameOID.COMMON_NAME, "Studio Remote")])
+        cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+                .public_key(key.public_key()).serial_number(x509.random_serial_number())
+                .not_valid_before(now - datetime.timedelta(minutes=5))
+                .not_valid_after(now + datetime.timedelta(days=365))
+                .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address(host))]), False)
+                .sign(key, hashes.SHA256()))
+        _store(path, cert.public_bytes(serialization.Encoding.PEM) + key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(path)
+    return ctx, cert.fingerprint(hashes.SHA256()).hex(":").upper()
+
+
+def _qr(value):
+    try:
+        try:
+            import qrcode
+            stream = io.BytesIO()
+            qrcode.make(value).save(stream, format="PNG")
+            data = stream.getvalue()
+        except ImportError:
+            import cv2
+            matrix = cv2.QRCodeEncoder_create().encode(value)
+            matrix = cv2.copyMakeBorder(matrix, 4, 4, 4, 4, cv2.BORDER_CONSTANT, value=255)
+            data = cv2.imencode(".png", cv2.resize(matrix, None, fx=6, fy=6, interpolation=cv2.INTER_NEAREST))[1]
+        return "data:image/png;base64," + base64.b64encode(data).decode("ascii")
+    except Exception:
+        return ""  # The URL and manual pairing code are always available.
+
+
+def _reference(raw, mime):
+    if mime in ("image/png", "image/jpeg", "image/webp"):
+        from PIL import Image
+        with Image.open(io.BytesIO(raw), formats=("JPEG", "PNG", "WEBP")) as image:
+            width, height = image.size
+            _require(width * height <= 16_777_216 and not getattr(image, "is_animated", False))
+            ext = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp"}[image.format]
+            image.verify()
+        return ext, dict(type="image", width=width, height=height)
+    if mime in ("audio/wav", "audio/x-wav", "audio/wave"):
+        import wave
+        with wave.open(io.BytesIO(raw)) as sound:
+            _require(sound.getframerate() > 0 and 0 < sound.getnchannels() <= 2)
+            duration = sound.getnframes() / sound.getframerate()
+            _require(2 <= duration <= 15)
+        return "wav", dict(type="audio", duration=duration)
+    _require(mime == "video/mp4" and raw[4:8] == b"ftyp")
+    import av
+    with av.open(io.BytesIO(raw), format="mov", options={"enable_drefs": "0", "use_absolute_path": "0"}) as video:
+        _require(len(video.streams.video) == 1 and video.duration)
+        stream = video.streams.video[0]
+        duration = video.duration / 1_000_000
+        _require(2 <= duration <= 15 and stream.codec_context.name == "h264"
+                 and 0 < stream.width * stream.height <= 2_100_000 and 0 < stream.frames <= 480)
+        return "mp4", dict(type="video", width=stream.width, height=stream.height,
+                           duration=duration, sound=False)
+
+
+def _folder(folder, create=False):
+    root = Path(folder)
+    _require(_plain(root, stat.S_ISDIR), web.HTTPForbidden)
+    path = root / "H3_Studio"
+    if create:
+        path.mkdir(exist_ok=True)
+    _require(_plain(path, stat.S_ISDIR), web.HTTPForbidden)
+    return path
+
+
+def _save_upload(folder, raw, mime):
+    ext, ref = _reference(raw, mime)
+    name = "phone-" + secrets.token_hex(16) + "." + ext
+    dest = _folder(folder, True) / name
+    with dest.open("xb") as f:
+        f.write(raw)
+    return dict(ref, name=name, path="H3_Studio/" + name)
+
+
+def _output(folder, file):
+    name = file.get("filename", "")
+    _require(file.get("subfolder") == "H3_Studio" and isinstance(name, str)
+             and re.fullmatch(r"[\w-][\w-]{0,200}\.(png|jpg|jpeg|webp|mp4|webm|mov|wav|flac|mp3|ogg)", name, re.ASCII | re.I),
+             web.HTTPNotFound)
+    path = _folder(folder) / name
+    _require(_plain(path, stat.S_ISREG), web.HTTPNotFound)
+    return path
+
+
+def _digest(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _smaller_copy(path, kind):
+    """A limited, CPU-only export of an existing result. Never replace the original."""
+    out = io.BytesIO()
+    if kind == "image":
+        from PIL import Image, ImageOps
+        with Image.open(path) as picture:
+            _require(picture.width * picture.height <= 24_000_000)
+            picture.thumbnail((1440,1440), Image.Resampling.LANCZOS)
+            ImageOps.exif_transpose(picture).convert("RGB").save(out,format="JPEG",quality=86)
+        return out.getvalue(), "image/jpeg", ".jpg"
+    _require(kind == "video" and path.suffix.lower() == ".mp4")
+    import av
+    with av.open(str(path),format="mov",options={"enable_drefs":"0","use_absolute_path":"0"}) as source:
+        stream = source.streams.video[0]
+        stream.thread_count = 1
+        rate = stream.average_rate or Fraction(24, 1)
+        _require(0 < stream.width * stream.height <= 8_400_000 and 0 < rate <= 60)
+        _require(source.duration and 0 < source.duration <= 31_000_000 and 0 < stream.frames <= 960)
+        sound = source.streams.audio[0] if source.streams.audio else None
+        # Copy existing AAC packets unchanged. Do not silently omit other soundtracks.
+        _require(sound is None or sound.codec_context.name == "aac")
+        with av.open(out,mode="w",format="mp4") as dest:
+            target = dest.add_stream("libx264",rate=rate,options={"crf":"26","preset":"veryfast"})
+            scale = min(1.0, 960 / max(stream.width, stream.height))
+            target.width = max(2,round(stream.width * scale / 2) * 2)
+            target.height = max(2,round(stream.height * scale / 2) * 2)
+            target.pix_fmt = "yuv420p"
+            target.thread_count = 1
+            audio = dest.add_stream_from_template(sound) if sound is not None else None
+            count = 0
+            for packet in source.demux():
+                if packet.stream == stream:
+                    for frame in packet.decode():
+                        _require(count < 960 and out.tell() < 64 * 1024**2)
+                        resized = frame.reformat(width=target.width,height=target.height,format="yuv420p")
+                        resized.pts = count
+                        resized.time_base = 1 / rate
+                        dest.mux(target.encode(resized))
+                        count += 1
+                elif audio is not None and packet.stream == sound and packet.dts is not None:
+                    packet.stream = audio
+                    dest.mux(packet)
+            dest.mux(target.encode(None))
+            _require(count > 0)
+    return out.getvalue(), "video/mp4", ".mp4"
+
+
+def _session(response, token, age):
+    response.set_cookie(COOKIE, token, max_age=age, httponly=True, secure=True, samesite="Strict", path="/")
+    return response
+
+
+def _json(data):
+    return web.json_response(data, headers={"Cache-Control": "no-store"})
+
+
+async def _payload(request):
+    _require(request.content_type == "application/json" and request.content_length is not None
+             and 0 < request.content_length <= 262144)
+    try:
+        value = await request.json()
+    except (ValueError, UnicodeError, RecursionError):
+        raise web.HTTPBadRequest()
+    _require(isinstance(value, dict))
+    return value
+
+
+class Remote:
+    def __init__(self, root):
+        self.root = root
+        path = root / "devices.json"
+        self.settings = json.loads(path.read_bytes()) if path.exists() else {"devices": {}, "host": "", "auto": False}
+        self.runner = None
+        self.setup = asyncio.Lock()
+        self.upload_lock = asyncio.Lock()
+        self.copy_lock = asyncio.Lock()
+        self.busy = True
+        self.copy_times = {}
+        self.models = []
+        self.queue = {}
+        self.refs = {}
+        self.owner = ""
+        self.last = 0
+        self.pending = None
+        self.code = ""
+        self.until = 0
+        self.attempts = []
+        self.qr = ""
+        self.fingerprint = ""
+        self.signal = asyncio.Event()
+        self.warning = ""
+        self.maintenance = None
+
+    @property
+    def devices(self):
+        return self.settings["devices"]
+
+    def save(self):
+        _store(self.root / "devices.json", json.dumps(self.settings).encode())
+
+    @property
+    def url(self):
+        return f"https://{self.settings['host']}:{PORT}"
+
+    def revoke(self, identity):
+        self.devices.pop(identity, None)
+        self.refs.pop(identity, None)
+        self.copy_times.pop(identity, None)
+        self.queue = {k: v for k, v in self.queue.items() if v["owner"] != identity}
+        self.save()
+
+    def clear_code(self):
+        self.code = self.qr = ""
+        self.until = 0
+
+    def expire(self):
+        now = time.monotonic()
+        if now >= self.until:
+            self.clear_code()
+        if self.pending and self.pending["expires"] <= now:
+            self.pending = None
+        for key, device in list(self.devices.items()):
+            if device["expires"] < time.time():
+                self.revoke(key)
+
+    def pair(self, code, name, ip):
+        self.expire()
+        now = time.monotonic()
+        self.attempts = [t for t in self.attempts if now - t < 60]
+        _require(self.code and len(self.attempts) < 8, web.HTTPTooManyRequests)
+        self.attempts.append(now)
+        _require(isinstance(code, str) and re.fullmatch("[0-9]{8}", code)
+                 and secrets.compare_digest(code, self.code), web.HTTPForbidden)
+        _require(isinstance(name, str) and 0 < len(name.strip()) <= 40 and name.isprintable())
+        _require(len(self.devices) < 8 and not self.pending, web.HTTPConflict)
+        token = secrets.token_urlsafe(32)
+        self.pending = dict(id=secrets.token_hex(12), name=name.strip(), ip=ip, expires=now + 120,
+                            token=_digest(token), check=str(secrets.randbelow(900000) + 100000))
+        self.clear_code()
+        self.signal.set()
+        return token, self.pending["check"]
+
+    def decide(self, key, allow):
+        self.expire()
+        _require(self.pending and key == self.pending["id"], web.HTTPConflict)
+        if allow:
+            self.devices[key] = dict(name=self.pending["name"], token=self.pending["token"],
+                                     expires=int(time.time()) + 90 * 86400, jobs={})
+            self.save()
+        self.pending = None
+
+    def identify(self, token):
+        if not token:
+            return None
+        key = _digest(token)
+        return next((i for i, d in self.devices.items() if secrets.compare_digest(d["token"], key)), None)
+
+    def submit(self, owner, body):
+        # Never accept paths, graph nodes, workflow JSON or file names from the phone.
+        kind, model, mode = (body.get(k) for k in ("kind", "model", "mode"))
+        settings = next((m for m in self.models if m["kind"] == kind and m["id"] == model), None)
+        _require(settings and mode in settings["modes"] and kind in ("image", "video", "audio"))
+        if kind == "audio":
+            _require(mode == "text")
+        prompt = body.get("prompt")
+        _require(isinstance(prompt, str) and 0 < len(prompt.strip()) <= 4000)
+        ratio = body.get("ratio")
+        _require(ratio in ("auto", "1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "21:9"))
+        if mode == "edit" and settings.get("editRatio") is False:
+            ratio = "auto"
+        seconds = body.get("seconds", 5)
+        if kind in ("video", "audio"):
+            _require(type(seconds) is int and seconds in settings.get("seconds", []))
+        ref_ids = body.get("refs", [])
+        _require(isinstance(ref_ids, list) and len(ref_ids) <= (16 if mode == "edit" else 12) and
+                 all(isinstance(k, str) and k in self.refs.get(owner, {}) for k in ref_ids))
+        refs = [self.refs[owner][k] for k in ref_ids]
+        _require((mode == "text" and not refs) or (mode in ("edit","omni","frames") and refs))
+        if mode == "omni":
+            _require(len(refs) <= (settings.get("maxRefs") or 12))
+            _require(settings.get("videoRefs") is not False or all(r["type"] == "image" for r in refs))
+            _require(any(r["type"] != "audio" for r in refs))
+            for media, maximum in (("image", 9), ("video", 3), ("audio", 3)):
+                _require(sum(r["type"] == media for r in refs) <= maximum)
+                _require(sum(r.get("duration",0) for r in refs if r["type"] == media) <= 15.005)
+            _require(settings.get("audioRefs") is not False or all(r["type"] != "audio" for r in refs))
+        else:
+            _require(all(r["type"] == "image" for r in refs))
+        if mode == "frames":
+            _require(len(refs) <= (1 if settings.get("last") is False else 2))
+        if mode == "edit":
+            _require(len(refs) <= (settings.get("maxRefs") or 1))
+        jobs = self.devices[owner]["jobs"]
+        _require(sum(j["status"] in ("queued","running","sending") for j in jobs.values()) < 3, web.HTTPTooManyRequests)
+        recent = sorted(jobs, key=lambda k: jobs[k]["time"])
+        for key in recent:
+            if len(jobs) < 40:
+                break
+            if jobs[key]["status"] not in ("queued","running","sending"):
+                jobs.pop(key)
+        ticket = secrets.token_hex(12)
+        spec = dict(kind=kind, model=model, mode=mode, prompt=prompt, refs=refs, ratio=ratio,
+                    seconds=seconds if kind != "image" else 5, audio=bool(kind == "video" and settings.get("audio") and body.get("audio") is True))
+        jobs[ticket] = dict(kind=kind, model=settings["name"], status="sending", time=int(time.time()*1000))
+        self.queue[ticket] = dict(owner=owner, task="submit", spec=spec)
+        self.signal.set()
+        return ticket
+
+    def cancel(self, owner, ticket):
+        _require(isinstance(ticket, str) and ticket in self.devices[owner]["jobs"], web.HTTPNotFound)
+        job = self.devices[owner]["jobs"][ticket]
+        _require(job["status"] in ("queued", "running") and job.get("jobId"), web.HTTPConflict)
+        self.queue[ticket] = dict(owner=owner, task="cancel", jobId=job["jobId"])
+        self.signal.set()
+
+    def sync(self, body):
+        self.models = [m for m in body.get("models", []) if m.get("kind") in ("image","video","audio")]
+        self.busy = body.get("busy", True)
+        self.last = time.monotonic()
+        updates = body.get("acks", {})
+        live = {j["id"]: j for j in body.get("jobs", [])}
+        sources = {j["sourceId"]: j for j in live.values() if j.get("sourceId")}
+        changed = False
+        commands = []
+        for identity, device in self.devices.items():
+            for ticket, job in device["jobs"].items():
+                answer = updates.get(ticket)
+                if answer and job["status"] == "sending":
+                    if answer.get("id"):
+                        job.update(jobId=answer["id"], status="queued")
+                    else:
+                        job.update(status="failed")
+                    changed = True
+                if answer and answer.get("canceled"):
+                    job.update(status="canceled")
+                    changed = True
+                # The desktop may have enqueued successfully just before a dropped acknowledgement.
+                update = live.get(job.get("jobId")) or sources.get("phone:" + ticket)
+                if update and not job.get("file") and job["status"] != "canceled":
+                    if update["id"] != job.get("jobId"):
+                        job["jobId"] = update["id"]
+                        changed = True
+                    job.pop("missing", None)
+                    status = update.get("status")
+                    if status in ("queued","running","completed","failed","canceled"):
+                        if job["status"] != status:
+                            changed = True
+                        job["status"] = status
+                    job["progress"] = max(0, min(100, round(update.get("progress") or 0)))
+                    if status == "completed" and update.get("file"):
+                        job["file"] = update["file"]
+                        changed = True
+                elif not update and job["status"] in ("queued","running"):
+                    unseen = job.setdefault("missing",time.time())
+                    if time.time() - unseen > 180:
+                        job["status"] = "unavailable"
+                        changed = True
+                if ticket in self.queue:
+                    commands.append(dict(self.queue.pop(ticket), ticket=ticket))
+                    job["issued"] = int(time.time())
+                    changed = True
+                elif job["status"] == "sending" and time.time() - job.get("issued",0) > 120:
+                    job["status"] = "failed"
+                    changed = True
+        if changed:
+            self.save()
+        return commands
+
+    def status(self):
+        self.expire()
+        return {"enabled": bool(self.runner), "host": self.settings["host"], "auto": self.settings["auto"],
+                "url": self.url if self.runner else "", "fingerprint": self.fingerprint,
+                "code": self.code, "qr": self.qr, "seconds": max(0, int(self.until-time.monotonic())),
+                "warning": self.warning,
+                "pending": {k:self.pending[k] for k in ("name","id","ip","check")} if self.pending else None,
+                "devices": [{"id": i, "name": d["name"]} for i,d in self.devices.items()]}
+
+    async def stop(self):
+        if self.maintenance and self.maintenance is not asyncio.current_task():
+            self.maintenance.cancel()
+        self.maintenance = None
+        self.clear_code()
+        self.owner = ""
+        self.busy = True
+        self.models = []
+        self.pending = None
+        self.signal.set()
+        for device in self.devices.values():
+            for job in device["jobs"].values():
+                if job["status"] == "sending":
+                    job["status"] = "failed"
+        self.queue.clear()
+        self.refs.clear()
+        runner, self.runner = self.runner, None
+        if runner:
+            await runner.cleanup()
+
+    async def watch(self):
+        while self.runner:
+            await asyncio.sleep(15)
+            if time.monotonic()-self.last > 120:
+                async with self.setup:
+                    if time.monotonic()-self.last > 120:
+                        await self.stop()
+                        return
+
+    async def start(self, host, owner):
+        _require(host in [i["ip"] for i in _interfaces()])
+        ctx, fingerprint = await asyncio.to_thread(_tls, self.root, host)
+        runner = web.AppRunner(self.app(host), access_log=None, shutdown_timeout=1)
+        try:
+            await runner.setup()
+            await web.TCPSite(runner, host=host, port=PORT, ssl_context=ctx).start()
+        except Exception:
+            await runner.cleanup()
+            raise
+        self.settings["host"] = host
+        self.runner = runner
+        self.last = time.monotonic()
+        self.owner = owner
+        self.fingerprint = fingerprint
+        self.warning = ""
+        self.maintenance = asyncio.create_task(self.watch())
+        try:
+            self.save()
+        except Exception:
+            await self.stop()
+            raise
+
+
+    def app(self, host):
+        url = f"https://{host}:{PORT}"
+        mesh = ipaddress.ip_address(host) in NETWORKS[-1]
+
+        @web.middleware
+        async def gate(request, handler):
+            _require(request.scheme == "https" and request.host == f"{host}:{PORT}"
+                     and _allowed(request.remote) and not request.headers.get("Content-Encoding"),
+                     web.HTTPForbidden)
+            if mesh:
+                _require(ipaddress.ip_address(request.remote) in NETWORKS[-1], web.HTTPForbidden)
+            if request.method == "POST":
+                _require(request.headers.get("Origin") == url, web.HTTPForbidden)
+            _require(request.headers.get("Sec-Fetch-Site", "none") in ("same-origin", "none")
+                     or request.path == "/", web.HTTPForbidden)
+            self.expire()
+            return await handler(request)
+
+        async def protect(request, response):
+            response.headers.update({
+                "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer",
+                "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
+                "Cross-Origin-Resource-Policy": "same-origin",
+                "Content-Security-Policy": ("default-src 'self'; img-src 'self' blob:; media-src 'self' blob:; frame-ancestors 'none'; "
+                                            "object-src 'none'; base-uri 'none'; form-action 'none'")})
+
+        async def entry(request):
+            if request.path == "/":
+                return web.Response(text=PAGE, content_type="text/html")
+            if request.path == "/notify.js":
+                return web.Response(text=WORKER, content_type="text/javascript")
+            if request.path == "/manifest.webmanifest":
+                return web.json_response(dict(name="Generation Studio Remote", short_name="Studio", start_url="/",
+                    display="standalone", background_color="#101113", theme_color="#101113",
+                    icons=[dict(src=f"/icon-{n}.png", sizes=f"{n}x{n}", type="image/png") for n in (192,512)]),
+                    content_type="application/manifest+json")
+            if request.path in ("/icon-192.png", "/icon-512.png"):
+                from PIL import Image, ImageDraw
+                icon = Image.new("RGB", (1080,1080), "#d0fa65")
+                paint = ImageDraw.Draw(icon)
+                for points in ((7,21,15,9,20,9,12,21), (12,27,24,9,29,9,17,27), (21,27,29,15,29,23,26,27)):
+                    paint.polygon([c*30 for c in points],fill="#202318")
+                size = 192 if "192" in request.path else 512
+                png = io.BytesIO()
+                icon.resize((size,size),Image.Resampling.LANCZOS).save(png,"PNG")
+                return web.Response(body=png.getvalue(),content_type="image/png")
+            css = request.path == "/remote.css"
+            return web.Response(body=(STATIC / ("remote.css" if css else "remote.mjs")).read_bytes(),
+                                content_type="text/css" if css else "text/javascript", charset="utf-8")
+
+        app = web.Application(middlewares=[gate], client_max_size=MAX_UPLOAD + 1)
+        app.on_response_prepare.append(protect)
+        for path in ("/", "/remote.mjs", "/remote.css", "/notify.js", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png"):
+            app.router.add_get(path, entry)
+        app.router.add_post("/phone", self.phone)
+        app.router.add_post("/upload", self.upload)
+        app.router.add_get("/result/{ticket}", self.result)
+        return app
+
+    async def phone(self, request):
+        body = await _payload(request)
+        op = body.get("op")
+        token = request.cookies.get(COOKIE, "")
+        key = self.identify(token)
+        waiting = self.pending and secrets.compare_digest(self.pending["token"], _digest(token))
+        if op == "forget":
+            if key:
+                self.revoke(key)
+            if waiting:
+                self.pending = None
+            self.signal.set()
+            return _session(_json({}), "", 0)
+        if op == "pair":
+            _require(not key, web.HTTPConflict)
+            token, check = self.pair(body.get("code"), body.get("name"), request.remote)
+            return _session(_json({"check": check}), token, 90 * 86400)
+        if not key and op == "state":
+            return _json({"check": self.pending["check"] if waiting else ""})
+        _require(key, web.HTTPUnauthorized)
+        if op == "state":
+            device = self.devices[key]
+            jobs = [dict(id=ticket, kind=j["kind"], model=j["model"], time=j["time"],
+                         status=j["status"], progress=j.get("progress", 0), ready=bool(j.get("file")),
+                         canCopy=not self.busy and (j["kind"] == "image" or
+                                  j.get("file",{}).get("filename","").lower().endswith(".mp4")))
+                    for ticket,j in reversed(list(device["jobs"].items()))]
+            return _json(dict(paired=True, name=device["name"], jobs=jobs, models=self.models))
+        if op == "submit":
+            return _json({"id": self.submit(key, body)})
+        if op == "cancel":
+            self.cancel(key, body.get("id"))
+            return _json({})
+        raise web.HTTPBadRequest()
+
+    async def upload(self, request):
+        import folder_paths
+        token = request.cookies.get(COOKIE)
+        owner = self.identify(token)
+        _require(owner, web.HTTPUnauthorized)
+        _require(request.content_length and request.content_length <= MAX_UPLOAD)
+        _require(not self.upload_lock.locked(), web.HTTPTooManyRequests)
+        async with self.upload_lock:
+            payload = await request.read()
+            _require(owner == self.identify(token), web.HTTPUnauthorized)
+            refs = self.refs.setdefault(owner, {})
+            _require(len(refs) < 64, web.HTTPTooManyRequests)
+            try:
+                ref = await asyncio.to_thread(_save_upload, folder_paths.get_input_directory(),
+                                              payload, request.content_type)
+            except Exception:
+                raise web.HTTPUnsupportedMediaType() from None
+            key = secrets.token_hex(12)
+            refs[key] = ref
+            return _json(dict(id=key, type=ref["type"]))
+
+    async def result(self, request):
+        import folder_paths
+        owner = self.identify(request.cookies.get(COOKIE))
+        _require(owner, web.HTTPUnauthorized)
+        record = self.devices[owner]["jobs"].get(request.match_info["ticket"])
+        _require(record and record.get("file"), web.HTTPNotFound)
+        try:
+            file = _output(folder_paths.get_output_directory(), record["file"])
+        except OSError:
+            raise web.HTTPNotFound() from None
+        if "small" in request.query:
+            _require(request.method == "GET" and not self.busy and not self.copy_lock.locked(),
+                     web.HTTPConflict)
+            now = time.monotonic()
+            _require(now - self.copy_times.get(owner, -60) >= 10, web.HTTPTooManyRequests)
+            self.copy_times[owner] = now
+            async with self.copy_lock:
+                try:
+                    raw, mime, ext = await asyncio.to_thread(_smaller_copy, file, record["kind"])
+                except Exception:
+                    raise web.HTTPUnsupportedMediaType() from None
+                _require(owner == self.identify(request.cookies.get(COOKIE)), web.HTTPForbidden)
+                return web.Response(body=raw,content_type=mime,headers={
+                    "Content-Disposition": 'attachment; filename="Studio-mobile' + ext + '"'})
+        # FileResponse may auto-select compressed siblings. Only the exact job output is shared.
+        _require(not any(os.path.lexists(str(file) + ext) for ext in (".gz", ".br")), web.HTTPNotFound)
+        response = web.FileResponse(file)
+        if "download" in request.query:
+            response.headers["Content-Disposition"] = 'attachment; filename="' + file.name + '"'
+        return response
+
+    async def desktop(self, body):
+        op, owner = body.get("op"), body.get("client")
+        _require(isinstance(owner, str) and re.fullmatch(r"[\w-]{16,80}", owner))
+        self.expire()
+        if op == "verify":
+            _require(self.runner and self.owner == owner, web.HTTPConflict)
+            device = self.devices.get(body.get("device"))
+            job = device and device["jobs"].get(body.get("ticket"))
+            _require(job and job.get("issued") and job["status"] == "sending", web.HTTPForbidden)
+            return {"valid": True}
+        if op == "sync":
+            _require(self.runner and self.owner == owner, web.HTTPConflict)
+            self.signal.clear()
+            commands = self.sync(body)
+            if not commands:
+                try:
+                    await asyncio.wait_for(self.signal.wait(), timeout=2.5)
+                except asyncio.TimeoutError:
+                    pass
+            _require(self.runner and self.owner == owner, web.HTTPConflict)
+            return dict(self.status(), commands=commands)
+        async with self.setup:
+            if op == "stop":
+                self.settings["auto"] = False
+                await self.stop()
+                self.save()
+            elif op == "close":
+                if self.owner == owner:
+                    await self.stop()
+                    self.save()
+            elif op == "start":
+                _require(not self.runner, web.HTTPConflict)
+                await self.start(body.get("host"), owner)
+            elif op == "hello":
+                if self.runner and time.monotonic() - self.last > 30:
+                    await self.stop()
+                if self.settings["auto"] and not self.runner:
+                    try:
+                        await self.start(self.settings["host"], owner)
+                    except (ImportError, OSError, web.HTTPException):
+                        self.warning = "Remote could not reconnect. Check your adapter, VPN and port."
+                elif self.runner and not self.owner:
+                    self.owner = owner
+            elif op == "auto":
+                _require(self.runner and self.owner == owner, web.HTTPConflict)
+                self.settings["auto"] = body.get("value") is True
+                self.save()
+            elif op == "revoke":
+                _require(body.get("id") in self.devices)
+                self.revoke(body["id"])
+            elif op == "invite":
+                _require(self.runner and self.owner == owner and not self.pending and len(self.devices) < 8,
+                         web.HTTPConflict)
+                self.code = str(secrets.randbelow(90000000) + 10000000)
+                self.until = time.monotonic() + 120
+                self.qr = await asyncio.to_thread(_qr, self.url + "/#" + self.code)
+            elif op == "decide":
+                _require(self.owner == owner, web.HTTPConflict)
+                self.decide(body.get("id"), body.get("allow") is True)
+            elif op != "status":
+                raise web.HTTPBadRequest()
+            return dict(self.status(), owner=self.owner == owner, interfaces=_interfaces())
+
+
+def register():
+    from server import PromptServer
+    remote = None
+
+    @PromptServer.instance.routes.post("/generation-studio/remote")
+    async def control(request):
+        nonlocal remote
+        _require(_local(request), web.HTTPForbidden)
+        body = await _payload(request)
+        try:
+            if remote is None:
+                remote = Remote(_base())
+            return _json(await remote.desktop(body))
+        except ImportError:
+            return _json({"error": "Remote needs cryptography 42+ and psutil in ComfyUI's Python environment."})
+        except (OSError, ValueError):
+            return _json({"error": "Check the private address, port 8643 and access to your remote settings."})
+

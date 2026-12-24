@@ -1,4 +1,4 @@
-import {ratios,promptRatio,editSize} from './edit-size.mjs?v=9c77dc9293fb';
+import {ratios,promptRatio,editSize} from './edit-size.mjs?v=b179717573b6';
 import {describeReferences} from './descriptions.mjs?v=3d53b599060e';
 
 // All content stays in the user's ComfyUI. Only connected media enter a graph.
@@ -11,8 +11,8 @@ export const limits={image:9,video:3,audio:3};
 export const maxFiles=s=>s.profile?.maxRefs??(s.mode==='omni'?12:s.model==='qwen'?10:16);
 export const frameCount=s=>s.profile?.frames?.(s)??Math.ceil((s.seconds*24-5)/17)*17+5;
 export const guideMode=s=>s.kind==='video'&&s.model==='h3'&&s.profile?.guides!==false&&['frames','omni'].includes(s.mode);
-export const steps=s=>s.profile?.stepCount||(s.kind==='video'?s.model==='pika'?6:s.steps:s.model==='h3'?6:40);
-export const template=s=>s.kind==='image'?s.model==='h3'?'h3-image':s.mode==='edit'?'qwen-edit':'qwen-image':s.model+(s.mode==='omni'?'-omni':'-text');
+export const steps=s=>s.model==='hyperflow'?([4,6,8].includes(s.flashSteps)?s.flashSteps:6):s.profile?.stepCount||(s.kind==='video'?s.model==='pika'?6:s.steps:s.model==='h3'?6:40);
+export const template=s=>s.kind==='image'?s.model==='h3'?'h3-image':s.mode==='edit'?'qwen-edit':'qwen-image':(s.model==='hyperflow'?'h3':s.model)+(s.mode==='omni'?'-omni':'-text');
 export const soundOut=s=>s.kind==='video'&&s.profile?.audio!==false&&s.audio!==false;
 export function dimensions(s){
   if(s.mode==='edit')return editSize(s).canvas;
@@ -103,7 +103,7 @@ function referenceTags(s,friendly){
   for(const type of types){
     for(const item of s.refs.filter(x=>x.type===type)){
       const i=++count[type];
-      const tag=s.profile?.tag==='image'?'image'+i:s.model.startsWith('qwen')?'<image'+i+'>':'<'+({image:'Picture',video:'Video',audio:'Audio'}[type])+' '+i+'>';
+      const tag=s.profile?.tag==='ming'?'image '+i:s.profile?.tag==='image'?'image'+i:s.model.startsWith('qwen')?'<image'+i+'>':'<'+({image:'Picture',video:'Video',audio:'Audio'}[type])+' '+i+'>';
       const values=s.profile?.tag==='source'?[]:[friendly?alias(type,i):tag];
       if(type==='video'&&item.sound){
         const j=++count.audio;
@@ -200,6 +200,7 @@ export function issue(s,checkPrompt=true){
       if(warning)return warning;
     }
     if(omni){
+      if(s.profile?.videoRefs===false&&s.refs.some(t=>t.type!=='image'))return 'HyperFlow references must be images. Use MiniMax H3 or Pika H3 Flex for video or audio references.';
       if(s.profile?.audioRefs===false&&s.refs.some(t=>t.type==='audio'||t.sound))return 'This setup has no audio reference support. Remove audio or restore the audio VAE.';
       for(const t of types){
         const items=s.refs.filter(f=>f.type===t&&!f.missing);
@@ -208,12 +209,12 @@ export function issue(s,checkPrompt=true){
         if(items.some(f=>!Number.isFinite(f.duration)||f.duration<1.995||f.duration>15.005))return 'Each '+t+' clip needs to be 2–15 seconds.';
         if(items.reduce((a,x)=>a+x.duration,0)>15.005)return 'Keep all '+t+' clips within 15 seconds combined.';
       }
-      if(checkPrompt&&!s.refs.some(t=>t.type!=='audio'))return 'Add at least one picture or video for Omni.';
+      if(checkPrompt&&!s.refs.some(t=>t.type!=='audio'))return s.profile?.videoRefs===false?'Add at least one reference image.':'Add at least one picture or video for Omni.';
     }else if(!s.refs.length&&checkPrompt)return 'Choose the picture you want to edit.';
   }
   if(s.kind==='video'){
     if(s.profile?.seconds?!s.profile.seconds.includes(s.seconds):(!Number.isInteger(s.seconds)||s.seconds<(s.model==='h3'?4:5)||s.seconds>15))return 'Select a supported duration.';
-    if(s.mode==='frames'&&checkPrompt&&s.profile?.last===false&&!s.first)return 'Add a first frame to continue.';
+    if(s.mode==='frames'&&checkPrompt&&(s.profile?.last===false||s.profile?.requiresFirst)&&!s.first)return 'Add a first frame to continue.';
     if(s.mode==='frames'&&checkPrompt&&!s.first&&!s.last&&!(guideMode(s)&&s.guides.length))return 'Choose a first frame, a last frame or switch to Text.';
     if(guideMode(s)){
       const frames=new Set();
@@ -310,6 +311,16 @@ export function createGraph(base,s,seed){
   Object.assign(n,{prompt,width,height,length:frameCount(s)});
   g[129].inputs.noise_seed=seed;
   if(s.model==='h3')g[124].inputs.steps=s.steps;
+  if(s.model==='hyperflow'){
+    if(!weights?.main)throw Error('Select a complete HyperFlow model in Models.');
+    // Reuse the H3 media and VAE wiring, with the publisher's own loader,
+    // native attention, per-checkpoint schedule, and unguided Euler sampler.
+    g[127]={class_type:'HyperFlowLoader',inputs:{unet_name:weights.main}};
+    g[124]={class_type:'HyperFlowSigmas',inputs:{model:['127',0],steps:steps(s)}};
+    g[123].inputs.sampler_name='euler';
+    g[126].inputs.model=['127',0];
+    delete g[151];
+  }
   if(s.mode==='frames'){
     for(const k of ['first','last'])if(s[k]){
       n[k+'_frame']=add('ImageScale',{image:load(s[k]),width,height,crop:'center',upscale_method:'lanczos'});

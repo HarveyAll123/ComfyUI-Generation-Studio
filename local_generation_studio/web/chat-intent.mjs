@@ -1,0 +1,120 @@
+// Route a brief to a reply format only. The model never chooses or starts a job.
+const greeting=/^(?:hi+|hey+|hello+|howdy|good (?:morning|afternoon|evening)|hai+|halo+|selamat (?:pagi|siang|sore|malam))(?: there| studio| assistant| bot)?\b[!?,.\s👋️]*/u;
+const kinds={
+  image:/\b(?:images?|photos?|pictures?|portraits?|illustrations?|posters?|wallpapers?|sketch|painting|still frame|gambar|foto|potret|ilustrasi|lukisan)\b/,
+  video:/\b(?:videos?|clips?|film|movie|animation|footage|timelapse|cinematic shot|tracking shot|animasi|klip|cuplikan)\b/,
+  audio:/\b(?:audio|voiceover|voice over|music|song|sound(?:s|scape|track)?|sound effects?|sfx|ambience|musik|lagu|suara|bunyi|efek suara)\b/
+};
+const plan=/\b(?:story\s?boards?|shot lists?|shot[- ]by[- ]shot|scene[- ]by[- ]scene|multi[- ](?:scene|shot)|papan cerita|daftar (?:adegan|shot)|urutan adegan|(?:[2-9]|\d{2,}|two|three|four|five|six|seven|eight|nine|ten|several|multiple|dua|tiga|empat|lima|beberapa)[ -](?:connected |linked )?(?:shots?|scenes?|adegan))\b/;
+const storySource=/\b(?:from|using|based on|with|use|dari|pakai|gunakan) (?:this |that |the |my |your |following )?(?:story|script|cerita|naskah)\b/g;
+const writing=/\b(?:story|stories|script|screenplay|dialogue|poem|plot|lyrics|cerita|naskah|dialog|puisi|lirik)\b/;
+const question=/^(?:what|when|where|why|who|how|which|is|are|do|does|should|apa|apakah|kenapa|mengapa|bagaimana|gimana|mana|kapan|siapa)\b/;
+const discuss=/^(?:explain|analy[sz]e|compare|summari[sz]e|transcribe|describe|review|critique|tell me|brainstorm|suggest|discuss|help me understand|jelaskan|analisis|bandingkan|ringkas|transkrip|deskripsikan|bahas)\b/;
+const create=/\b(?:make|create|generate|produce|render|write|draw|paint|design|give me|build|plan|draft|want|need|turn|convert|buat(?:kan|in)?|bikin(?:kan|in)?|tulis(?:kan)?|rancang|jadikan|mau|ingin)\b/;
+const revise=/^(?:make (?:it|this|that|the|them)|do (?:it|the same)|add|remove|replace|keep|edit|rewrite|revise|change|improve|refine|shorten|extend|continue|try again|another|use|same|more|less|switch|turn|convert|ubah|perbaiki|revisi|lanjutkan|tambahkan|hapus|ganti|pertahankan|gunakan|pakai|lebih|bikin lebih)\b/;
+const editor=/\b(?:editor|current (?:draft|prompt)|my (?:draft|prompt)|draft (?:ini|saya)|prompt (?:saya|di editor|saat ini))\b/;
+const prompt=/\b(?:prompts?|draft)\b/;
+const nounBrief=/^(?:(?:an?|sebuah|cinematic|realistic|vertical|short|\d+[- ]?(?:s|seconds?|detik)) )*(?:image|photo|portrait|poster|illustration|video|clip|animation|audio|soundscape|sound effect|gambar|foto|animasi|suara)(?:$|[:–-]| (?:of|for|with|showing|featuring|from|about|yang|dari|tentang)\b)/;
+const ideas=/^(?:(?:any|some|give me|i need|i want|share|give me some) )?(?:ideas?|tips|advice|suggestions?|ide|saran)\b/;
+
+// Recognize a timed shot without parsing the actual duration here. Settings
+// handles supported lengths and splitting, independently of the reply format.
+const timed=/\b(?:\d+(?:\.\d+)?[- ]?(?:s|secs?|seconds?|detik|m|mins?|minutes?|menit)|\d+m\d+s|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)[ -](?:seconds?|minutes?))\b/;
+const pika=/\b(?:pika[ -]?(?:h3|flex)|h3 flex)\b/;
+// Keep these aliases shared with model selection and title cleanup. “Flash”
+// alone is a lighting cue and “Ming” can be a person or historical period.
+export const hyperFlowName=/\b(?:hyper[ _-]?flow(?:[ _-]?h[ _-]?3)?(?:[ _-]?flash)?|h[ _-]?3[ _-]?flash)\b/;
+export const mingImageName=/\bming(?:[ _-]?image(?:[ _-]?v?0[._ ]2)?(?:[ _-]?design)?|[ _-]?v?0[._ ]2(?:[ _-]?design)?|[ _-]?design)\b/;
+export const isMingRequest=text=>mingImageName.test(text)||
+  /(?:^|\b(?:use|using|with|via|on|in|for|model|pakai|gunakan|dengan)[:=]? *(?:the )?)ming\b(?! (?:dynasty|vase|porcelain|art|era|period|style)\b)/.test(text);
+export const creativeModelLabel=new RegExp('^(?:model *[:=] *)?(?:'+hyperFlowName.source+'|'+mingImageName.source+'|ming(?=[,:;]))[,:; –—-]+','i');
+const scene=/\b(?:shots?|scenes?|adegan)\b/;
+const planning=/\b(?:plans?|outline|story\s?boards?|shot lists?|shot[- ]by[- ]shot|scene[- ]by[- ]scene|^split|breakdown|papan cerita|daftar adegan|urutan adegan)\b/;
+const modelLabel=/^(?:model *[:=] *)?(?:pika[ -]?(?:h3(?: flex)?|flex)|(?:mini ?max )?h3(?: image| flex)?|qwen(?: image)?(?: 2\.1)?(?: turbo)?|z[ -]image(?: turbo)?|stable audio(?: (?:open(?: 1\.0)?|3(?: medium)?(?: base)?))?)[,:; –—-]+/;
+
+// In “Using @Image-1 and @Image-2, make a video” the sources and model
+// belong to settings. Only the command after them determines the output.
+export function withoutSourcePrefix(text){
+  return text.replace(creativeModelLabel,'').replace(modelLabel,'')
+    .replace(/^(?:use|using|with|gunakan|pakai|dengan) (?:\d\.\d|[^!?."'“”\x60])+?[ ,:]+(?:(?:to|and|untuk|dan) )?(?=(?:(?:please|tolong) )?(?:generate|render|make|create|produce|draw|animate|buat(?:kan|in)?|bikin(?:kan|in)?)\b)/,'')
+    .replace(/^(?:please|tolong) /,'');
+}
+
+function medium(text){
+  // Only a conversion command changes the target at “into”. “Make a video
+  // of a train turning into a painting” still asks for a video.
+  const normalized=withoutSourcePrefix(text).replace(mingImageName,'').replace(/\bmusic video\b/,'video')
+    .replace(/\b(?:image|video|audio)[ -]to[ -](image|video|audio)\b/,'$1');
+  const conversion=/^(?:turn|convert|edit|ubah|jadikan|make (?:it|this|that|the|my|our|these|those|them|reference))\b|^make an? (?:image|photo|video) into\b/.test(normalized);
+  const to=conversion&&normalized.match(/\b(?:into|as an?|to an?|to make|menjadi|jadi)\b/);
+  const output=to?normalized.slice(to.index+to[0].length):normalized;
+  const target=Object.values(kinds).some(pattern=>pattern.test(output))?output:normalized;
+  if(/^(?:animate|animasikan)\b/.test(target))return 'video';
+  if(/^(?:draw|paint|sketch|illustrate|gambarkan)\b/.test(target))return 'image';
+  const matches=Object.keys(kinds).filter(k=>kinds[k].test(target));
+  const first=matches.sort((a,b)=>target.search(kinds[a])-target.search(kinds[b]))[0];
+  // In a model-specific brief, a source like “from the attached image”
+  // describes an input. An explicit output (“make an image”) still wins.
+  if(first&&/\b(?:with|from|using|based on|use|dari|pakai|gunakan|dengan) (?:[\w-]+ ){0,4}$/.test(target.slice(0,target.search(kinds[first])))){
+    if(hyperFlowName.test(text))return 'video';
+    if(isMingRequest(text))return 'image';
+  }
+  const timedScene=(timed.test(text)||pika.test(text)||hyperFlowName.test(text))&&scene.test(target);
+  if(timedScene&&(!first||target.search(scene)<target.search(kinds[first])))return 'video';
+  if(first)return first;
+  // A model prefix can disambiguate a draft after removing the prefix
+  // from the command. Only use these hints when there is no explicit target.
+  if(hyperFlowName.test(text))return 'video';
+  if(isMingRequest(text))return 'image';
+  if(prompt.test(text)||timed.test(text)){
+    if(pika.test(text))return 'video';
+    if(/\bstable audio\b/.test(text))return 'audio';
+    if(/\b(?:qwen(?: image| 2\.1)|mini ?max h3 image|z[ -]image)\b/.test(text))return 'image';
+  }
+  return null;
+}
+
+export function detectIntent(questionText,{history=[],draft={},items=[]}={}){
+  const raw=questionText.trim().toLowerCase().replace(/’/g,"'").replace(/\s+/g,' ');
+  const chat={mode:'chat',kind:null,useEditor:false,greeting:false};
+  const brief=raw.replace(greeting,'').trim();
+  if(!brief)return {...chat,greeting:!!raw};
+  // Media tags identify sources, not the requested output format.
+  const tags=[...brief.matchAll(/@(image|video|audio)[_-]?\d+\b/g)].map(m=>m[1]);
+  const text=brief.replace(/@(image|video|audio)[_-]?\d+\b/g,'reference').replace(/\s+/g,' ').trim()
+    .replace(/^(?:(?:can|could|would|will) you |(?:bisa|boleh)(?:kah)? (?:kamu )?)?(?:(?:please|tolong|coba|now|sekarang)[ ,]+)*/,'');
+  const latest=history.slice().reverse().find(m=>m.role==='assistant');
+  const prior=latest?.mode==='prompt'||latest?.mode==='plan'?latest:null;
+  const explicit=editor.test(text);
+  const tagged=!items.length&&tags.some(type=>draft.refs?.some(r=>r.type===type));
+  if(!text||/^(?:reference[ ,]*)+$/.test(text)||question.test(text)||discuss.test(text)||ideas.test(text)||
+      /^(?:don't|do not|jangan|no need|can i|could i|would|isn't)\b/.test(text))return {...chat,useEditor:explicit||tagged};
+
+  if(/^(?:help (?:me )?(?:to )?|assist (?:me )?|bantu (?:aku |saya )?)/.test(text)&&!prompt.test(text))
+    return plan.test(text)?{...chat,mode:'plan',useEditor:explicit}:{...chat,useEditor:explicit};
+  if(/^(?:plan|outline|explore|suggest|brainstorm|advise|rencanakan|bahas)\b/.test(text)&&!plan.test(text)&&!prompt.test(text))
+    return {...chat,useEditor:explicit};
+  const change=revise.test(text);
+  const making=create.test(text.replace(mingImageName,''))||change;
+  const reference=items.length>0||tags.length>0;
+  const reviseEditor=change&&!reference&&!prior&&!!draft.prompt&&!text.includes(':')&&
+    (prompt.test(text)||!latest&&/^(?:make|improve|edit|change|revise|rewrite|refine|ubah|perbaiki) (?:it|this|ini)\b/.test(text));
+  const useEditor=explicit||tagged||reviseEditor;
+  // An explicit timed deliverable can span scenes. Outlines, storyboards
+  // and requests with a scene count alone still go to the planning flow.
+  const kind=medium(text);
+  const timedMedia=timed.test(text)&&(kind==='video'||kind==='audio')&&!planning.test(text);
+  if(plan.test(text)&&!timedMedia)return {...chat,mode:'plan',useEditor};
+  if(writing.test(text.replace(storySource,''))&&!prompt.test(text)&&!/(?:into|to make|menjadi|jadi) /.test(text))return chat;
+  const direct=!text.includes('?')&&nounBrief.test(text);
+  if(kind&&(making||direct||prompt.test(text)||/^(?:animate|illustrate|animasikan|gambarkan)\b/.test(text)))
+    return {mode:'prompt',kind,useEditor,greeting:false};
+  if(change&&prior?.mode==='plan'&&!explicit&&!prompt.test(text))return {...chat,mode:'plan'};
+  const source=tags[0]||items[0]?.type;
+  const requestPrompt=prompt.test(text)&&(making||/^prompt\b/.test(text));
+  if(requestPrompt||change&&(source||useEditor||prior?.mode==='prompt')){
+    const destination=(useEditor?draft.kind:prior?.kind)||source||null;
+    return {mode:'prompt',kind:destination,useEditor,greeting:false};
+  }
+  return chat;
+}

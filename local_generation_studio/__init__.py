@@ -15,6 +15,14 @@ try:
     register_workers()
 except Exception as exc:
     logging.warning("Generation Studio will use the primary queue only (%s)", exc)
+from importlib import import_module
+
+for feature in ("assistant_runtime", "timeline", "remote"):
+    try:
+        import_module("." + feature, __package__).register()
+    except Exception as exc:
+        logging.warning("Generation Studio %s unavailable (%s)", feature, exc)
+
 WEB_DIRECTORY = "./web"
 NODE_CLASS_MAPPINGS = {}
 __all__ = ["WEB_DIRECTORY","NODE_CLASS_MAPPINGS"]

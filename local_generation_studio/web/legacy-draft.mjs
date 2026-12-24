@@ -1,6 +1,8 @@
 // Read older Studio prompts without running or reusing any nodes from history.
 // Only known settings and references reachable from the exact saved output survive.
-import {dimensions,displayTags,frameCount,limits,ratios,tags} from './graph.mjs?v=032cfa629122';
+import {dimensions,displayTags,frameCount,limits,ratios,tags} from './graph.mjs?v=4f94a6e5f303';
+
+import {mingCanvas} from './edit-size.mjs?v=b179717573b6';
 
 const folder='H3_Studio';
 const inputTypes={image:/\.(png|jpe?g|webp)$/i,video:/\.(mp4|webm|mov|m4v)$/i,audio:/\.(mp3|wav|ogg|flac|m4a|aac)$/i};
@@ -63,7 +65,9 @@ function sizeSettings(draft,shape,pixelChoices){
   const options=kind==='video'?[{draft:false},{draft:true}]:
     (pixelChoices??(model==='h3'?[1024,2048,3072,4096]:[1024,1536,2048])).map(pixels=>({pixels}));
   for(const choice of options)for(const ratio of ratios){
-    const [w,h]=dimensions({kind,mode,ratio,...choice});
+    const [x,y]=ratio.split(':').map(Number);
+    const [w,h]=model==='ming'?mingCanvas(Math.sqrt(x/y)*choice.pixels,Math.sqrt(y/x)*choice.pixels):
+      dimensions({kind,mode,ratio,...choice});
     if(width===w&&height===h){
       Object.assign(settings,{autoRatio:false,ratio,...choice});
       return;
@@ -82,7 +86,29 @@ function editSettings(draft,canvas,resolution=0,max=draft.model==='h3'?4096:2048
   requireValue(resolution===0&&[width,height].every(n=>Number.isInteger(n)&&n>=128&&n<=max*2&&n%32===0)&&width*height<=max*max);
   Object.assign(settings,{editResolution:'custom',editWidth:width,editHeight:height});
 }
+function restoreMing(graph,save,draft){
+  requireValue(save.class_type==='SaveImage'&&['text','edit'].includes(draft.mode));
+  const sampler=readLink(graph,readLink(graph,save.inputs.images,'VAEDecode').samples,'SamplerCustomAdvanced');
+  const shape=readLink(graph,sampler.latent_image,'EmptyLatentImage');
+  const guider=readLink(graph,sampler.guider,'BasicGuider');
+  const model=readLink(graph,guider.model,'ModelSamplingFlux');
+  requireValue(shape.width===model.width&&shape.height===model.height);
+  seed(draft.settings,readLink(graph,sampler.noise,'RandomNoise').noise_seed);
+  if(draft.mode==='text'){
+    sizeSettings(draft,shape);
+    return readLink(graph,guider.conditioning,'CLIPTextEncode').text;
+  }
+  const edit=readLink(graph,guider.conditioning,'TextEncodeMingImageEdit');
+  const images=numbered(edit,'images.image_',1,8);
+  const scale=readLink(graph,images[0],'ImageScale');
+  requireValue(scale.width===shape.width&&scale.height===shape.height&&scale.crop==='center');
+  editSettings(draft,shape);
+  images[0]=scale.image;
+  draft.refs=images.map(link=>inputFile(graph,link,'image'));
+  return edit.prompt;
+}
 function restoreImage(graph,save,draft){
+  if(draft.model==='ming')return restoreMing(graph,save,draft);
   const {model,mode,settings,refs}=draft;
   if(model==='sd1'||model==='sdxl'||model.startsWith('flux')||model.startsWith('z-image')){
     return restoreExtraImage(graph,save,draft);
@@ -212,8 +238,8 @@ function restoreOmni(graph,inputs,draft){
 function restoreVideo(graph,save,draft){
   const {mode,model,settings,guides}=draft;
   if(model.startsWith('wan22-'))return restoreWan(graph,save,draft);
-  const pika=model==='pika',omni=mode==='omni',frames=mode==='frames';
-  requireValue((pika||model==='h3')&&(mode==='text'||frames||omni)&&save.class_type==='SaveVideo');
+  const pika=model==='pika',flash=model==='hyperflow',omni=mode==='omni',frames=mode==='frames';
+  requireValue((pika||flash||model==='h3')&&(mode==='text'||frames||omni)&&save.class_type==='SaveVideo');
   const output=readLink(graph,save.inputs.video,'CreateVideo');
   requireValue(output.fps===24);
   const samples=readLink(graph,output.images,'VAEDecode').samples;
@@ -227,7 +253,13 @@ function restoreVideo(graph,save,draft){
     requireValue(readLink(graph,audio.samples,'SamplerCustomAdvanced')===sampler);
   }
   seed(settings,readLink(graph,sampler.noise,'RandomNoise').noise_seed);
-  if(pika){
+  if(flash){
+    const schedule=readLink(graph,sampler.sigmas,'HyperFlowSigmas');
+    const model=readLink(graph,guider.model,'HyperFlowLoader');
+    requireValue(readLink(graph,schedule.model,'HyperFlowLoader')===model&&[4,6,8].includes(schedule.steps));
+    requireValue(readLink(graph,sampler.sampler,'KSamplerSelect').sampler_name==='euler');
+    settings.flashSteps=schedule.steps;
+  }else if(pika){
     readLink(graph,sampler.sigmas,'ManualSigmas');
     readLink(graph,readLink(graph,guider.model,'ModelAttentionBackend').model,'LoraLoaderModelOnly');
   }else{
@@ -236,11 +268,12 @@ function restoreVideo(graph,save,draft){
     settings.steps=steps;
   }
   sizeSettings(draft,inputs);
-  for(let seconds=pika?5:4;seconds<=15;seconds++){
+  for(let seconds=pika||flash?5:4;seconds<=15;seconds++){
     if(frameCount({seconds})===inputs.length)Object.assign(settings,{seconds,autoDuration:false});
   }
   requireValue(!!settings.seconds);
   if(omni)restoreOmni(graph,inputs,draft);
+  if(flash&&omni)requireValue(draft.refs.every(f=>f.type==='image'));
   const occupied=new Set();
   for(const key of ['first','last']){
     const link=inputs[key+'_frame'];
@@ -255,7 +288,7 @@ function restoreVideo(graph,save,draft){
   while(Array.isArray(link)&&graph[link[0]]?.class_type==='MiniMaxH3AddGuide'){
     const guide=readLink(graph,link,'MiniMaxH3AddGuide');
     const index=guide.frame_idx;
-    requireValue(!pika&&(frames||omni)&&Number.isInteger(index)&&index>=0&&index<inputs.length&&!occupied.has(index));
+    requireValue(!pika&&!flash&&(frames||omni)&&Number.isInteger(index)&&index>=0&&index<inputs.length&&!occupied.has(index));
     requireValue(readLink(graph,guide.latent,type,1)===inputs);
     occupied.add(index);
     guides.push({...inputFile(graph,guide.image,'image'),index});
@@ -263,11 +296,15 @@ function restoreVideo(graph,save,draft){
   }
   requireValue(readLink(graph,link,type)===inputs);
   requireValue(!frames||draft.first||draft.last||guides.length);
+  if(flash&&frames)requireValue(draft.first);
   guides.reverse();
   return inputs.prompt;
 }
 function displayPrompt(prompt,draft){
   requireValue(typeof prompt==='string'&&prompt.trim()&&!prompt.includes('\0'));
+  if(draft.model==='ming'&&draft.mode==='edit'){
+    return prompt.replace(/\bimage (\d+)\b/g,(tag,i)=>draft.refs[i-1]?'@Image-'+i:tag);
+  }
   if(draft.model.startsWith('flux2-klein-')&&draft.mode==='edit'){
     return prompt.replace(/\bimage(\d+)\b/g,(tag,i)=>draft.refs[i-1]?'@Image-'+i:tag);
   }
@@ -288,7 +325,7 @@ export function legacyDraft(historyEntry,record){
     requireValue(status?.completed!==false&&status?.status_str!=='error');
     const graph=prompt[2];
     const save=outputNode(historyEntry,record,graph);
-    const match=/^H3_Studio\/(h3|pika|qwen(?:-turbo)?|wan22-(?:ti2v-5b|[it]2v-14b)|flux1-(?:schnell|dev)(?:-fp8)?|flux2-klein-(?:base-)?[49]b|z-image(?:-turbo)?|sd1|sdxl)-(text|edit|frames|omni)$/.exec(save.inputs.filename_prefix);
+    const match=/^H3_Studio\/(h3|pika|hyperflow|ming|qwen(?:-turbo)?|wan22-(?:ti2v-5b|[it]2v-14b)|flux1-(?:schnell|dev)(?:-fp8)?|flux2-klein-(?:base-)?[49]b|z-image(?:-turbo)?|sd1|sdxl)-(text|edit|frames|omni)$/.exec(save.inputs.filename_prefix);
     requireValue(match);
     const [,model,mode]=match,kind=save.class_type==='SaveVideo'?'video':'image';
     requireValue(outputTypes[kind].test(record.file.filename));

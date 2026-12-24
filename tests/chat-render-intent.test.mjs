@@ -1,0 +1,111 @@
+import {test} from 'node:test';
+import {strict as assert} from 'node:assert';
+import {renderIntent} from '../local_generation_studio/web/chat-render-intent.mjs';
+
+const prompt='A 15-second shot of the boy from @Image-1 and @Image-2.';
+const previous={role:'assistant',mode:'prompt',kind:'video',content:prompt};
+const context={history:[{role:'user',content:'Write a video prompt.'},previous],
+  items:[{type:'image'},{type:'image'}],draft:{kind:'audio',prompt:'Rain on a roof'}};
+
+test('automatic generation uses the requested output, including two Pika references',()=>{
+  const briefs={
+    video:['generate a video with this boy 15s using pika h3','Make me a 15-second video with sound',
+      'Create a music video','Generate a 15s video, no audio','Generate a video with current settings','Render a video of a raindrop turning into mist',
+      'Create a video from this prompt: A cat steps outside into the rain.','Animate @Image-1','Make this image into a video',
+      'Use @Image-1 to make a video','Turn @Image-2 into a video','Bikin video 10 detik',
+      'Tolong buatkan video dari dua foto ini.','Ubah foto ini menjadi video','Render a sunset clip.'],
+    image:['Edit the image into a portrait', 'Create a photo of a lake','Make me an image of a moonlit train','Please generate a portrait',
+      'Draw a castle.','Hi, create a poster from @Video1','Buatkan gambar gunung.',
+      'Tolong bikin foto ini lebih terang','Generate an image of a train with no people.'],
+    audio:['Generate audio of footsteps','Create sound effects for this video','Make a soundscape with @Image1',
+      'Please make an audio clip of rainfall','Generate SFX','Buat efek suara hujan']
+  };
+  for(const [kind,requests] of Object.entries(briefs))for(const q of requests)
+    assert.deepEqual(renderIntent(q,context),{kind,reuse:false},q);
+});
+
+test('instructions to hold or review win over a generation request',()=>{
+  for(const text of [
+    'Hold off on generating a video','Generate a video but hold','Generate a video, show me first.',
+    'Generate an image, I want to review it first.','Create audio. Wait for my approval!',
+    'Generate a video, draft only','Make a video but ask questions first','Generate a video but don’t render yet',
+    'Make a photo without generating anything','Create an image if I approve','Don’t make a video',
+    'Buat video 15s tapi jangan dulu','Buatkan gambar tapi tunggu persetujuan saya',
+    'Bikin suara hujan, kasih lihat dulu','Generate it now but wait until I approve',
+    'Create a video but only after I say go','Make me an image, not yet.'
+  ])assert.equal(renderIntent(text,context),null,text);
+});
+
+test('questions, examples, revisions, prompt requests and planning stay conversational',()=>{
+  for(const text of [
+    'Help me make a video', 'Plan a video', 'Make this video more dramatic','Create an outline for a video','Generate a video but polish the idea first', 'Create a plan to generate a video',
+    'Make an image but help me refine the idea first','Create a video, brainstorm with me',
+    'Make a video, refine it first', 'Improve my audio', 'Refine this image',
+    'hi','Do you have an idea for a 15s scene','Why did it fail to generate a video?',
+    'Can you generate a video?', 'How do I render this?', 'Generate a video?',
+    'Explain how to generate a video','I previously asked you to make an image.',
+    '"Generate a video"','Example: generate an image','Write "generate a video" in Indonesian.',
+    'Generate a prompt for audio','Create a video prompt using this prompt.','Create an image prompt','Make a video storyboard',
+    'Generate a shot list for a film','Make a video in three scenes','Make a list of videos',
+    'Make video generation faster','Generate a summary of the video','Create a video workflow',
+    'Please improve my audio prompt','Make it brighter','Add motion to @Image-1',
+    'Write a story about a movie','Make sure the image is dark','A photo of a cat',
+    'Bisa buatkan gambar?','Buat ide untuk video saya','Buatkan prompt video',
+    'Generate @Image-1','Generate a landscape','Yes','Go ahead',''
+  ])assert.equal(renderIntent(text,context),null,text);
+});
+
+test('comparative edits refine a matching draft and leave other kinds available',()=>{
+  const imageDraft={history:[{...previous,kind:'image'}]};
+  for(const question of ['Make the image brighter','Tolong bikin foto ini lebih terang']){
+    assert.equal(renderIntent(question,imageDraft),null);
+    assert.deepEqual(renderIntent(question,context),{kind:'image',reuse:false});
+  }
+});
+
+test('an explicit follow-up reuses the immediately preceding typed media prompt only',()=>{
+  for(const q of ['generate this video now','generate it now','Please render that!','Generate this prompt','ok, generate it',
+    'render now','buat yang tadi','Buatkan itu sekarang','langsung render ini'])
+    assert.deepEqual(renderIntent(q,context),{kind:'video',reuse:true,prompt},q);
+  for(const kind of ['audio','image','video'])
+    assert.deepEqual(renderIntent('Generate it now',{history:[{...previous,kind}]}),{kind,reuse:true,prompt});
+  for(const last of [{role:'user'}, {mode:'plan'},{mode:'chat'},{kind:'other'},{content:' '}])
+    assert.equal(renderIntent('generate it now',{history:[previous,{...previous,...last}]}),null);
+  assert.equal(renderIntent('generate it now',{...context,history:[]}),null);
+});
+
+test('direct commands create the requested medium even with a stale draft or different references',()=>{
+  const examples={
+    video:['Make a video','make a video with audio','make a 20s video using Pika H3',
+      'Make a video of a girl learning to draw','Make a video of a train turning into a painting',
+      'Make a 35s video in two scenes','Render a 40s video split into three scenes using Pika H3',
+      'Using Pika H3 Flex, make a 22-second scene from @Image-1.',
+      'Pika H3, make a video of a dancing robot.','Generate a video from this draft.',
+      'Hey! Could you make a 20s video of the sunset using Pika H3?',
+      'Can you please make me a video?', 'Use this image to generate a 30s video.',
+      'Make a video, not a prompt.', 'Buatkan video dengan 2 adegan selama 30 detik'],
+    image:['Make an image','Could you please make an image of an oak tree?',
+      'Qwen Image 2.1 Turbo: make an image.', 'Using Qwen Image 2.1, create an image of a forest.',
+      'Make an image based on this story.','Make an image of a man carrying a video camera.'],
+    audio:['Make audio','Make an audio','Make a 180 second audio clip',
+      'Stable Audio 3, make 180s of rain.', 'Please create a 3-minute audio track for this video.',
+      'Make a 2m31s audio clip using Stable Audio 3 Medium.','Make 165 seconds of audio in two scenes.']
+  };
+  for(const [kind,requests] of Object.entries(examples))for(const q of requests)
+    assert.deepEqual(renderIntent(q,context),{kind,reuse:false},q);
+});
+
+test('draft-only instructions cannot release a previous prompt by accident',()=>{
+  for(const q of ['Make this draft','Create that prompt','Make an image prompt','Please make an audio draft.',
+    'Make a 40s video prompt in 3 scenes using Pika H3','Make a draft using Pika H3',
+    'Create a prompt to make a video', 'Pika H3, make a video draft.',
+    'Make an image but save it as a draft first','Make a 2m31s audio prompt.',
+    'Can you make a prompt for a 30s video of the moon?',
+    'Make me a video using this image but wait until I approve.',
+    'Can you generate a video of any duration?','Can you make a video longer than 15s?',
+    'Can you help me generate a 30s video?','Can you generate a video or make an image?',
+    'Make a storyboard for a video in three scenes, total 45s.',
+    'Make a 30s video if it looks good.','"Make a 20s video using Pika H3."',
+    'Pika H3: "Make a 20s video."','Make a sentence containing "make a video"'])
+    assert.equal(renderIntent(q,context),null,q);
+});

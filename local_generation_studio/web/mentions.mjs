@@ -1,5 +1,6 @@
-import {$,el,icon} from './ui.mjs?v=d8f9f7132bf8';
-import {displayTags,mapMentions,normalizeMentions} from './graph.mjs?v=032cfa629122';
+import {installTagHover} from './chat-hover.mjs?v=f8665b6fe288';
+import {$,el,icon} from './ui.mjs?v=dbe7632316be';
+import {displayTags,mapMentions,normalizeMentions} from './graph.mjs?v=4f94a6e5f303';
 
 // Use the graph parser's boundaries and the original UTF-16 offsets, including
 // short aliases whose canonical spelling has a different length.
@@ -97,17 +98,20 @@ function caret(t,end){
   mirror.remove();
   return {x,y:Math.max(rect.top,Math.min(y,rect.bottom-18)),h:parseFloat(style.lineHeight)||21};
 }
-export function referenceMenu(getState,hidden){
-  const t=$('prompt'),popup=el('div'),list=el('div','mentionItems');
-  popup.id='mentions';popup.hidden=true;
-  list.id='mentionOptions';list.setAttribute('role','listbox');list.setAttribute('aria-label','Attached references');
+export function referenceMenu(getState,hidden,{textarea=$('prompt'),scrollParent=$('controls'),id='mentions'}={}){
+  const t=textarea,popup=el('div'),list=el('div','mentionItems');
+  popup.id=id;popup.hidden=true;
+  list.id=id==='mentions'?'mentionOptions':id+'Options';list.setAttribute('role','listbox');list.setAttribute('aria-label','Attached references');
   const header=el('div','mentionHeader');
   header.append(el('strong','','References'),el('span','','↑ ↓   Navigate   ·   Enter   Select'));
   popup.append(header,list);document.body.append(popup);
   t.setAttribute('aria-autocomplete','list');t.setAttribute('aria-controls',list.id);
   t.setAttribute('aria-haspopup','listbox');
   let choices=[],index=0;
+  const files=new WeakMap();
+  const hover=installTagHover(popup,(_,node)=>files.get(node),hidden);
   function close(){
+    hover.close();
     popup.hidden=true;list.replaceChildren();choices=[];index=0;
     t.removeAttribute('aria-activedescendant');
   }
@@ -143,7 +147,7 @@ export function referenceMenu(getState,hidden){
     close();
     if(!pending||!s||!['edit','omni'].includes(s.mode)||s.profile.tag==='source')return;
     const query=key(pending.token);
-    for(const [file,aliases] of displayTags(s)){
+    for(const [file,aliases] of s.chatTags||displayTags(s)){
       if(file.missing)continue;
       for(const tag of aliases){
         if(key(tag).startsWith(query))choices.push({file,tag});
@@ -152,9 +156,10 @@ export function referenceMenu(getState,hidden){
     if(!choices.length&&query!=='@')return;
     for(const [i,{file,tag}] of choices.entries()){
       const item=el('button','mentionOption'),thumb=el('span','mentionThumb');
-      item.type='button';item.tabIndex=-1;item.id='mention-'+i;item.setAttribute('role','option');
+      item.type='button';item.tabIndex=-1;item.id=(id==='mentions'?'mention':id)+'-'+i;item.setAttribute('role','option');
+      item.dataset.previewTag=tag;files.set(item,file);
       const type=tag.startsWith('@Audio')?'audio':file.type;
-      if(hidden()||type==='audio')thumb.append(icon(type));
+      if(hidden()||type==='audio'||!file.url)thumb.append(icon(type));
       else{
         const m=el(type==='image'?'img':'video');
         if(type==='image')m.alt='';
@@ -162,7 +167,7 @@ export function referenceMenu(getState,hidden){
         m.src=file.url;thumb.append(m);
       }
       const label=el('span','mentionLabel');
-      const nickname=file.nickname?.trim();
+      const nickname=(file.nickname||file.description)?.trim();
       label.append(el('b','',tag),el('bdi','',nickname?nickname+' · '+file.file.name:file.file.name));
       const role=s.mode==='edit'&&file===s.refs[0]?'Source':type==='audio'&&file.type==='video'?'Clip audio':type;
       item.append(thumb,label,el('small','',role));
@@ -175,6 +180,7 @@ export function referenceMenu(getState,hidden){
   }
   t.addEventListener('input',e=>{if(!e.isComposing)update()});
   t.addEventListener('paste',e=>{
+    if(e.clipboardData?.files?.length)return;
     const text=e.clipboardData?.getData('text/plain');
     if(!text)return;
     // Include adjacent characters in boundary checks for a mid-word paste.
@@ -201,8 +207,14 @@ export function referenceMenu(getState,hidden){
   t.addEventListener('blur',close);
   t.addEventListener('pointerdown',close);
   t.addEventListener('scroll',position);
-  $('controls').addEventListener('scroll',position);
+  scrollParent?.addEventListener('scroll',position);
   window.addEventListener('resize',position);
   window.addEventListener('scroll',position);
-  return {close,insert};
+  function destroy(){
+    hover.destroy();close();popup.remove();
+    scrollParent?.removeEventListener('scroll',position);
+    window.removeEventListener('resize',position);
+    window.removeEventListener('scroll',position);
+  }
+  return {close,insert,destroy};
 }

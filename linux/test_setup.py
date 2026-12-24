@@ -27,7 +27,7 @@ def test_install(base):
     (pkg / "linux").mkdir(parents=True)
     for name in ("install.sh", "setup_studio.py", "README.md", "studio.py"):
         shutil.copyfile(HERE / name, pkg / "linux" / name)
-    for name in ("device_info.py", "creations.py", "workers.py", "__init__.py", "README.md"):
+    for name in ("device_info.py", "creations.py", "workers.py", "assistant_runtime.py", "timeline.py", "remote.py", "__init__.py", "README.md"):
         (pkg / SLUG).mkdir(exist_ok=True)
         shutil.copyfile(src / name, pkg / SLUG / name)
     shutil.copytree(src / "web", pkg / SLUG / "web")
@@ -63,7 +63,7 @@ def test_install(base):
     defaults = {"root": str(root), "launcher": str(launcher), "port": "8188"}
     assert json.loads(cfg.read_text()) == defaults
     assert cfg.stat().st_mode & 0o777 == 0o600
-    for rel in ("web/logo.svg", "web/extension.js", "web/index.html", "web/studio.mjs", "device_info.py", "creations.py", "workers.py"):
+    for rel in ("web/logo.svg", "web/extension.js", "web/index.html", "web/studio.mjs", "device_info.py", "creations.py", "workers.py", "assistant_runtime.py", "timeline.py", "remote.py"):
         assert (live / rel).read_bytes() == (app / SLUG / rel).read_bytes() == (src / rel).read_bytes()
     assert menu.read_bytes() == shortcut.read_bytes()
     assert 'StartupWMClass=GenerationStudio' in menu.read_text()

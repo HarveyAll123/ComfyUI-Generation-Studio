@@ -1,0 +1,633 @@
+// Run with NODE_PATH pointing at playwright-core and Chromium installed.
+// All browser requests are intercepted, including uploads, jobs and their results.
+const assert=require('node:assert/strict');
+const path=require('node:path');
+const {chromium}=require('playwright-core');
+
+const web=path.resolve(__dirname,'../local_generation_studio/web');
+const origin='https://studio.invalid',folder='H3_Studio';
+const sourceNames=['front.png','detail.png'];
+const inventory={
+  diffusion_models:['minimax_h3_image_pruned_bf16','minimax_h3_fl2va_pruned_bf16','minimax_h3_ref2va_pruned_bf16'],
+  loras:['pika_h3_flex_ref2va_v1_bf16','pika_h3_flex_fl2va_v1_bf16'],
+  vae:['minimax_h3_image_vae_fp16','minimax_h3_video_vae_int8_convrot','minimax_h3_audio_vae_fp32'],
+  text_encoders:['qwen3vl_32b_minimax_h3_bf16','t5gemma_b_b_ul2'],
+  checkpoints:['stable_audio_3_medium']
+};
+const files=name=>(inventory[name]||[]).map(stem=>stem+'.safetensors');
+const node=required=>({input:{required}});
+const nodes={
+  ...Object.fromEntries(('UNETLoader VAELoader VAEDecode SaveImage ConditioningZeroOut MiniMaxH3ImageConditioning '+
+    'KSamplerSelect SamplerCustomAdvanced BasicGuider RandomNoise CreateVideo SaveVideo ModelAttentionBackend '+
+    'LoraLoaderModelOnly ManualSigmas BasicScheduler MiniMaxH3ReferenceToVideo LoadImage LoadVideo GetVideoComponents '+
+    'MiniMaxH3ImageToVideo ImageScale LoadAudio VAEDecodeAudio CLIPTextEncode SaveAudio').split(' ').map(k=>[k,{}])),
+  CheckpointLoaderSimple:node({ckpt_name:[files('checkpoints')]}),
+  CLIPLoader:node({clip_name:[files('text_encoders')],type:[['stable_audio','minimax']]}),
+  EmptyLatentAudio:node({seconds:['FLOAT',{min:1,max:1000}]}),
+  KSampler:node({sampler_name:[['lcm']],scheduler:[['simple']]})
+};
+const stats={system:{ram_total:128*2**30,ram_free:96*2**30},devices:[{
+  type:'cuda',name:'Mock GPU',vram_total:32*2**30,vram_free:31*2**30}]};
+const model={name:'Test model',id:'fixture',size:1024,disk:1024,locations:[
+  {uid:'fixture',path:'/fake/test.gguf',name:'test.gguf',source:'Folder'}]};
+const stale='Unrelated editor draft';
+const video='A slow push-in on the boy from @Image-1, ending on the expression in @Image-2.';
+const image='A still life of an amber vase in sunlight.';
+const audio='Steady rainfall on a tin roof.';
+
+// Small, in-memory fixtures exercise the browser's real media controls. There
+// is no camera, microphone, model or third-party asset involved.
+// A one-second VP8 WebM of two solid 32px frames (#124 and #fc4), encoded
+// once so the offline suite needs neither an encoder nor a running video clock.
+const webm=Buffer.from(
+  'GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwH/////////EU2bdKtNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHLTbuMU6uEElTDZ1OsggEc7AEAAAAAAABoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmpSrXsYMPQkBNgIxMYXZmNjEuMS4xMDBXQYxMYXZmNjEuMS4xMDAWVK5rzK4BAAAAAAAAQ9eBAXPFiBwE1fqBbBjPnIEAIrWcg3VuZIiBAIaFVl9WUDiDgQEj44OEHc1lAOCUsIEguoEgmoECVbCIVbeBAlW4gQISVMNn1nNzn2PAgGfImUWjh0VOQ09ERVJEh4xMYXZmNjEuMS4xMDBzc7FjwItjxYgcBNX6gWwYz2fIoEWjh0VOQ09ERVJEh5NMYXZjNjEuMy4xMDAgbGlidnB4H0O2deTngQCjtoEAAICQAgCdASogACAAAEcIhYWIhYSIAgICdaoCB/kBi8D+/y6p/+emf1t/H/mZ/3HYG67xAKOngQH0ANEBAAUQrAAYAB5X9AwAD5gA/u/OH/8pX7svSTqy+oiIKSMA','base64');
+function silentWav(){
+  const bytes=Buffer.alloc(16044);
+  bytes.write('RIFF');bytes.write('WAVEfmt ',8);bytes.write('data',36);
+  for(const [at,value] of [[4,16036],[16,16],[24,8000],[28,16000],[40,16000]])bytes.writeUInt32LE(value,at);
+  for(const [at,value] of [[20,1],[22,1],[32,2],[34,16]])bytes.writeUInt16LE(value,at);
+  return bytes;
+}
+
+async function main(){
+  const browser=await chromium.launch({headless:true,args:['--disable-gpu','--disable-background-networking','--mute-audio',
+    '--disable-sync','--no-first-run']});
+  const errors=[],jobs=[],uploads=[],history=new Map(),calls=[],phoneOps=[];
+  const sources=new Map(),outputs=new Map(),continuations=[];
+  let allowedVisual='',missingVisual=false;
+  let reply,rejectNext=false;
+  try {
+    const ctx=await browser.newContext({offline:true,serviceWorkers:'block',reducedMotion:'reduce',
+      viewport:{width:1440,height:920}});
+    await ctx.addInitScript(()=>{
+      localStorage.setItem('studio1:privacy','true');
+      localStorage.setItem('studio.hideAttachments','1');
+    });
+    await ctx.routeWebSocket('**/*',()=>{});
+    await ctx.route('**/*',async route=>{
+      const req=route.request(),url=new URL(req.url()),p=url.pathname;
+      const json=data=>route.fulfill({json:data});
+      try{
+        assert.equal(url.origin,origin);
+        if(req.method()==='POST'){
+          if(p==='/api/generation-studio/remote'){
+            const {op}=req.postDataJSON();
+            phoneOps.push(op);
+            assert(['hello','status'].includes(op),'Chat must leave remote access and approval to the user');
+            return json({enabled:false,devices:[],interfaces:[],pending:null});
+          }
+          if(p.endsWith('/assistant/info'))return json({folders:{Folder:['/fake']},runtime:true});
+          if(p.endsWith('/assistant/scan'))return json({models:[model],profiles:[],issues:[],runtime:true});
+          if(p.endsWith('/assistant/chat')){
+            const body=req.postDataJSON();
+            calls.push(body);
+            assert.doesNotMatch(JSON.stringify(body.messages),/Unrelated editor draft/);
+            return json({reply});
+          }
+          if(p==='/api/generation-studio/director/frame'){
+            assert.equal(req.headers()['x-studio-director'],'1');
+            const body=req.postDataJSON();
+            assert.equal(body.kind,'video');
+            assert.equal(outputs.get(body.filename)?.[0],'video/webm');
+            const name='continuation-'+continuations.length+'.png';
+            continuations.push({...body,name});
+            return json({name,path:folder+'/'+name,type:'image',width:64,height:64});
+          }
+          if(p==='/api/upload/image'){
+            const raw=req.postDataBuffer(),name=/filename="([^"]+)"/.exec(raw.toString('latin1'))?.[1];
+            assert(sources.has(name)&&raw.includes(sources.get(name))&&raw.includes(folder),'unexpected reference');
+            uploads.push(name);
+            return json({name,subfolder:folder,type:'input'});
+          }
+          if(p==='/api/prompt'){
+            const {prompt:graph,prompt_id:id}=req.postDataJSON();
+            assert(id&&!history.has(id),'missing or replayed job ID');
+            jobs.push(graph);
+            if(rejectNext){
+              rejectNext=false;
+              return route.fulfill({status:400,json:{error:{message:'Fixture rejected this workflow.'}}});
+            }
+            const [save,key,ext]=graph[92]?[92,'videos','mp4']:graph[9]?[9,'images','png']:[8,'audio','flac'];
+            const prefix=path.basename(graph[save].inputs.filename_prefix);
+            let n=1,filename;
+            do{filename=prefix+'_'+String(n++).padStart(5,'0')+'_.'+ext}while(outputs.has(filename));
+            outputs.set(filename,ext==='png'?['image/png',sources.get(sourceNames[0])]:
+              ext==='mp4'?['video/webm',webm]:['audio/wav',silentWav()]);
+            history.set(id,{status:{completed:true,status_str:'success',messages:[]},
+              outputs:{[save]:{[key]:[{filename,subfolder:folder,type:'output'}]}}});
+            return json({prompt_id:id});
+          }
+        }
+        if(p==='/api/view'){
+          const name=url.searchParams.get('filename');
+          if(url.searchParams.get('type')==='input'){
+            if(continuations.some(f=>f.name===name)){
+              assert.equal(req.method(),'HEAD','the hidden continuation needs only an input existence check');
+              return route.fulfill({status:200,contentType:'image/png',body:''});
+            }
+            assert(uploads.includes(name));
+            return route.fulfill({contentType:'image/png',body:req.method()==='HEAD'?'':sources.get(name)});
+          }
+          assert.equal(url.searchParams.get('type'),'output');
+          assert.equal(url.searchParams.get('subfolder'),folder);
+          assert(outputs.has(name),'unknown result '+name);
+          const [contentType,bytes]=outputs.get(name);
+          if(!contentType.startsWith('audio/'))assert.equal(name,allowedVisual,'privacy fetched a hidden result');
+          if(missingVisual&&!contentType.startsWith('audio/'))return route.fulfill({status:404,body:''});
+          const range=req.headers().range?.match(/^bytes=(\d+)-(\d*)$/);
+          const start=Number(range?.[1]||0),end=Math.min(Number(range?.[2]||bytes.length-1),bytes.length-1);
+          const headers={'accept-ranges':'bytes','cache-control':'no-store'};
+          if(range)headers['content-range']='bytes '+start+'-'+end+'/'+bytes.length;
+          return route.fulfill({status:range?206:200,contentType,headers,body:bytes.subarray(start,end+1)});
+        }
+        assert.equal(req.method(),'GET','unexpected write to '+p);
+        if(p.startsWith('/api/models/'))return json(files(p.split('/').at(-1)));
+        if(p==='/api/object_info')return json(nodes);
+        if(p==='/api/system_stats')return json(stats);
+        if(p==='/api/features')return json({max_upload_size:104857600});
+        if(p==='/api/generation-studio/capabilities')return json({});
+        if(p==='/api/generation-studio/creations')return json({items:[],total:0});
+        if(p==='/api/generation-studio/remote')return json({enabled:false,devices:[],hosts:[],pending:null});
+        if(p==='/api/queue')return json({queue_pending:[],queue_running:[]});
+        if(p==='/api/jobs')return json({jobs:[],pagination:{total:0}});
+        if(p.startsWith('/api/history/')){
+          const id=p.split('/').at(-1);
+          return json(history.has(id)?{[id]:history.get(id)}:{});
+        }
+        if(p.startsWith('/fonts/')||p==='/favicon.ico')return route.fulfill({status:204,body:''});
+        assert.match(p,/^\/(?:[\w-]+\.(?:mjs|html|css|svg)|art\/[\w-]+\.svg|graphs\/[\w-]+\.json)$/);
+        return route.fulfill({path:path.join(web,p.slice(1)),...(p.endsWith('.mjs')?{contentType:'text/javascript'}:{})});
+      }catch(e){errors.push(e.message);return route.abort()}
+    });
+
+    const page=await ctx.newPage();
+    page.setDefaultTimeout(6500);
+    page.on('pageerror',e=>errors.push(e.message));
+    page.on('dialog',async d=>{errors.push('Unexpected confirmation '+d.message());await d.dismiss()});
+    const chat=page.locator('#assistantPanel');
+    const click=name=>chat.getByRole('button',{name,exact:true}).first().click();
+    const ready=()=>page.waitForFunction(()=>document.documentElement.dataset.studioReady==='true');
+    const send=async(question,answer)=>{
+      reply=answer;
+      await chat.getByLabel('Creative brief').fill(question);
+      await click('Send');
+    };
+    const result=chat.locator('.as-render').first();
+    const resultButton=name=>result.getByRole('button',{name,exact:true});
+    const covered=async()=>{
+      await resultButton('Show').waitFor();
+      assert.equal(await result.locator('img,video').count(),0,'hidden results have no visual player');
+      allowedVisual='';
+    };
+    const lastName=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('studio1:results'))[0].file.filename);
+    const decodedImage=async()=>{
+      const img=result.locator('img');
+      await img.waitFor();
+      await img.scrollIntoViewIfNeeded();
+      await page.waitForFunction(()=>document.querySelector('.as-render img')?.naturalWidth===64);
+    };
+    const canPlay=async kind=>{
+      const player=result.locator(kind);
+      await player.waitFor();
+      assert(await player.evaluate(el=>el.controls&&!el.autoplay&&el.paused),'expected paused, user-controlled '+kind);
+      await player.evaluate(async el=>{
+        await el.play();
+        if(el.paused)throw Error('Playback did not start');
+        el.pause();
+      });
+      assert.equal(await player.evaluate(el=>el.paused),true);
+    };
+    const completed=async(kind,count,visible=false)=>{
+      try {
+        await page.waitForFunction(({kind,count})=>{
+          const recent=JSON.parse(localStorage.getItem('studio1:results')||'[]');
+          return recent.length>=count&&recent[0].kind===kind;
+        },{kind,count});
+      }catch(e){
+        console.error({kind,jobs:jobs.length,uploads,errors,chat:(await chat.innerText()).slice(-650),
+          work:await page.evaluate(()=>localStorage.getItem('studio1:work')?.slice(0,180))});
+        throw e;
+      }
+      await chat.locator('.as-render').getByRole('button',{name:'Open result'}).first().waitFor();
+      // On webviews with no native bridge the completion card must leave Send accessible.
+      const card=page.locator('.readyCard');
+      if(await card.isVisible()){
+        const box=await card.boundingBox();
+        const send=await chat.getByRole('button',{name:'Send',exact:true}).boundingBox();
+        assert(box.y+box.height<send.y,'notification obscures Send');
+      }
+      assert.equal(jobs.length,count,'one submission per request');
+      if(!visible)assert.equal(await chat.locator('.as-render img, .as-render video, .as-sample').count(),0);
+      assert(await chat.isVisible());
+      assert.equal(await page.inputValue('#prompt'),stale);
+      assert.deepEqual(errors,[]);
+      return page.evaluate(()=>JSON.parse(localStorage.getItem('studio1:results'))[0].recipe);
+    };
+    await page.goto(origin+'/index.html?desktop=1');
+    await ready();
+    await page.fill('#prompt',stale);
+    await page.click('[data-space=assistant]');
+    await click('Language models');
+    await click('Scan installed models');
+    await chat.locator('.as-inspector select').filter({has:page.locator('option[value="fixture"]')}).selectOption('fixture');
+    await click('Done');
+
+    // The user asked for advice or a prompt only. Even a model-generated marker cannot authorize a render.
+    await send('How does a video prompt work?','[[studio:video]] A drone rises above a forest.');
+    await chat.getByText('A drone rises above a forest.',{exact:true}).first().waitFor();
+    await send('Write a video prompt for a snowy hill.','Snow settles on a hillside.');
+    await chat.getByText('Snow settles on a hillside.',{exact:true}).first().waitFor();
+    assert.deepEqual(jobs,[]);
+    assert.deepEqual(uploads,[]);
+    await click('New chat');
+
+    // Solid colors make each upload identifiable without borrowing any personal files.
+    const pixels=await page.evaluate(()=>['#124','#fc4'].map(color=>{
+      const canvas=document.createElement('canvas');canvas.width=64;canvas.height=64;
+      const c=canvas.getContext('2d');c.fillStyle=color;c.fillRect(0,0,64,64);
+      return canvas.toDataURL().split(',')[1];
+    }));
+    sourceNames.forEach((name,i)=>sources.set(name,Buffer.from(pixels[i],'base64')));
+    await chat.locator('.as-composer input[type=file]').setInputFiles(
+      [...sources].map(([name,buffer])=>({name,buffer,mimeType:'image/png'})));
+    assert.equal(await chat.locator('.as-sample').count(),0);
+    await page.click('#privacy');
+    assert.equal(await page.getAttribute('#privacy','aria-pressed'),'false');
+    const previews=chat.locator('.as-upload img');
+    await previews.nth(1).waitFor();
+    assert.equal(await previews.count(),2);
+    const menu=page.locator('#chatMentions');
+    await click('@');
+    await menu.locator('.mentionOption img').nth(1).waitFor();
+    const option=menu.locator('.mentionOption').nth(1);
+    await option.hover();
+    await page.locator('.as-tag-hover img').waitFor();
+    assert.equal(await page.locator('.as-tag-name').innerText(),sourceNames[1]);
+    assert.equal(await option.getAttribute('tabindex'),'-1');
+    await page.keyboard.press('Escape');
+    await chat.getByLabel('Creative brief').fill('');
+    await page.click('#privacy');
+    assert.equal(await page.getAttribute('#privacy','aria-pressed'),'true');
+    assert.equal(await chat.locator('.as-sample').count(),0);
+    assert.deepEqual(await chat.locator('.as-upload .as-filename:visible').allTextContents(),sourceNames);
+    const composer=chat.getByLabel('Creative brief');
+    await composer.fill('Use ');
+    await click('@');
+    assert.equal(await menu.locator('[role=option]').count(),2);
+    assert.equal(await menu.locator('img,video').count(),0);
+    await composer.press('ArrowDown');
+    await composer.press('Enter');
+    assert.equal(await composer.inputValue(),'Use @Image-2 ');
+    assert.equal(calls.length,2,'selecting a tag by keyboard cannot send Chat');
+    await composer.evaluate(el=>{
+      const data=new DataTransfer();
+      data.setData('text/plain','@image_1 @Video-1 @Audio2');
+      el.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
+    });
+    assert.equal(await composer.inputValue(),'Use @Image-2 @Image-1 @Video-1 @Audio-2');
+    await composer.fill('Use @image_1 and @Video-1 together.');
+    for(const [label,category] of [['@image_1','matched'],['@Video-1','missing']]){
+      const tag=chat.locator('.as-chat-highlights mark.'+category+'-mention');
+      assert(await tag.isVisible(),label+' must be highlighted');
+      assert.equal(await tag.innerText(),label);
+      const [r,g,b]=await tag.evaluate(mark=>getComputedStyle(mark).color.match(/\d+/g).map(Number));
+      assert(category==='matched'?g>r&&g>b:r>g&&r>b,label+' highlight color');
+    }
+    await composer.fill('');
+    assert.equal(await chat.locator('.as-chat-highlights mark:visible').count(),0);
+    await send('Generate a video using @Video-1.','Should not ask the model for a missing file.');
+    await chat.locator('.as-foot.as-warning').filter({hasText:/@Video-1/}).waitFor();
+    assert.equal(calls.length,2);
+    assert.equal(uploads.length,0);
+    assert.equal(jobs.length,0);
+    await send('generate a video with this boy 15s using pika h3',video);
+    const recipe=await completed('video',1);
+    assert.equal(recipe.model,'pika');
+    assert.match(await chat.locator('.as-render').innerText(),/Pika H3 Flex.*Omni.*15s/);
+    assert.deepEqual(await chat.locator('.as-assistant .as-content mark.matched-mention').allTextContents(),['@Image-1','@Image-2']);
+    assert.equal(recipe.mode,'omni');
+    assert.equal(recipe.settings.seconds,15);
+    assert.equal(recipe.prompt,video);
+    assert.deepEqual(recipe.refs.map(r=>r.name),sourceNames);
+    assert.deepEqual([...uploads].sort(),[...sourceNames].sort());
+    const graph=jobs[0],inputs=graph[136].inputs;
+    assert.equal(graph[136].class_type,'MiniMaxH3ReferenceToVideo');
+    assert.equal(graph[145].inputs.lora_name,'pika_h3_flex_ref2va_v1_bf16.safetensors');
+    assert.equal(graph[92].inputs.filename_prefix,'H3_Studio/pika-omni');
+    assert.equal(inputs.length,362,'H3 time compression requires 17n+5 frames at 24 fps');
+    assert.equal(inputs.prompt,video.replace('@Image-1','<Picture 1>').replace('@Image-2','<Picture 2>'));
+    sourceNames.forEach((name,i)=>{
+      const [id]=inputs['ref_images.ref_image_'+i];
+      assert.equal(graph[id].class_type,'LoadImage');
+      assert.equal(graph[id].inputs.image,folder+'/'+name);
+    });
+    // Revealing just one private card never disables Privacy for the app.
+    await covered();
+    allowedVisual=await lastName();
+    await resultButton('Show').click();
+    await canPlay('video');
+    assert.equal(await page.getAttribute('#privacy','aria-pressed'),'true');
+    await resultButton('Hide').click();
+    await covered();
+    allowedVisual=await lastName();
+    await resultButton('Show').click();
+    await result.locator('video').waitFor();
+    await page.keyboard.press('Escape');
+    await covered();
+    allowedVisual=await lastName();
+    await resultButton('Show').click();
+    await result.locator('video').waitFor();
+    await resultButton('Open result').click();
+    await page.locator('#reveal').waitFor();
+    assert.equal(await page.locator('#coverTitle').innerText(),'Video ready');
+    assert.equal(await page.locator('#visual img, #visual video').count(),0);
+    await page.click('[data-space=assistant]');
+    await covered();
+    await composer.fill('Generate a video from @image1 and @Image_2');
+    await click('Remove front.png');
+    assert.equal(await composer.inputValue(),'Generate a video from @image1 and @Image_2');
+    assert.equal(await chat.locator('.as-chat-highlights mark.missing-mention').count(),0);
+    assert.deepEqual(await chat.locator('.as-chat-highlights mark.matched-mention').allTextContents(),['@image1','@Image_2']);
+    await click('New chat');
+    await page.click('#privacy');
+    allowedVisual='h3-text_00001_.png';
+    await send('**Generate an image** of an amber vase.',image);
+    const still=await completed('image',2,true);
+    await page.locator('.readyCard img[src^="data:image/jpeg"]').waitFor();
+    await page.click('#privacy');
+    assert.equal(still.mode,'text');
+    assert.equal(jobs[1][32].inputs.prompt,image);
+    assert.equal(jobs[1][9].inputs.filename_prefix,'H3_Studio/h3-text');
+    await covered();
+    allowedVisual=await lastName();
+    await resultButton('Show').click();
+    await decodedImage();
+    await resultButton('Hide').click();
+    await covered();
+    allowedVisual=await lastName();
+    await page.click('#privacy');
+    await decodedImage();
+    await page.click('#privacy');
+    await covered();
+    await click('New chat');
+    await send('Generate a 7 second sound effect of rain.',audio);
+    const sound=await completed('audio',3);
+    assert.equal(sound.model,'stable-audio-3');
+    await canPlay('audio');
+    assert.equal(await resultButton('Show').count(),0,'audio does not need a privacy gate');
+    assert.equal(jobs[2][3].inputs.text,audio);
+    assert.equal(jobs[2][5].inputs.seconds,7);
+    assert.equal(uploads.length,2);
+    assert.equal(calls.length,5);
+
+    // Requests for review take precedence. The next instruction dispatches exactly
+    // that held prompt without spending another turn on a new model completion.
+    await click('New chat');
+    const held='A misty city skyline at dawn.';
+    await send('Generate a video of a city 12s using Pika H3, but show me the prompt first.',held);
+    await chat.getByText(held,{exact:true}).first().waitFor();
+    assert.equal(jobs.length,3);
+    assert.equal(calls.length,6);
+    const refined='A pale dawn breaks over a misty city.';
+    await send('Refine it with softer light.','[[title:City at first light]]\n**'+refined+'**');
+    await chat.getByText(refined,{exact:true}).first().waitFor();
+    await chat.locator('.as-thread').filter({hasText:'City at first light'}).first().waitFor();
+    assert(!((await chat.innerText()).includes('[[title:')));
+    assert.equal(jobs.length,3,'refinement must not submit a render');
+    assert.equal(calls.length,7);
+    await send('generate it now','Unexpected second model reply.');
+    const resumed=await completed('video',4);
+    assert.equal(calls.length,7,'releasing the held prompt should not call the model');
+    assert.equal(resumed.model,'pika');
+    assert.equal(resumed.settings.seconds,12);
+    assert.equal(jobs[3][136].inputs.prompt,refined);
+    assert.equal(jobs[3][136].inputs.length,294);
+    assert.equal(jobs[3][92].inputs.filename_prefix,'H3_Studio/pika-text');
+    await covered();
+    allowedVisual=await lastName();
+    await page.click('#privacy');
+    await canPlay('video');
+    await page.click('#privacy');
+    await covered();
+
+    await click('New chat');
+    await send('Generate an image.','Which subject should I show?');
+    await chat.locator('.as-warning').filter({hasText:/clarification/i}).waitFor();
+    assert.equal(jobs.length,4,'a clarification question cannot become a prompt');
+
+    // ComfyUI rejections should be visible without leaving Chat, and never retried automatically.
+    await click('New chat');
+    rejectNext=true;
+    await send('Generate an image of a starry sky.','A field of stars at night.');
+    await chat.locator('.as-render').filter({hasText:/failed/i}).first().waitFor();
+    await page.locator('.readyCard.failed .readyMark svg').first().waitFor();
+    assert.equal(await page.locator('.readyCard.failed img').count(),0);
+    assert.equal(jobs.length,5);
+    assert.equal(await page.evaluate(()=>JSON.stringify(localStorage).includes('base64,')),false);
+    await page.reload();await ready();await page.click('[data-space=assistant]');
+    await chat.locator('.as-new:enabled').waitFor();
+    // A restored card needs only the saved output, never the original inputs.
+    await chat.locator('.as-thread').filter({hasText:/amber vase/i}).click();
+    await covered();
+    allowedVisual='h3-text_00001_.png';
+    missingVisual=true;
+    await resultButton('Show').click();
+    await result.locator('img').scrollIntoViewIfNeeded();
+    await result.locator('.as-output-error').waitFor();
+    await resultButton('Hide').click();
+    await covered();
+    assert.equal(await result.locator('.as-output-error').count(),0);
+    missingVisual=false;
+    allowedVisual='h3-text_00001_.png';
+    await resultButton('Show').click();
+    await decodedImage();
+    assert.equal(await result.getByRole('link',{name:'Download'}).getAttribute('download'),allowedVisual);
+    await resultButton('Hide').click();
+    await covered();
+    await chat.locator('.as-thread').filter({hasText:/sound effect/i}).click();
+    await canPlay('audio');
+    assert.equal(jobs.length,5,'reopening a chat must never replay a render');
+
+    // Creative advice, planning and revision stay in Chat even when a request
+    // includes a render verb.
+    await click('New chat');
+    const before=calls.length;
+    for(const [request,response] of [
+      ['Help me make a video of a train.','Where should the train arrive?'],
+      ['Plan an image of a station.','Start with the platform in the foreground.'],
+      ['Refine this audio prompt: generate a train whistle.','A distant train whistle in the mountains.']
+    ]){
+      await composer.fill(request);
+      assert.match(await chat.locator('.as-foot').innerText(),/Chat only/);
+      await send(request,response);
+      await chat.getByText(response,{exact:true}).first().waitFor();
+      assert.equal(await chat.locator('.as-render').count(),0);
+      assert.equal(await page.locator('.readyCard.failed').count(),0);
+      assert.equal(jobs.length,5);
+    }
+    assert.equal(calls.length,before+3);
+    assert.match(JSON.stringify(calls[before].messages),/creative collaborator/);
+
+    // Help replies stay in Chat. An explicit workspace request opens Phone
+    // without enabling remote access, issuing an invitation or granting trust.
+    await send('How do I connect my phone?','');
+    await chat.getByText(/Approve only if the six digits match/).first().waitFor();
+    await chat.getByRole('button',{name:'Open Phone'}).waitFor();
+    assert.deepEqual(phoneOps,[]);
+    await send('Connect my phone','');
+    const phone=page.locator('#remotePanel');
+    await phone.getByText('No trusted phones yet.').waitFor();
+    assert.equal(await phone.locator('[data-sr=state]').innerText(),'Off');
+    assert.deepEqual(phoneOps,['hello']);
+    await page.click('[data-space=assistant]');
+    await send('Open video','');
+    await page.locator('header [data-kind=video][aria-pressed=true]').waitFor();
+    await page.click('[data-space=assistant]');
+    assert.equal(calls.length,before+3,'local workspace commands need no model');
+
+    // Only an explicit Director request changes the project. Re-sending a
+    // saved storyboard must never duplicate shots or bypass the review.
+    const project=()=>page.evaluate(()=>{
+      const book=JSON.parse(localStorage.getItem('studio1:director-v1'));
+      return book.projects.find(p=>p.id===book.current);
+    });
+    const scene={title:'Arrival',prompt:'A train arrives at the platform.',kind:'video',seconds:5,transition:'cut'};
+    await click('New chat');
+    await send('Plan a storyboard about a train.',JSON.stringify([scene]));
+    await chat.getByRole('button',{name:'Review scenes'}).waitFor();
+    assert.equal((await project()).scenes.length,0,'a storyboard draft should stay in Chat');
+    await send('Send this storyboard to Director','');
+    await chat.getByText(/Added 1 shot/).first().waitFor();
+    const first=await project();
+    assert.deepEqual(first.scenes.map(s=>s.prompt),[scene.prompt]);
+    await send('Send this storyboard to Director','');
+    await chat.getByText(/already in Director/).first().waitFor();
+    assert.deepEqual(await project(),first);
+    await click('Open Director');
+    await page.locator('#directorPanel').getByText('Arrival',{exact:true}).first().waitFor();
+    await page.click('[data-space=assistant]');
+    await click('New chat');
+    const next={...scene,title:'Departure',prompt:'The train leaves at dusk.'};
+    await send('Create a storyboard in Director about a departing train.',JSON.stringify([next]));
+    await chat.locator('.as-status').filter({hasText:'Added 1 shot'}).waitFor();
+    const created=await project();
+    assert.deepEqual(created.scenes.map(s=>s.prompt),[scene.prompt,next.prompt]);
+    await send('Send this storyboard to Director','');
+    await chat.getByText(/already in Director/).first().waitFor();
+    assert.deepEqual(await project(),created);
+    await send('Director status','');
+    await chat.getByText(/0 of 2 shots ready/).first().waitFor();
+    await send('Generate project','');
+    const review=page.locator('.dr-review[open]');
+    await review.getByRole('button',{name:'Approve & queue'}).waitFor();
+    assert.match(await review.innerText(),/A train arrives at the platform/);
+    await review.getByRole('button',{name:'Back'}).click();
+    assert.deepEqual(await project(),created);
+    assert.equal(calls.length,before+5,'only writing the storyboards should use the model');
+    assert.equal(jobs.length,5,'no submissions without project approval');
+    assert.deepEqual(phoneOps,['hello']);
+    await require('./clipboard-offline.cjs')(page);
+    assert.deepEqual(errors,[]);
+
+    // Start a clean, isolated session. Speed up the mock queue and Director
+    // timers without making the hidden editor fetch a single video frame.
+    allowedVisual='';jobs.length=0;calls.length=0;uploads.length=0;
+    outputs.clear();history.clear();
+    await page.evaluate(()=>localStorage.clear());
+    await page.addInitScript(()=>{
+      const epoch=Date.now(),start=performance.now();
+      Date.now=()=>epoch+Math.floor((performance.now()-start)*20);
+      const interval=window.setInterval.bind(window);
+      window.setInterval=(fn,ms,...args)=>interval(fn,[1000,1300].includes(ms)?75:ms,...args);
+      window.alertCount=0;
+      window.Audio=class{async play(){window.alertCount++}};
+    });
+    await page.reload();await ready();
+    await page.click('header [data-kind=video]');
+    await page.selectOption('#model','h3');
+    await page.click('[data-space=assistant]');
+    await click('Language models');await click('Scan installed models');
+    await chat.locator('.as-inspector select').filter({has:page.locator('option[value="fixture"]')}).selectOption('fixture');
+    await click('Done');
+    const sequence=async(count,total)=>{
+      try{
+        await page.waitForFunction(count=>{
+          const book=JSON.parse(localStorage.getItem('studio1:director-v1'));
+          const current=book.projects.find(p=>p.id===book.current);
+          return !current.plan?.length&&document.querySelectorAll('#assistantPanel .as-render[data-status=completed]').length===count;
+        },count,{timeout:15000});
+      }catch(e){
+        console.error({jobs:jobs.length,errors,chat:(await chat.innerText()).slice(-620),plan:(await project()).plan?.[0]?.i});
+        throw e;
+      }
+      const saved=(await project()).scenes.at(-1);
+      assert.equal(saved.seconds,total);
+      assert.equal(saved.parts.length,count);
+      assert.equal(new Set(saved.parts.map(p=>p.file.filename)).size,count);
+      assert.equal(await chat.locator('.as-render img, .as-render video').count(),0);
+      assert.equal(await page.locator('#visual img,#visual video,.readyCard img').count(),0);
+      assert.equal(await page.getAttribute('#privacy','aria-pressed'),'true');
+      assert.deepEqual(errors,[]);
+      return saved;
+    };
+    const shots=['A train leaves the canyon.','The train crosses a river.','It reaches the station.'];
+    await send('Make a 31 second video of a train using Pika H3',shots.join('\n\n'));
+    const train=await sequence(3,31);
+    assert.equal(train.model,'pika');
+    assert.equal(await page.evaluate(()=>window.alertCount),1,'one completion alert for the entire video');
+    assert.deepEqual(train.parts.map(p=>p.length),[15,11,5]);
+    assert.equal(jobs.length,3);
+    assert.deepEqual(jobs.map(g=>g[136].inputs.prompt),shots);
+    assert.deepEqual(jobs.map(g=>g[136].inputs.length),[362,277,124]);
+    assert.deepEqual(continuations.map(f=>[f.filename,f.end]),train.parts.slice(0,2).map(p=>[p.file.filename,p.length]));
+    for(const [i,g] of jobs.entries()){
+      assert.equal(g[145].inputs.lora_name,'pika_h3_flex_fl2va_v1_bf16.safetensors');
+      assert.equal(g[136].class_type,'MiniMaxH3ImageToVideo');
+      if(!i){assert.equal(g[136].inputs.first_frame,undefined);continue}
+      const scaled=g[g[136].inputs.first_frame[0]];
+      assert.equal(scaled.class_type,'ImageScale');
+      assert.equal(g[scaled.inputs.image[0]].inputs.image,folder+'/'+continuations[i-1].name);
+    }
+    await click('New chat');
+    const rain=['Light rain on the leaves.','The rain gradually fades.'];
+    await send('Make 170 seconds of audio of gentle rain',rain.join('\n\n'));
+    const weather=await sequence(2,170);
+    assert.equal(weather.model,'stable-audio-3');
+    assert.equal(await page.evaluate(()=>window.alertCount),2,'one more alert for the entire audio sequence');
+    assert.equal(jobs.length,5);
+    assert.deepEqual(jobs.slice(3).map(g=>g[3].inputs.text),rain);
+    assert.deepEqual(jobs.slice(3).map(g=>g[5].inputs.seconds),[150,20]);
+    assert.equal(continuations.length,2,'audio segments must never extract picture frames');
+    assert.equal(await chat.locator('.as-render audio').count(),2);
+
+    // An explicit draft retains its own model even when an unrelated model
+    // is open in the editor and the generated prose omits every model name.
+    await click('New chat');
+    const trainPrompt='A steam train emerges from a misty valley.';
+    await send('Make a video prompt of a train using Pika H3, 12s',trainPrompt);
+    await click('Review video prompt');
+    assert.equal(await chat.getByLabel('Draft model',{exact:true}).inputValue(),'pika');
+    assert.equal(await page.inputValue('#model'),'h3');
+    await click('Open draft');
+    await page.locator('header [data-kind=video][aria-pressed=true]').waitFor();
+    assert.equal(await page.inputValue('#model'),'pika');
+    assert.equal(await page.inputValue('#duration'),'12');
+    assert.equal(await page.inputValue('#prompt'),trainPrompt);
+    assert.equal(jobs.length,5,'a draft must never auto-submit');
+    assert.equal(calls.length,3,'one assistant reply per user request');
+    await page.click('[data-space=assistant]');
+    await click('New chat');
+    await send('Make a draft for a 31 second video of the coast using Pika H3','Waves break on the sand.');
+    await click('Review video prompt');
+    await click('Open draft');
+    await page.locator('#directorPanel .dr-split').filter({hasText:'15s + 11s + 5s'}).waitFor();
+    const pending=await project();
+    assert.equal(pending.scenes.at(-1).model,'pika');
+    assert.equal(pending.scenes.at(-1).seconds,31);
+    assert.equal(pending.plan?.length||0,0);
+    assert.equal(jobs.length,5,'opening a long draft must also wait for generation approval');
+    assert.deepEqual(errors,[]);
+    console.log('Offline generation passed. Pika Omni, playback, privacy, restored results, drafts, failures, advice, Phone, Director, clipboard, 31s video continuation and 170s audio.');
+  }finally{await browser.close()}
+}
+main().catch(e=>{console.error(e);process.exitCode=1});

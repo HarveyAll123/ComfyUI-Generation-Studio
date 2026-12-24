@@ -1,11 +1,11 @@
-import {legacyDraft} from './legacy-draft.mjs?v=27e2fa2e5f20';
-import {captureDraft,archiveDraft} from './drafts.mjs?v=6d020732a888';
-import {bridge} from './library.mjs?v=8ab975130873';
-import {largeImage} from './edit-size.mjs?v=9c77dc9293fb';
-import {active,issue,createGraph,template,names,steps} from './graph.mjs?v=032cfa629122';
+import {legacyDraft} from './legacy-draft.mjs?v=1e919c223e69';
+import {captureDraft,archiveDraft} from './drafts.mjs?v=d120b337429a';
+import {bridge} from './library.mjs?v=00b7712f7c17';
+import {largeImage} from './edit-size.mjs?v=b179717573b6';
+import {active,issue,createGraph,template,names,steps} from './graph.mjs?v=4f94a6e5f303';
 import {memory,pressure,parallel} from './capacity.mjs?v=b62927900a19';
-import {$,toast,error,el,btn,icon} from './ui.mjs?v=d8f9f7132bf8';
-import {deviceInfo} from './catalog.mjs?v=80fe8f53d2de';
+import {$,toast,error,el,btn,icon} from './ui.mjs?v=dbe7632316be';
+import {deviceInfo} from './catalog.mjs?v=2608e5883a10';
 const jsonPost=body=>({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
 const uuid=()=>crypto.randomUUID();
 const client=uuid();
@@ -23,7 +23,7 @@ async function request(path,opts={}){
   }
   return data;
 }
-async function upload(file){
+export async function upload(file){
   if(file.path)return file.path;
   const body=new FormData();body.append('type','input');body.append('subfolder','H3_Studio');
   // Own subfolder and simple paths keep nested inputs and non-ASCII filenames portable.
@@ -45,11 +45,19 @@ export function view(file){
 const route=j=>j.worker?'generation-studio/worker/':'';
 const MAX=32;
 const randomSeed=()=>{const [a,b]=crypto.getRandomValues(new Uint32Array(2));return (a%65536)*4294967296+b};
-const compact=j=>Object.fromEntries(['id','model','modelName','mode','steps','seed','started','kind','worker','large','solo','recipe'].map(k=>[k,j[k]]));
-export function queue(getState,show){
+const compact=j=>Object.fromEntries(['id','model','modelName','mode','steps','seed','started','kind','jobKey','sourceId','worker','large','solo','recipe'].map(k=>[k,j[k]]));
+export function queue(getState,show,onFailure){
   const queued=[],running=[],preparing=[],tasks=$('taskView'),generate=$('generate'),copies=$('copies');
   let stats,paused=false,dispatching=false,prepping=false,ws,lastPoll=0,block='',issueText='',lastWorkerCheck=0;
   let owner=false,lockPending=false,nextTime=0;
+  const outcomes=new Map();
+  const key=j=>j.jobKey||j.id;
+  let assistantBusy=false,sequenceBusy=false;
+  window.addEventListener('studio-assistant-busy',event=>{assistantBusy=!!event.detail;watchWork();if(!assistantBusy)dispatch()});
+  function ended(j,status,file){
+    outcomes.set(key(j),{id:key(j),sourceId:j.sourceId,kind:j.kind,status,progress:file?100:0,file,seed:j.seed});
+    if(outcomes.size>250)outcomes.delete(outcomes.keys().next().value);
+  }
   const size=()=>running.length+queued.length+preparing.length;
   let watching=false,notifying=0;
   function watch(needed){
@@ -60,7 +68,7 @@ export function queue(getState,show){
     }catch{} // An embedded page still has its normal polling timer.
   }
   function watchWork(){
-    watch(owner&&!!(running.length||notifying||!paused&&(queued.length||preparing.length)));
+    watch(assistantBusy||sequenceBusy||owner&&!!(running.length||notifying||!paused&&(queued.length||preparing.length)));
   }
   function persist(){
     try{
@@ -71,7 +79,8 @@ export function queue(getState,show){
       }
       localStorage.setItem('studio1:work',JSON.stringify({running:tracked,queued:waiting}));
       localStorage.removeItem('studio1:pending');
-    }catch{toast('Storage full. Keep Studio open until the queue finishes.')}
+      return true;
+    }catch{toast('Storage full. Keep Studio open until the queue finishes.');return false}
   }
   function sync(){
     const s=getState(),n=Number(copies.value);
@@ -122,6 +131,8 @@ export function queue(getState,show){
     $('pauseTasks').disabled=!owner||(!items.length&&!paused);
   }
   function display(){
+    const badge=$('workspaceCount');
+    if(badge){badge.textContent=size()||'';badge.hidden=!size()}
     watchWork();
     const count=size(),j=running[0];
     const chip=$('tasks').querySelector('span');chip.hidden=count===0;chip.textContent=String(count);
@@ -138,7 +149,7 @@ export function queue(getState,show){
     sync();
   }
   function failure(message){
-    issueText=message;paused=true;error(message);toast(message.slice(0,115));
+    issueText=message;paused=true;error(message);toast(message.slice(0,115));onFailure?.();
   }
   async function health(){
     try{
@@ -175,6 +186,7 @@ export function queue(getState,show){
   function remove(list,j){const i=list.indexOf(j);if(i>=0)list.splice(i,1)}
   function finish(j,file,reason,historyEntry){
     remove(running,j);
+    ended(j,file?'completed':j.stopping?'canceled':'failed',file);
     if(reason&&!j.stopping)failure(reason);
     if(file){
       const record={...compact(j),finished:Date.now(),file:{filename:file.filename,subfolder:file.subfolder||''}};
@@ -187,15 +199,17 @@ export function queue(getState,show){
       }
       if(!storage.set('results',recent))storage.set('results',recent.map(({recipe,...item})=>item));
       // Keep the desktop wake-up active until a preview or its fallback is sent.
+      const part=/^chat:[^:]+:(\d+):(\d+)$/.exec(record.sourceId);
+      const more=part&&Number(part[1])+1<Number(part[2]);
       notifying++;
       // A job resumed from an older Studio version has no editor snapshot.
       // Use the history response we already have, without polling a second time.
       const visible=record.recipe?record:{...record,historyChecked:true,recovered:legacyDraft(historyEntry,record)};
-      Promise.resolve().then(()=>show(visible)).catch(()=>toast('Saved to Library. Preview unavailable.'))
+      Promise.resolve().then(()=>show(visible,!!more)).catch(()=>toast('Saved to Library. Preview unavailable.'))
         .finally(()=>{notifying--;watchWork()});
     }else if(j.stopping)toast('Generation stopped');
     persist();
-    nextTime=Date.now()+(queued.length?(j.kind==='video'?4000:900):0);
+    nextTime=Date.now()+(queued.length||j.sourceId?.startsWith('director-')||/^chat:[^:]+:\d+:\d+$/.test(j.sourceId)?(j.kind==='video'?4000:900):0);
     block=queued.length?'Checking memory before the next job…':'';
     display();
   }
@@ -211,7 +225,7 @@ export function queue(getState,show){
           if(err?.[0]==='execution_interrupted')j.stopping=true;
           return finish(j,null,(err?.[1]?.exception_message||'Generation failed. Check the ComfyUI log before resuming.').slice(0,320));
         }
-        const file=Object.values(record.outputs||{}).flatMap(o=>[...(o.images||[]),...(o.videos||[]),...(o.gifs||[])]).find(f=>f.type==='output'&&f.filename);
+        const file=Object.values(record.outputs||{}).flatMap(o=>j.kind==='audio'?[...(o.audio||[]),...(o.audios||[])]:[...(o.images||[]),...(o.videos||[]),...(o.gifs||[])]).find(f=>f.type==='output'&&f.filename);
         if(file)return finish(j,file,null,record);
         if(record.status?.completed)return finish(j,null,'ComfyUI finished without a saved preview. Check the output folder.');
       }else if(!j.worker){
@@ -232,7 +246,7 @@ export function queue(getState,show){
   async function cancel(j){
     if(!j||j.sending||j.stopping)return;
     if(!running.includes(j)){
-      remove(preparing,j);remove(queued,j);
+      ended(j,'canceled');remove(preparing,j);remove(queued,j);
       persist();display();return;
     }
     j.stopping=true;display();
@@ -245,6 +259,7 @@ export function queue(getState,show){
   }
   async function dispatch(){
     if(!owner||dispatching||paused||!queued.length||running.length>=2||Date.now()<nextTime||running.some(j=>j.offline||j.stopping))return;
+    if(assistantBusy){block='Waiting for the local assistant to unload';return}
     dispatching=true;
     const j=queued[0];
     let worker=false,posted=false;
@@ -271,7 +286,7 @@ export function queue(getState,show){
           block='Waiting for the ComfyUI queue';nextTime=Date.now()+3000;return;
         }
       }
-      if(queued[0]!==j||paused||!owner)return;
+      if(queued[0]!==j||paused||!owner||assistantBusy)return;
       block='Sending to ComfyUI…';j.sending=worker?'worker':'primary';display();socket();
       // A lost HTTP response can mean the server already accepted the job.
       // Remove the waiting copy before dispatch. Never automatically replay it.
@@ -288,6 +303,7 @@ export function queue(getState,show){
       else if(worker&&e.retryLocal){j.solo=true;block='Waiting for the primary GPU'}
       else{
         remove(queued,j);
+        ended(j,'failed');
         failure(e.code&&e.code<500?e.message:'Could not confirm submission. Check ComfyUI history before trying again.');
       }
     }finally{
@@ -342,7 +358,7 @@ export function queue(getState,show){
     if(!s.random&&Number(s.seed)+count>1e15){error('Choose a smaller starting seed for these variations.');return}
     const first=size()===0;
     const state={...s,refs:s.refs.map(f=>({...f})),guides:s.guides.map(f=>({...f})),first:s.first&&{...s.first},last:s.last&&{...s.last}};
-    const large=s.kind==='video'||s.pixels>1536||s.mode==='edit'||s.model==='h3'||s.model.startsWith('qwen');
+    const large=s.kind==='video'||s.pixels>1536||s.mode==='edit'||s.model==='h3'||s.model==='ming'||s.model.startsWith('qwen');
     const solo=s.kind==='video'&&(s.seconds>=10||s.detail||s.mode==='omni'&&s.refs.length>3)||largeImage(s)||active(s).length>4;
     for(let i=0;i<count;i++)preparing.push({state,original:s,id:uuid(),kind:s.kind,model:s.model,modelName:s.profile.name,mode:s.mode,steps:steps(s),seed:s.random?randomSeed():Number(s.seed)+i,large,solo});
     if(!first||count>1||paused)toast(count+' '+(count===1?'output':'outputs')+' added'+(paused?' · Queue paused':' to the queue'));
@@ -392,6 +408,7 @@ export function queue(getState,show){
   generate.addEventListener('sync-label',sync);
   generate.onclick=run;
   document.addEventListener('keydown',e=>{
+    if($('creator')?.hidden)return;
     if(e.key==='Enter'&&!e.repeat&&(e.ctrlKey||e.metaKey)&&!document.querySelector('dialog[open]')){e.preventDefault();run()}
   });
   claim();health();setInterval(()=>{if(!running.length&&!queued.length)health()},30000);
@@ -405,4 +422,30 @@ export function queue(getState,show){
   window.addEventListener('pagehide',()=>watch(false));
   window.addEventListener('pageshow',()=>{watchWork();tick()});
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)tick()});
+  return {
+    watchSequence(active){sequenceBusy=active;watchWork()},
+    busy:()=>!owner||!!size()||dispatching,
+    enqueue(spec,sourceId){
+      if(!owner){claim();throw Error('Use the Studio window managing this queue.')}
+      if(size()>=MAX)throw Error('Queue full. Wait for an output or remove a job.');
+      if(!spec?.graph||!spec.recipe||!['image','video','audio'].includes(spec.kind))throw Error('Incomplete workflow.');
+      const id=uuid(),j={...spec,id,jobKey:id,sourceId,large:true,solo:true};
+      queued.push(j);
+      if(!persist()){remove(queued,j);throw Error('No space to save the job. Free up local storage first.')}
+      display();dispatch();return id;
+    },
+    async cancel(id){
+      const job=[...running,...queued].find(item=>key(item)===id);
+      if(!job||job.sending)return false;
+      await cancel(job);
+      return !!job.stopping||outcomes.get(id)?.status==='canceled';
+    },
+    jobs(){
+      const list=[...running,...queued,...preparing].map(j=>({id:key(j),sourceId:j.sourceId,kind:j.kind,
+        status:running.includes(j)?'running':'queued',progress:j.progress||0}));
+      const seen=new Set([...outcomes.keys(),...list.map(x=>x.id)]);
+      return [...list,...outcomes.values(),...recentFiles().filter(j=>!seen.has(key(j))).map(j=>({
+        id:key(j),sourceId:j.sourceId,kind:j.kind,status:'completed',progress:100,file:j.file,seed:j.seed}))];
+    }
+  };
 }

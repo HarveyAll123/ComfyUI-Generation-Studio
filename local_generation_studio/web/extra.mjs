@@ -1,5 +1,5 @@
-import {editSize} from './edit-size.mjs?v=9c77dc9293fb';
-// Recipes adapted from ComfyUI's local Z-Image, FLUX.1, FLUX.2 Klein and Wan 2.2 templates.
+import {editSize,mingCanvas} from './edit-size.mjs?v=b179717573b6';
+// Recipes adapted from ComfyUI's local Ming Image, Z-Image, FLUX.1, FLUX.2 Klein and Wan 2.2 templates.
 // Matching means "a recipe is available". Only an actual run can confirm the weights.
 function catalog(files, options) {
   const cuda = options.device === 'cuda';
@@ -49,6 +49,57 @@ function imageSize(s) {
   const [w,h] = (s.ratio || '1:1').split(':').map(Number);
   const pixels = Math.min(1024,Number(s.pixels)||1024);
   return [Math.sqrt(w/h),Math.sqrt(h/w)].map(x=>Math.max(32,Math.round(x*pixels/32)*32));
+}
+
+function mingSize(s) {
+  if (s.mode==='edit') return editSize(s).canvas;
+  const [a,b]=(s.ratio||'1:1').split(':').map(Number);
+  const scale=Math.min(2048,Number(s.pixels)||1024);
+  return mingCanvas(Math.sqrt(a/b)*scale,Math.sqrt(b/a)*scale);
+}
+
+// Comfy-Org's Ming Image 0.2 Design templates, with the user prompt passed
+// through directly. The separate Qwen prompt enhancer is optional.
+function makeMing(recipe,weights,s,seed) {
+  const {g,node,unet,clip,vae,text,decode,load}=graphTools();
+  const edit=s.mode==='edit',prompt=s.prompt.trim();
+  if (edit&&(!s.refs?.length||s.refs.length>recipe.maxRefs||s.refs.some(f=>f.type!=='image')))
+    throw Error('Choose one to eight pictures for Ming Image editing.');
+  const size=edit?editSize(s):null;
+  if (size?.warning) throw Error(size.warning);
+  const [width,height]=size?.canvas||recipe.size(s);
+  if (![width,height].every(n=>Number.isInteger(n)&&n>=128))
+    throw Error('Choose a valid Ming Image canvas.');
+  const encoder=clip(weights.encoder,'qwen_image'),decoder=vae(weights.vae);
+  let model=unet(weights.model);
+  if (recipe.kitchen) model=node('ModelAttentionBackend',{model,attention:'comfy kitchen attention'});
+  model=node('ModelSamplingFlux',{model,max_shift:1.15,base_shift:0.5,width,height});
+  let conditioning,sampler;
+  if (edit) {
+    const inputs={clip:encoder,vae:decoder,prompt};
+    // The native node resizes subsequent latent references to image_1 and
+    // supplies all original images to its vision encoder in numbered order.
+    for (const [i,ref] of s.refs.entries()) {
+      const image=load(ref);
+      inputs['images.image_'+(i+1)]=i===0
+        ?node('ImageScale',{image,upscale_method:'lanczos',width,height,crop:'center'})
+        :image;
+    }
+    conditioning=node('TextEncodeMingImageEdit',inputs);
+    sampler=node('SamplerLCM',{s_noise:1.02,s_noise_end:1,noise_clip_std:0});
+  } else {
+    conditioning=text(encoder,prompt);
+    sampler=node('KSamplerSelect',{sampler_name:'euler'});
+  }
+  const samples=node('SamplerCustomAdvanced',{
+    noise:node('RandomNoise',{noise_seed:seed}),
+    guider:node('BasicGuider',{model,conditioning}),
+    sampler,
+    sigmas:node('BasicScheduler',{model,scheduler:'simple',steps:recipe.stepCount,denoise:1}),
+    latent_image:node('EmptyLatentImage',{width,height,batch_size:1})
+  });
+  node('SaveImage',{images:decode(samples,decoder),filename_prefix:'H3_Studio/'+recipe.id+'-'+s.mode});
+  return g;
 }
 
 function makeImage(recipe,weights,s,seed) {
@@ -170,23 +221,37 @@ export function extraModels(files={},options={}) {
       recipe.seconds=[1,2,3,4,5];
       recipe.frames=s=>Number(s.seconds)*recipe.fps+1;
     }
-    const make=video?makeWan:makeImage;
+    const make=video?makeWan:recipe.family==='ming'?makeMing:makeImage;
+    const missingWeights=recipe.missing;
     recipe.build=(s,seed)=>{
-      if (recipe.missing.length) throw Error('Missing '+recipe.missing.join(', '));
+      if (missingWeights.length) throw Error('Missing '+missingWeights.join(', '));
       if (!recipe.modes.includes(s.mode)) throw Error('Choose a mode supported by '+recipe.name+'.');
       if (!s.prompt?.trim()) throw Error('Write a prompt first.');
-      return make(recipe,w,s,seed);
+      return make(recipe,w,{...s,profile:recipe},seed);
     };
     // Derive the required node list from the same graph builders that queue the job.
-    const nodes=new Set();
-    const file={path:'example.png'};
-    for(const mode of recipe.modes) for(const last of recipe.last?[null,file]:[null]) {
-      const sample={mode,prompt:'Example',refs:[file],first:file,last,seconds:5};
-      for (const n of Object.values(make(recipe,w,sample,1))) nodes.add(n.class_type);
+    const file={type:'image',path:'example.png',width:1024,height:1024};
+    recipe.modeNodes={};
+    for(const mode of recipe.modes) {
+      const nodes=new Set();
+      for(const last of recipe.last?[null,file]:[null]) {
+        const sample={mode,profile:recipe,prompt:'Example',refs:[file],first:file,last,seconds:5};
+        for (const n of Object.values(make(recipe,w,sample,1))) nodes.add(n.class_type);
+      }
+      recipe.modeNodes[mode]=[...nodes];
     }
-    recipe.nodes=[...nodes];
+    recipe.nodes=[...new Set(Object.values(recipe.modeNodes).flat())];
     recipes.push(recipe);
   }
+  const int8=options.supportsInt8??['cuda','rocm'].includes(options.device);
+  const design='ming_image_0.2_design_',ling='ming_image_0.2_ling_mini_2.0_';
+  const ming=diffusion((int8?['int8_convrot','bf16']:['bf16','int8_convrot']).map(s=>design+s));
+  add({id:'ming',name:'Ming Image 0.2 Design',family:'ming',tag:'ming',stepCount:12,
+    modes:['text','edit'],maxRefs:8,maxPixels:2048,size:mingSize,
+    kitchen:int8&&['cuda','rocm'].includes(options.device)&&!!options.mingAttention},
+    ming,{model:ming[0],vae:choose('vae',['ming_image_vae_bf16']),
+      encoder:choose('text_encoders',[ling+'int8_convrot',ling+'w4a8'])},
+    {vae:'ming_image_vae_bf16.safetensors',encoder:ling+'int8_convrot.safetensors'});
   const ae=choose('vae',['ae']);
   const q4=qwen(4);
   for (const turbo of [false,true]) {

@@ -18,7 +18,7 @@ export const editRatios=[...ratios,'4:5','5:4','2:1','1:2'];
 export function editCapabilities(s){
   const p=s.profile;
   const qwen=s.model?.startsWith('qwen');
-  const direct=s.model==='h3'||p?.family==='klein';
+  const direct=s.model==='h3'||p?.family==='klein'||p?.family==='ming';
   if(direct&&p?.canSetCanvas!==false)return {ratio:true,resolution:true};
   if(qwen&&p?.canSetResolution===false)return {ratio:false,resolution:false,
     reason:'This Qwen node has no resolution control. The model sets the edit size.'};
@@ -41,8 +41,21 @@ function roundEven(x){
   return x-lower===0.5?lower+lower%2:Math.round(x);
 }
 const nearest=(n,step)=>Math.max(step,roundEven(n/step)*step);
+// Ming uses the same canvas for the reference latents and sampled image.
+// Retain small sources and reduce large ones to the 2K pixel budget.
+export function mingCanvas(width,height){
+  const scale=Math.min(1,2048/Math.sqrt(width*height),4096/Math.max(width,height));
+  let [w,h]=[width,height].map(n=>nearest(n*scale,32));
+  // Rounding can push a wide or tall preset just over the limit.
+  if(w*h>2048**2){
+    if(w>h)w=32*Math.floor(2048**2/h/32);
+    else h=32*Math.floor(2048**2/w/32);
+  }
+  return [w,h];
+}
 function nativeSize(s,w,h){
   if(!w||!h)return [0,0];
+  if(s.profile?.family==='ming')return mingCanvas(w,h);
   if(s.model==='h3'){
     const short=Math.min(w,h);
     const scale=Math.max(1024,Math.min(2048,short))/short;
@@ -70,7 +83,7 @@ function promptSize(text,max){
 export function editSize(s){
   const file=s.refs?.[0],w=file?.width||0,h=file?.height||0;
   const source=w&&h?w/h:0;
-  const qwen=s.model?.startsWith('qwen'),checkpoint=s.profile?.tag==='source';
+  const qwen=s.model?.startsWith('qwen'),checkpoint=s.profile?.tag==='source',ming=s.profile?.family==='ming';
   const presets=editPresets(s),max=presets.at(-1);
   const value=s.editResolution||0,custom=value==='custom';
   const caps=editCapabilities(s);
@@ -84,7 +97,7 @@ export function editSize(s){
     (!caps.resolution&&!checkpoint);
   const initial=unknown?[0,0]:nativeSize(s,w,h);
   const native=ratio==='source'&&!value&&!requested;
-  const needsScale=(checkpoint&&!native)||(qwen&&(custom||ratio!=='source'||!!requested));
+  const needsScale=ming||(checkpoint&&!native)||(qwen&&(custom||ratio!=='source'||!!requested));
   const baseArea=Math.sqrt(initial[0]*initial[1])||s.pixels||Math.min(max,2048);
   const pixels=custom?0:value||requested||Math.min(max,Math.max(Math.min(1024,max),baseArea));
   let warning='',output=initial;
@@ -108,12 +121,14 @@ export function editSize(s){
       else if(qwen&&!needsScale)output=[Math.sqrt(pixels*pixels*r),Math.sqrt(pixels*pixels/r)].map(n=>nearest(n,32));
       else if(requested&&s.autoRatio!==false)output=pair.map(n=>Math.round(n/32)*32);
       else output=fit(r,pixels);
+      if(ming&&r)output=mingCanvas(...output);
     }
   }
   const [width,height]=output;
   const explicitShape=custom||(s.autoRatio===false&&s.ratio&&s.ratio!=='source');
   if((!caps.ratio&&explicitShape)||(!caps.resolution&&value))warning=caps.reason;
-  if(!native&&file&&!width&&!warning)warning='Choose a source image with readable dimensions.';
+  if((!native||ming)&&file&&!width&&!warning)warning='Choose a source image with readable dimensions.';
+  if(ming&&width&&Math.min(width,height)<128)warning='Choose a larger size or a less extreme aspect ratio.';
   if(!native&&Math.max(width,height)>16384)warning='Choose a smaller size or a less extreme aspect ratio.';
   // ComfyUI rounds the inset on each side to an integer before scaling.
   // Show even small crops and reject shapes that would leave zero pixels.
@@ -126,7 +141,7 @@ export function editSize(s){
     if(inset*2>=side)warning='Choose an aspect ratio closer to the source image.';
   }
   const high=width*height>2048**2*1.03;
-  return {canvas:native?[0,0]:output,output,native,ratio,ratioSource,suggestion,caps,unknown,
+  return {canvas:native&&!ming?[0,0]:output,output,native,ratio,ratioSource,suggestion,caps,unknown,
     qwenResolution:qwen&&!needsScale?value:0,scaleSource:needsScale,cropped,
     custom,high,warning,max,requested:!!requested};
 }

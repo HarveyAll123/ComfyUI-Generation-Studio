@@ -1,5 +1,5 @@
-import {scan,inspectFiles} from './catalog.mjs?v=80fe8f53d2de';
-import {el,btn,$,toast} from './ui.mjs?v=d8f9f7132bf8';
+import {scan,inspectFiles} from './catalog.mjs?v=2608e5883a10';
+import {el,btn,$,toast} from './ui.mjs?v=dbe7632316be';
 
 const desktop=new URLSearchParams(location.search).has('desktop');
 const windows=desktop&&!!window.chrome?.webview;
@@ -69,7 +69,9 @@ export function library(onInventory,choose,autoSelect){
           details.append(el('div','fine',labels[mode]+' needs'));
           for(const problem of problems)details.append(el('div','filename missing',problem));
         }
-        if(p.missing.some(x=>x.includes('ComfyUI node')))details.append(el('p','sub',missingInstructions));
+        if(p.id==='hyperflow'&&p.missing.some(x=>x.includes('node HyperFlow'))){
+          details.append(el('p','sub','HyperFlow needs Video Rebirth’s ComfyUI-HyperFlow-Flash custom nodes. If already installed, restart the ComfyUI build and scan again.'));
+        }else if(p.missing.some(x=>x.includes('ComfyUI node')))details.append(el('p','sub',missingInstructions));
         for(const f of p.weights)details.append(el('div','filename',f));
         for(const warning of p.warnings)card.append(el('p','warning',warning));
         card.append(details);group.append(card);
@@ -82,7 +84,7 @@ export function library(onInventory,choose,autoSelect){
       other.append(el('p','sub','New architectures need a compatible workflow. You can use them directly in ComfyUI while they are unsupported here.'));
     }
     const more=section('Automatic discovery');
-    more.append(el('p','sub','Studio checks ComfyUI model folders on launch, when you return, and while this window is active. It recognizes MiniMax H3, Pika H3 Flex, Qwen Image 2.1, Z-Image, FLUX.1, FLUX.2 Klein and Wan 2.2 profiles. Header checks also recognize compatible single-file SD 1.x and SDXL checkpoints. File detection does not test generation or available memory.'));
+    more.append(el('p','sub','Studio checks ComfyUI model folders on launch, when you return, and while this window is active. It recognizes MiniMax H3, HyperFlow H3 Flash, Pika H3 Flex, Ming Image 0.2 Design, Qwen Image 2.1, Z-Image, FLUX.1, FLUX.2 Klein and Wan 2.2 profiles. Header checks also recognize compatible single-file SD 1.x and SDXL checkpoints. File detection does not test generation or available memory.'));
     $('attention').hidden=!!ready.length&&!missing.length&&!old.length&&!invalid.length;
   }
   async function refresh(manual,files){

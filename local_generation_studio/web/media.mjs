@@ -1,6 +1,7 @@
-import {referenceMenu} from './mentions.mjs?v=1caf5cb9cfd1';
-import {el,btn,$,icon,check,error,toast} from './ui.mjs?v=d8f9f7132bf8';
-import {maxFiles,frameCount,guideMode,issue,displayTags,resolveAuto,remapMentions,referencePlan,limits,types} from './graph.mjs?v=032cfa629122';
+import {bindMedia} from './media-clipboard.mjs?v=686f753d7084';
+import {referenceMenu} from './mentions.mjs?v=1d9ce1fb3f34';
+import {el,btn,$,icon,check,error,toast} from './ui.mjs?v=dbe7632316be';
+import {maxFiles,frameCount,guideMode,issue,displayTags,resolveAuto,remapMentions,referencePlan,limits,types} from './graph.mjs?v=4f94a6e5f303';
 import {accept,getType,inspect} from './reuse-media.mjs?v=6e5ec5f51898';
 export const groups=Object.values(accept).join(',');
 const attachmentKey='studio.hideAttachments';
@@ -75,7 +76,7 @@ export function mediaTools(getState,update,zoom,updateAuto){
   function choose(slot,replace=null){
     const state=getState();
     picker.value='';picker.multiple=!replace&&['refs','guides'].includes(slot);
-    picker.accept=replace?accept[replace.type]:slot==='refs'&&state.mode==='omni'?(state.profile?.audioRefs===false?accept.image+','+accept.video:groups):accept.image;
+    picker.accept=replace?accept[replace.type]:slot==='refs'&&state.mode==='omni'&&state.profile?.videoRefs!==false?(state.profile?.audioRefs===false?accept.image+','+accept.video:groups):accept.image;
     picker.onchange=()=>addFiles(state,slot,Array.from(picker.files),replace);
     picker.click();
   }
@@ -97,6 +98,7 @@ export function mediaTools(getState,update,zoom,updateAuto){
       for(const file of files){
         const type=getType(file);
         if(replace&&replace.type!==type)throw Error('Choose a replacement of the same file type.');
+        if(s.profile?.videoRefs===false&&slot==='refs'&&type!=='image')throw Error('Use image files for HyperFlow references.');
         if(!type||type!=='image'&&(s.mode!=='omni'||slot!=='refs'))throw Error('Use JPG, PNG or WebP pictures. Omni also accepts MP4, WebM and audio clips.');
         if(file.size>=uploadLimit-4096)throw Error('Choose a file smaller than '+Math.round(uploadLimit/1048576)+' MB for this ComfyUI server.');
         const url=URL.createObjectURL(file);urls.push(url);
@@ -148,6 +150,8 @@ export function mediaTools(getState,update,zoom,updateAuto){
   function card(s,slot,f,name){
     const wrap=el('div',f.missing?'ref missing':'ref');
     const compact=hidden()||f.missing;
+    const cut=()=>remove(s,slot,f);
+    if(!f.missing)bindMedia(wrap,f,cut);
     const replace=btn(compact?'Replace':'',()=>choose(slot,f),'replace','sync');
     replace.title='Replace '+f.file.name;replace.setAttribute('aria-label',replace.title);
     if(compact){
@@ -157,7 +161,8 @@ export function mediaTools(getState,update,zoom,updateAuto){
       details.append(el('span','attachment-role',f.missing?name+' · Missing':name),file);
       wrap.append(details);
     }else{
-      const thumb=btn('',()=>{if(!hidden()&&thumb.isConnected)zoom(f.url,f.type)},'thumb');
+      const thumb=btn('',()=>{if(!hidden()&&thumb.isConnected)zoom(f.url,f.type,f,cut)},'thumb');
+      bindMedia(thumb,f,cut);
       thumb.ondragstart=e=>e.preventDefault();
       if(f.type==='audio')thumb.append(icon('audio'));
       else{
@@ -263,7 +268,7 @@ export function mediaTools(getState,update,zoom,updateAuto){
     box.replaceChildren();$('tags').replaceChildren();
     box.classList.toggle('attachments-private',hidden());
     box.classList.toggle('attachments-changing',transition);
-    const omni=s.mode==='omni';
+    const omni=s.mode==='omni',imagesOnly=omni&&s.profile?.videoRefs===false;
     if(s.mode==='edit'||omni){
       heading(omni?'Omni references':'Source & references',s.refs.length+' / '+maxFiles(s));
       const labels=displayTags(s),cards=el('div','refs');
@@ -278,8 +283,10 @@ export function mediaTools(getState,update,zoom,updateAuto){
       }
       if(cards.childElementCount)box.append(cards);
       const counts=types.map(t=>s.refs.filter(x=>x.type===t).length+' / '+limits[t]+' '+({image:'images',video:'videos',audio:'audio'}[t])).join('  ·  ');
-      if(s.refs.length<maxFiles(s))box.append(drop('refs',s.refs.length?'Add references':omni?(s.profile?.audioRefs===false?'Drop pictures or videos':'Drop pictures, videos or audio'):'Drop your source picture here',omni?'At least one picture or video':maxFiles(s)===1?'JPG, PNG or WebP':'JPG, PNG or WebP · Select multiple files',s.refs.length>0));
-      if(omni){
+      if(s.refs.length<maxFiles(s))box.append(drop('refs',s.refs.length?'Add references':imagesOnly?'Drop reference images':omni?(s.profile?.audioRefs===false?'Drop pictures or videos':'Drop pictures, videos or audio'):'Drop your source picture here',imagesOnly?'JPG, PNG or WebP · Up to '+maxFiles(s)+' images':omni?'At least one picture or video':maxFiles(s)===1?'JPG, PNG or WebP':'JPG, PNG or WebP · Select multiple files',s.refs.length>0));
+      if(imagesOnly){
+        box.append(el('div','fine','HyperFlow accepts still images here. Use MiniMax H3 or Pika H3 Flex for video or audio references.'));
+      }else if(omni){
         box.append(el('div','fine',s.profile?.audioRefs===false?counts.split('  ·  ').slice(0,2).join('  ·  '):counts),el('div','fine','Use 24 fps video. Clips must be 2–15 s each, up to 15 s per media type.'+(s.profile?.audioRefs===false?' Audio references unavailable.':' Enable audio only for clips with sound.')));
       }else box.append(el('div','fine','The first picture is the source. Others guide the edit.'));
       if(s.refs.length){
@@ -298,7 +305,7 @@ export function mediaTools(getState,update,zoom,updateAuto){
         r.append(s[slot]?card(s,slot,s[slot],label):drop(slot,label,'Drop a picture'));
       }
       if(s.profile?.last===false)r.style.gridTemplateColumns='1fr';
-      box.append(r,el('div','fine',s.profile?.last===false?'This model uses a first frame only.':'Use either frame or both. Images are center-cropped to your chosen ratio.'));
+      box.append(r,el('div','fine',s.profile?.last===false?'This model uses a first frame only.':s.profile?.requiresFirst?'Add a first frame and an optional last frame. Images are center-cropped to your chosen ratio.':'Use either frame or both. Images are center-cropped to your chosen ratio.'));
     }
     if(guideMode(s)){
       const d=el('details');d.id='guideDetails';d.open=!!s.guidesOpen||s.guides.some(g=>g.missing);
@@ -331,7 +338,7 @@ export function mediaTools(getState,update,zoom,updateAuto){
   document.addEventListener('drop',e=>{
     if(!e.dataTransfer.files.length)return;e.preventDefault();
     const s=getState();
-    if(!s||$('modelsDialog').open)return;
+    if(!s||$('creator')?.hidden||$('modelsDialog').open)return;
     if(['edit','omni'].includes(s.mode))return addFiles(s,'refs',[...e.dataTransfer.files]);
     if(s.mode==='frames')return addFiles(s,s.first&&s.profile?.last!==false?'last':'first',[...e.dataTransfer.files]);
     toast(s.kind==='image'?'Choose Edit to add a source picture.':'Choose Frames or Omni to add references.');

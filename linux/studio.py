@@ -38,6 +38,11 @@ DEPS = (
 )
 DESKTOP_NAMES = {"comfy desktop", "comfyui", "comfyui desktop"}
 DESKTOP_COMMANDS = ("comfyui-desktop-2", "comfy-desktop", "comfyui-desktop", "comfydesktop")
+STATUS_NOTICES = {
+    "failed": ("Generation failed", "Open queue"),
+    "chatfailed": ("Chat failed", "Open Chat"),
+    "chat": ("Chat reply ready", "Open Chat"),
+}
 
 
 def read_config():
@@ -77,8 +82,11 @@ def ready_message(command):
     if len(parts) != 5 or parts[:2] != ["studio", "ready"]:
         return None
     token, kind, encoded = parts[2:]
-    if (not re.fullmatch(r"[A-Za-z0-9-]{1,48}", token) or
-            kind not in ("image", "video") or len(encoded) > 180000):
+    if not re.fullmatch(r"[A-Za-z0-9-]{1,48}", token) or len(encoded) > 180000:
+        return None
+    if kind in STATUS_NOTICES:
+        return None if encoded else (token, kind, None)
+    if kind not in ("image", "video", "audio"):
         return None
     if not encoded:
         return token, kind, None
@@ -304,6 +312,13 @@ class Studio:
         self.titlebar.set_name("studio-trim")
         self.window.set_titlebar(self.titlebar)
         self.window.connect("window-state-event", self.window_state_changed)
+        # Some GTK backends (notably Wayland) never report obscuration.
+        # Lack of focus alone doesn't mean Studio is off screen.
+        self.fully_obscured = False
+        visibility = getattr(Gdk.EventMask, "VISIBILITY_NOTIFY_MASK", None)
+        if visibility and hasattr(Gdk, "VisibilityState"):
+            self.window.add_events(visibility)
+            self.window.connect("visibility-notify-event", self.visibility_changed)
         if ICON.is_file():
             try:
                 self.window.set_icon_from_file(str(ICON))
@@ -349,6 +364,15 @@ class Studio:
             self.report_fullscreen()
         return False
 
+    def visibility_changed(self, _window, event):
+        self.fully_obscured = event.state == Gdk.VisibilityState.FULLY_OBSCURED
+        return False
+
+    def window_hidden(self):
+        native = self.window.get_window()
+        return (not self.window.get_visible() or not self.window.get_mapped() or
+                bool(native and native.get_state() & Gdk.WindowState.ICONIFIED) or self.fully_obscured)
+
     def toggle_fullscreen(self):
         if self.is_fullscreen():
             self.window.unfullscreen()
@@ -380,6 +404,8 @@ class Studio:
             border-radius: 7px; padding: 6px 9px; color: #f1f3f6; font-size: 14px; font-weight: 600; }
         #ready button:hover { background: #303337; }
         #ready #check { color: #cff874; font-size: 21px; }
+        #ready #failed { color: #ff7777; font-size: 21px; }
+        #ready #notice-action { color: #bec2c8; font-size: 12px; font-weight: 400; }
         #ready #dismiss { color: #bec2c8; font-size: 20px; }
         """)
         Gtk.StyleContext.add_provider_for_screen(self.window.get_screen(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
@@ -627,6 +653,7 @@ class Studio:
         web = WebKit2.WebView.new_with_user_content_manager(manager)
         web.get_website_data_manager().set_network_proxy_settings(WebKit2.NetworkProxyMode.NO_PROXY, None)
         web.get_settings().set_allow_file_access_from_file_urls(False)
+        web.get_settings().set_media_playback_requires_user_gesture(False)
         web.connect("decide-policy", self.decide_policy)
         web.connect("permission-request", self.deny_permission)
         web.connect("load-changed", self.load_changed)
@@ -714,7 +741,8 @@ class Studio:
             web.grab_focus()
             # A restored job can finish before WebKit reports the page ready.
             if self.pending_notice is not None:
-                self.show_ready(*self.pending_notice)
+                notice, self.pending_notice = self.pending_notice, None
+                self.show_ready(*notice)
         elif time.monotonic() < deadline:
             GLib.timeout_add(400, self.test_ready, token, deadline)
         else:
@@ -775,6 +803,8 @@ class Studio:
                         json.dumps(token) + "}))")
 
     def show_ready(self, token, kind, jpeg):
+        if kind == "chat" and not self.window_hidden():
+            return
         self.clear_ready()
         popup = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
         popup.set_name("ready")
@@ -805,10 +835,25 @@ class Studio:
                 content.pack_start(Gtk.Image.new_from_pixbuf(image), False, False, 0)
             except GLib.Error:
                 pass
-        check = Gtk.Label(label="✓")
-        check.set_name("check")
+        failed = kind in ("failed", "chatfailed")
+        if kind == "chat":
+            check = Gtk.Image.new_from_icon_name("mail-unread-symbolic", Gtk.IconSize.LARGE_TOOLBAR)
+        else:
+            check = Gtk.Label(label="✕" if failed else "✓")
+        check.set_name("failed" if failed else "check")
         content.pack_start(check, False, False, 0)
-        content.pack_start(Gtk.Label(label=kind.capitalize() + " ready"), False, False, 0)
+        if kind in STATUS_NOTICES:
+            title, action = STATUS_NOTICES[kind]
+            labels = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            labels.set_valign(Gtk.Align.CENTER)
+            labels.pack_start(Gtk.Label(label=title, xalign=0), False, False, 0)
+            subtitle = Gtk.Label(label=action, xalign=0)
+            subtitle.set_name("notice-action")
+            labels.pack_start(subtitle, False, False, 0)
+            content.pack_start(labels, False, False, 0)
+            open_result.get_accessible().set_name(title + ". " + action)
+        else:
+            content.pack_start(Gtk.Label(label=kind.capitalize() + " ready"), False, False, 0)
         row.pack_start(open_result, True, True, 0)
         dismiss = Gtk.Button(label="×")
         dismiss.set_name("dismiss")
@@ -825,6 +870,9 @@ class Studio:
             popup.move(area.x + area.width - size.width - 22, area.y + area.height - size.height - 22)
         self.ready_window = popup
         popup.show()
+        if kind == "chat" and popup.get_mapped():
+            self.send_event("window.dispatchEvent(new CustomEvent('studio-chat-alert',{detail:" +
+                            json.dumps(token) + "}))")
         self.ready_timer = GLib.timeout_add(15000 if self.in_background() else 7000, self.expire_ready)
 
     def bridge(self, _manager, result):
@@ -837,7 +885,8 @@ class Studio:
         if command == "studio:fullscreen-state":
             self.report_fullscreen()
         elif command == "studio:ready-support":
-            self.send_event("window.dispatchEvent(new Event('studio-ready-supported'))")
+            self.send_event("window.dispatchEvent(new Event('studio-ready-extended'));"
+                            "window.dispatchEvent(new Event('studio-ready-supported'))")
         elif command == "studio:library-support":
             self.send_event("window.dispatchEvent(new Event('studio-library-supported'))")
         elif command in ("studio:watch-ready", "studio:unwatch-ready"):

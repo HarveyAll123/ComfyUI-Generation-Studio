@@ -8,6 +8,7 @@ const paths={
   conceal:'M3 3l18 18M10 5a11 11 0 0 1 2-.2c6.5 0 10 7.2 10 7.2s-1 2-3 3.9M6 6.9C3.5 9 2 12 2 12s3.5 7 10 7c1.9 0 3.6-.6 5-1.5M9.6 9.6a3.4 3.4 0 0 0 4.8 4.8',
   done:'M5 12.5l4.5 4.6L19 7',
   history:'M3 11a9 9 0 1 1 2 7M3 4v7h6m3-4v5l3 2',
+  phone:'M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM11 19h2',
   grid:'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
   sync:'M20 4v6h-6M4 20v-6h6m10-4a8 8 0 0 0-15-2m-1 6a8 8 0 0 0 15 2',
   list:'M8 6h13M8 12h13M8 18h13M3 6h.2M3 12h.2M3 18h.2',
@@ -35,11 +36,14 @@ export function icon(name){
 }
 for(const i of document.querySelectorAll('i[data-icon]'))i.replaceWith(icon(i.dataset.icon));
 export function badge(m){
-  if(!['h3','pika','qwen'].includes(m)){
+  if(!['h3','pika','qwen','ming','hyperflow'].includes(m)){
     $('modelIcon').replaceChildren(icon(m.startsWith('wan')?'video':'layers'));return;
   }
-  const bg={h3:'#35303f',qwen:'#312858',pika:'#403f22'}[m];
-  const art={h3:'<path d="M5 19l5-10 5 10 5-10 5 10" fill="none" stroke="#ff9093" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/><path d="M7 14l4-5 4 10 5-10 4 5" stroke="#a596ff" fill="none" stroke-width="1.5"/>',pika:'<path fill="#eee860" d="M5 11h3V6h4v5h5V6h4v5h3v9h-4v3H9v-3H5z"/><path stroke="#302b12" stroke-width="2" d="M11 14v3m7-3v3"/>',qwen:'<path d="m15 5 4 7h5l-4 7h-1l-4 6-4-7H6l4-7h1z" stroke="#c5afff" stroke-width="2" fill="none"/><path fill="#c5afff" d="M15 10l4 7h-8z"/>'}[m];
+  const bg={hyperflow:'#1d3742',ming:'#422e29',h3:'#35303f',qwen:'#312858',pika:'#403f22'}[m];
+  const art={
+    hyperflow:'<path d="M5 14h6l5-8-1 8h10l-11 10 2-7H5z" fill="#77e5f4"/>',
+    ming:'<path d="M6 22V8l9 10 9-10v14M15 6v5" fill="none" stroke="#ffb38b" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>',
+    h3:'<path d="M5 19l5-10 5 10 5-10 5 10" fill="none" stroke="#ff9093" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/><path d="M7 14l4-5 4 10 5-10 4 5" stroke="#a596ff" fill="none" stroke-width="1.5"/>',pika:'<path fill="#eee860" d="M5 11h3V6h4v5h5V6h4v5h3v9h-4v3H9v-3H5z"/><path stroke="#302b12" stroke-width="2" d="M11 14v3m7-3v3"/>',qwen:'<path d="m15 5 4 7h5l-4 7h-1l-4 6-4-7H6l4-7h1z" stroke="#c5afff" stroke-width="2" fill="none"/><path fill="#c5afff" d="M15 10l4 7h-8z"/>'}[m];
   $('modelIcon').innerHTML='<svg viewBox="0 0 30 30" aria-hidden="true"><rect width="30" height="30" rx="9" fill="'+bg+'"/>'+art+'</svg>';
 }
 export function btn(text,fn,cls='',symbol=''){

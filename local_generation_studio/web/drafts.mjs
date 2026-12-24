@@ -1,7 +1,7 @@
-import {guideMode} from './graph.mjs?v=032cfa629122';
-import {legacyDraft} from './legacy-draft.mjs?v=27e2fa2e5f20';
+import {guideMode} from './graph.mjs?v=4f94a6e5f303';
+import {legacyDraft} from './legacy-draft.mjs?v=1e919c223e69';
 
-const options=['ratio','autoRatio','seconds','autoDuration','steps','pixels','draft','seed','random',
+const options=['ratio','autoRatio','seconds','autoDuration','steps','flashSteps','pixels','draft','seed','random',
   'editResolution','editWidth','editHeight','denoise','audio','detail'];
 const pick=(from,keys)=>Object.fromEntries(keys.filter(k=>['string','boolean','number'].includes(typeof from?.[k])).map(k=>[k,from[k]]));
 export const draftSettings=settings=>pick(settings,options);

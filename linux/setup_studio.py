@@ -25,7 +25,7 @@ PYTHON = "/usr/bin/python3"
 DOWNLOAD = "https://www.comfy.org/download"
 GUIDE = "https://docs.comfy.org/installation/system_requirements"
 HOST_FILES = ("studio.py", "install.sh", "setup_studio.py", "README.md")
-EXT_FILES = ("__init__.py", "device_info.py", "creations.py", "workers.py", "README.md")
+EXT_FILES = ("__init__.py", "device_info.py", "creations.py", "workers.py", "assistant_runtime.py", "timeline.py", "remote.py", "README.md")
 PACKAGES = (
     "Ubuntu / Debian    python3 python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1\n"
     "Fedora    python3 python3-gobject gtk3 webkit2gtk4.1\n"

@@ -338,8 +338,10 @@ internal sealed class StudioWindow : Form {
         splash.SizeChanged+=delegate{LayoutSplash();};
         timer.Tick+=Tick;
         readyWatch=new ReadyWatch(BackgroundTick);
-        Resize+=delegate{if(!closing)readyWatch.Background(InBackground);};
-        VisibleChanged+=delegate{if(!closing)readyWatch.Background(InBackground);};
+        Resize+=delegate{if(!closing)readyWatch.Background(MayThrottle);};
+        VisibleChanged+=delegate{if(!closing)readyWatch.Background(MayThrottle);};
+        Activated+=delegate{if(!closing)readyWatch.Background(InBackground);};
+        Deactivate+=delegate{if(!closing)readyWatch.Background(true);};
         Shown+=delegate{timer.Start();LayoutSplash();Connect();};
         FormClosing+=delegate{timer.Stop();stop.Cancel();readyWatch.Dispose();ClearPopup();};
         FormClosed+=delegate{timer.Dispose();probe.Dispose();if(logo.Image!=null)logo.Image.Dispose();};
@@ -483,45 +485,60 @@ internal sealed class StudioWindow : Form {
         old.Close();
     }
     bool InBackground{get{return WindowState==FormWindowState.Minimized||!Visible;}}
+    // WebView can throttle job timers when other windows cover this one.
+    // Use the existing watch only while jobs are pending, without polling Z order.
+    bool MayThrottle{get{return InBackground||Form.ActiveForm!=this;}}
     async Task BackgroundTick(){
-        if(closing||!active||browser==null||!InBackground)return;
+        if(closing||!active||browser==null||!MayThrottle)return;
         try{
             var core=browser.CoreWebView2;
             if(core!=null&&LocalUrl(core.Source,true))
                 await core.ExecuteScriptAsync("window.dispatchEvent(new Event('studio-background-tick'))");
         }catch(OperationCanceledException){}catch(InvalidOperationException){}catch(COMException){}
     }
-    async void ReadyEvent(WebView2 view,string token){
+    async void ReadyEvent(WebView2 view,string token,bool chatShown=false){
         if(closing||view!=browser||Studio.Verify)return;
         try{
             var core=view.CoreWebView2;
             if(!LocalUrl(core.Source,true))return;
             if(token==null){
-                await core.ExecuteScriptAsync("window.dispatchEvent(new Event('studio-ready-supported'))");
+                await core.ExecuteScriptAsync("window.dispatchEvent(new Event('studio-ready-extended'));window.dispatchEvent(new Event('studio-ready-supported'))");
+                return;
+            }
+            string id=new JavaScriptSerializer().Serialize(token);
+            if(chatShown){
+                await core.ExecuteScriptAsync("window.dispatchEvent(new CustomEvent('studio-chat-alert',{detail:"+id+"}))");
                 return;
             }
             ActivateHere();
             view.Focus();
             if(view!=browser||closing||!LocalUrl(core.Source,true))return;
-            string id=new JavaScriptSerializer().Serialize(token);
             await core.ExecuteScriptAsync("window.dispatchEvent(new CustomEvent('studio-ready-click',{detail:"+id+"}))");
         }catch(InvalidOperationException){}catch(COMException){}
     }
     void ReadyMessage(WebView2 view,string action){
         if(closing||Studio.Verify||view!=browser)return;
         if(action=="studio:ready-support"){ReadyEvent(view,null);return;}
-        ClearPopup();
-        if(action=="studio:clear-ready")return;
-        // A minimized HWND can be off the virtual desktop. Use the active display instead.
+        if(action=="studio:clear-ready"){ClearPopup();return;}
         bool background=InBackground;
+        if(!background&&action.EndsWith(":chat:",StringComparison.Ordinal)){
+            var ownNotice=popup!=null&&popup.IsHandleCreated?popup.Handle:IntPtr.Zero;
+            if(!StudioVisibility.Covered(Handle,view.RectangleToScreen(view.ClientRectangle),ownNotice))return;
+            background=true;
+        }
+        // A minimized HWND can be off the virtual desktop. Use the active display instead.
         var anchor=background?Studio.GetForegroundWindow():Handle;
         var screen=anchor==IntPtr.Zero?Screen.FromPoint(Cursor.Position):Screen.FromHandle(anchor);
         int dpi=background&&anchor!=IntPtr.Zero?Studio.GetDpiForWindow(anchor):DeviceDpi;
         var next=ReadyPopup.Parse(action,screen.WorkingArea,dpi>0?dpi:DeviceDpi,background);
         if(next==null)return;
+        ClearPopup();
         popup=next;
         next.FormClosed+=delegate{if(popup==next)popup=null;};
         next.OpenResult+=token=>ReadyEvent(view,token);
+        next.ChatShown+=token=>{
+            if(popup==next&&next.Visible)ReadyEvent(view,token,true);
+        };
         next.Show();
     }
     async void Connect(){
@@ -664,7 +681,7 @@ internal sealed class StudioWindow : Form {
             string action;
             try{action=e.TryGetWebMessageAsString();}catch{return;}
             if(action=="studio:watch-ready"||action=="studio:unwatch-ready"){
-                readyWatch.Background(InBackground);
+                readyWatch.Background(MayThrottle);
                 readyWatch.Track(!Studio.Verify&&action=="studio:watch-ready");
                 return;
             }

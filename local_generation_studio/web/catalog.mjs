@@ -1,5 +1,5 @@
-import {editSize} from './edit-size.mjs?v=9c77dc9293fb';
-import {extraModels} from './extra.mjs?v=7b0023189ac2';
+import {editSize} from './edit-size.mjs?v=b179717573b6';
+import {extraModels} from './extra.mjs?v=4d0f03ec90ea';
 
 const folders=['diffusion_models','checkpoints','text_encoders','vae','loras','clip_vision'];
 const base=x=>x.split(/[\\/]/).pop().toLowerCase();
@@ -154,15 +154,48 @@ export function matchCatalog(source,nodeTypes,stats,details={},types){
       apply(p,mode,inputs,nodes);
     }
   }
-  const extra=extraModels(files,hw);
+  // HyperFlow publishes distinct compressed transformers. Loading them as
+  // normal MiniMax weights or stacking Pika on top would use the wrong model.
+  const flashName=mode=>'minimax_h3_'+(mode==='omni'?'ref2va':'fl2va')+'_hyperflow_flash_14b-int8_convrot';
+  if(files.diffusion_models.some(path=>['text','omni'].some(m=>base(path)===flashName(m)+'.safetensors'))){
+    const decoder=locate('vae',['minimax_h3_video_vae_fp16','minimax_h3_video_vae_int8_convrot']);
+    const audio=!!audioVae&&has('VAEDecodeAudio')&&details.videoSound!==false;
+    const flash=create('video','hyperflow','HyperFlow H3 Flash',['text','frames','omni'],{
+      family:'hyperflow',stepCount:6,stepOptions:[4,6,8],fps:24,seconds:Array.from({length:11},(_,i)=>i+5),
+      maxRefs:9,videoRefs:false,audioRefs:false,first:true,last:true,requiresFirst:true,
+      audio,audioIssue:!audioVae?'vae/minimax_h3_audio_vae_fp32.safetensors':!has('VAEDecodeAudio')?'ComfyUI node VAEDecodeAudio':'audio support in ComfyUI CreateVideo'});
+    const loader=inputFields(types,'HyperFlowLoader');
+    for(const mode of flash.available){
+      const stem=flashName(mode),main=locate('diffusion_models',[stem]);
+      const ready=main&&supportsChoice(loader?.unet_name,main);
+      const components=[he,['main',ready?main:null,main?'Refresh HyperFlow Loader or restart ComfyUI':'diffusion_models/'+stem+'.safetensors'],
+        ['vae',decoder,'vae/minimax_h3_video_vae_fp16.safetensors']];
+      if(audioVae)components.push(['audioVae',audioVae,'']);
+      apply(flash,mode,components,['HyperFlowLoader','HyperFlowSigmas','CLIPLoader','VAELoader','VAEDecode',
+        'KSamplerSelect','SamplerCustomAdvanced','BasicGuider','RandomNoise','CreateVideo','SaveVideo',
+        ...(mode==='omni'?['MiniMaxH3ReferenceToVideo','LoadImage']:['MiniMaxH3ImageToVideo']),
+        ...(mode==='frames'?['LoadImage','ImageScale']:[])]);
+    }
+  }
+  const extra=extraModels(files,{...hw,mingAttention:has('ModelAttentionBackend')&&
+    supportsChoice(inputFields(types,'ModelAttentionBackend')?.attention,'comfy kitchen attention')});
   for(const name of files.checkpoints){
+    if(/(?:^|[\\/])stable[-_]audio[-_]/i.test(name)){taken.add(name);continue}
     const family=definitions['checkpoints/'+name];
     if(['sdxl','sd1'].includes(family))extra.push(standardCheckpoint(name,family==='sdxl','sd-'+encodeURIComponent(name)));
   }
   for(const p of extra){
     p.files.forEach(name=>taken.add(name));p.available=p.modes.slice();p.blocked={};
-    p.missing=uniq([...p.missing,...missingNodes(p.nodes)]);
-    if(p.missing.length){for(const mode of p.modes)p.blocked[mode]=p.missing;p.modes=[]}
+    p.modes=p.available.filter(mode=>{
+      const missing=uniq([...p.missing,...missingNodes(p.modeNodes?.[mode]??p.nodes)]);
+      if(p.id==='ming'&&mode==='edit'){
+        if(!canScale)missing.push('Ming edits require ImageScale with Lanczos resizing.');
+        if(!hasFields(inputFields(types,'TextEncodeMingImageEdit'),'clip','vae','prompt','images'))
+          missing.push('Update ComfyUI for Ming image references.');
+      }
+      if(missing.length)p.blocked[mode]=missing;
+      return !missing.length;
+    });
     entries.push(p);
   }
   for(const p of entries){
