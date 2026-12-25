@@ -89,7 +89,7 @@ export function mountPhoneDirector(root,api){
       if(action!=='state')api.notify(({queue:'Approved. Check progress in Director.',new:'Project created.',add:'Shot added. Write a prompt and save your shot.',
         edit:'Shot saved.',project:'Project saved.',remove:'Shot removed.',restore:'Version restored.',duplicate:'Shot duplicated.',
         resume:'Resuming the plan.',pause:'Pausing after the current clip.',cancel:'Plan canceled.'})[action]||'Director updated.');
-      schedule();
+      schedule();return true;
     }catch(e){
       if(stamp!==epoch)return;
       api.notify(e.message);
@@ -97,12 +97,14 @@ export function mountPhoneDirector(root,api){
       schedule();
     }finally{if(stamp===epoch){root.inert=false;busy=false}}
   }
-  function refresh(){
+  async function refresh(reviewAction){
     if(dirty&&api.privacy?.()===false&&!document.hidden&&!root.hidden)hideFiles(true);
     if(root.querySelector('input[type=file]')?.pendingSelection?.isConnected)return;
     if(dirty){api.notify('Save your changes or tap Refresh to discard them.');return}
     if(!state)root.replaceChildren(fine('Opening Director…'));
-    return request('state');
+    if(!await request('state')||root.hidden||document.hidden||dirty||busy)return;
+    if(['project','selected'].includes(reviewAction))return request('review',{scope:reviewAction});
+    if(['preview','export'].includes(reviewAction))return request(reviewAction);
   }
   function clean(){
     if(!dirty)return true;

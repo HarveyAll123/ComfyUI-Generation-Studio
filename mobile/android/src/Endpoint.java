@@ -37,10 +37,22 @@ final class Endpoint {
         if(!url.startsWith(origin+"/"))return "";
         String p=url.substring(origin.length());
         if(p.equals("/#"+code))return "/";
-        return STATIC.contains(p)||p.matches("/result/[a-f0-9]{24}(?:\\?(?:small|download)=1)?")?p:"";
+        return STATIC.contains(p)||p.matches("/result/[a-f0-9]{24}(?:\\?(?:small|download|preview)=1)?")?p:"";
     }
     boolean download(String url){
-        String p=path(url);return p.startsWith("/result/")&&p.contains("?");
+        String p=path(url);return p.endsWith("?download=1")||p.endsWith("?small=1");
+    }
+    // The compressed assets are application code only. Never decode a media
+    // download, change byte-range semantics or compress a private response.
+    static boolean compressible(String path){
+        return path.equals("/remote.css")||path.equals("/remote.mjs");
+    }
+    static InputStream staticBody(String path,String coding,InputStream body)throws IOException{
+        if(coding==null||coding.equalsIgnoreCase("identity"))return body;
+        try(InputStream stream=body){
+            if(!compressible(path)||!"gzip".equalsIgnoreCase(coding))throw new IOException("Unsupported content encoding");
+            return new ByteArrayInputStream(read(new java.util.zip.GZIPInputStream(stream),1024*1024));
+        }
     }
     static String fingerprint(X509Certificate certificate) throws CertificateException {
         try{
@@ -124,7 +136,7 @@ final class Endpoint {
             c.setConnectTimeout(8000);c.setReadTimeout(path.startsWith("/result/")?90000:14000);
             c.setUseCaches(false);
             c.setRequestProperty("Origin",origin);
-            c.setRequestProperty("Accept-Encoding","identity");
+            c.setRequestProperty("Accept-Encoding",compressible(path)&&range==null?"gzip":"identity");
             String cookie=storage.session(pin);
             if(!cookie.isEmpty())c.setRequestProperty("Cookie",cookie);
             if(range!=null&&range.matches("bytes=[0-9]+-[0-9]*"))c.setRequestProperty("Range",range);

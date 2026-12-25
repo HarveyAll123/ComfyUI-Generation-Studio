@@ -2,7 +2,7 @@
 
 This companion runs on Android 10 and later with a current Android System WebView. Install the test APK on the phone. Leave Generation Studio and its backend running on the computer. The phone loads its generation controls from that computer each time it connects.
 
-With the matching desktop update, Chat includes **Draft** for editing or copying a prompt. **Open in Create** lets you review it. A direct generation request runs on the PC. Send “make it” after a complete media draft to start a job. Build 12 adds this guidance to the connection tutorial.
+With the matching desktop update, Chat includes **Draft** for editing or copying a prompt. **Open in Create** lets you review it. A direct generation request runs on the PC. Send “make it” after a complete media draft to start a job. Build 13 adds searchable **Send to Chat** destinations, an **Audio** filter and prompt-based Auto settings with the matching PC update. Reopen the saved computer to refresh the workspace.
 
 ## Connect
 

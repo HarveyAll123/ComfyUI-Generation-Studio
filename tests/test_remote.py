@@ -47,6 +47,143 @@ class TestRemote(unittest.IsolatedAsyncioTestCase):
         service.decide(service.pending["id"], True)
         return token, service.identify(token)
 
+    def test_only_static_assets_are_encoded_and_only_by_request(self):
+        import gzip
+        source = remote._mobile_script()
+        for accepted in ("gzip, deflate", "br, gzip;q=0.5", "gzip"):
+            asset = remote._asset(SimpleNamespace(headers={"Accept-Encoding":accepted}), source, "text/javascript")
+            self.assertEqual(asset.headers["Content-Encoding"], "gzip")
+            self.assertEqual(gzip.decompress(asset.body), source)
+            self.assertLess(len(asset.body), len(source)//2)
+        for refused in ("identity", "gzip;q=0", "br, gzip; q=0.00", ""):
+            asset = remote._asset(SimpleNamespace(headers={"Accept-Encoding":refused}), source, "text/javascript")
+            self.assertNotIn("Content-Encoding", asset.headers)
+            self.assertEqual(asset.body, source)
+        self.assertNotIn("Content-Encoding", remote._json({"messages":["private"]}).headers)
+
+    async def test_watch_sends_only_changes_and_wakes_on_authorized_updates(self):
+        s=self.remote
+        token,device=self.approve()
+        s.runner=True
+        s.grant(device, True)
+        async def read(**kwargs):
+            q = SimpleNamespace(cookies={remote.COOKIE:token},content_type="application/json",content_length=64,
+                                json=AsyncMock(return_value={"op":"state",**kwargs}))
+            return json.loads((await s.phone(q)).text)
+        self.assertNotIn("versions",await read())
+        initial=await read(known={})
+        known=initial["versions"]
+        self.assertEqual(initial["models"],[IMAGE,VIDEO])
+        unchanged=await read(known=known)
+        self.assertNotIn("models",unchanged)
+        self.assertNotIn("jobs",unchanged)
+        pending=asyncio.create_task(read(known=known,watch=True,since=0))
+        await asyncio.sleep(0)
+        self.assertFalse(pending.done())
+        s.emit("chat","completed")
+        notice=await asyncio.wait_for(pending,1)
+        self.assertEqual(notice["alerts"]["events"][0]["kind"],"chat")
+        pending=asyncio.create_task(read(known=known,watch=True))
+        await asyncio.sleep(0)
+        ticket=s.submit(device,DRAFT)
+        changed=await asyncio.wait_for(pending,1)
+        self.assertNotIn("models",changed)
+        self.assertEqual(changed["jobs"][0]["id"],ticket)
+        pending=asyncio.create_task(read(known=changed["versions"],watch=True))
+        await asyncio.sleep(0)
+        s.grant(device,False)
+        reduced=await asyncio.wait_for(pending,1)
+        self.assertFalse(reduced["workspace"])
+        pending=asyncio.create_task(read(known=reduced["versions"],watch=True))
+        await asyncio.sleep(0)
+        s.revoke(device)
+        self.assertEqual(await asyncio.wait_for(pending,1),{"check":""})
+        self.assertFalse(s.waiters)
+
+    async def test_pending_desktop_sync_delivers_command_without_second_round_trip(self):
+        s=self.remote
+        _,device=self.approve()
+        s.runner=True
+        s.owner="desktop-connection"
+        pending=asyncio.create_task(s.desktop(dict(client=s.owner,op="sync",models=[IMAGE,VIDEO])))
+        await asyncio.sleep(0)
+        ticket=s.submit(device,DRAFT)
+        command,=(await asyncio.wait_for(pending,1))["commands"]
+        self.assertEqual(command["ticket"],ticket)
+        self.assertFalse(s.sync({}))
+        s.grant(device,True)
+        pending=asyncio.create_task(s.desktop(dict(client=s.owner,op="sync",models=[IMAGE,VIDEO])))
+        await asyncio.sleep(0)
+        query=asyncio.create_task(s.relay(device,"chat",dict(request=dict(action="state"))))
+        command,=(await asyncio.wait_for(pending,1))["commands"]
+        self.assertEqual(command["task"],"chat")
+        self.assertFalse(s.sync({}))
+        await s.desktop(dict(client=s.owner,op="reply",device=device,ticket=command["ticket"],
+                             revision=command["revision"],reply={"threads":[]}))
+        self.assertEqual(json.loads((await query).text)["threads"],[])
+
+    def test_known_chat_sections_do_not_retransmit_history(self):
+        page=dict(threads=[{"id":"abc"}],messages=[dict(text="test "*1000)],busy=True,stage="Writing")
+        first=json.loads(remote._snapshot(page,{"known":{}}).text)
+        delta=json.loads(remote._snapshot(dict(page,stage="Done"),{"known":first["versions"]}).text)
+        self.assertNotIn("threads",delta)
+        self.assertNotIn("messages",delta)
+        self.assertEqual(delta["stage"],"Done")
+        self.assertLess(len(json.dumps(delta)),len(json.dumps(first))//10)
+        changed=json.loads(remote._snapshot(dict(page,messages=[]),{"known":first["versions"]}).text)
+        self.assertEqual(changed["messages"],[])
+        self.assertNotIn("threads",changed)
+
+    async def test_thumbnail_is_small_scoped_and_stripped_without_touching_original(self):
+        if not importlib.util.find_spec("PIL"):
+            self.skipTest("Needs Pillow")
+        from PIL import Image, PngImagePlugin
+        from io import BytesIO
+        s=self.remote
+        token,device=self.approve()
+        s.grant(device,True)
+        media=self.root/"H3_Studio"
+        media.mkdir()
+        image=media/"large.png"
+        meta=PngImagePlugin.PngInfo()
+        meta.add_text("prompt","sample private prompt")
+        Image.new("RGB",(960,720),"green").save(image,pnginfo=meta)
+        before=image.read_bytes()
+        with patch.dict(sys.modules,folder_paths=SimpleNamespace(get_output_directory=lambda:str(self.root))):
+            item=json.loads((await s.library(device,{})).text)["items"][0]
+            request=SimpleNamespace(match_info={"ticket":item["id"]},query={"preview":"1"},
+                                    cookies={remote.COOKIE:token},method="GET")
+            data=await s.result(request)
+            self.assertEqual(data.content_type,"image/jpeg")
+            self.assertNotIn(b"sample private prompt",data.body)
+            with Image.open(BytesIO(data.body)) as thumb:
+                self.assertEqual(thumb.size,(480,360))
+            self.assertEqual(image.read_bytes(),before)
+            request.query["download"]="1"
+            with self.assertRaises(remote.web.HTTPBadRequest):
+                await s.result(request)
+            request.query.pop("download")
+            def revoke(*_):
+                s.grant(device,False)
+                return b"ignored"
+            with patch.object(asyncio,"to_thread",AsyncMock(side_effect=revoke)):
+                with self.assertRaises(remote.web.HTTPForbidden):
+                    await s.result(request)
+
+    def test_video_preview_decodes_one_frame_without_upsampling(self):
+        if not importlib.util.find_spec("PIL") or not importlib.util.find_spec("av"):
+            self.skipTest("Needs Pillow and PyAV")
+        import base64
+        from PIL import Image
+        from io import BytesIO
+        video=self.root/"small.webm"
+        text=(ROOT/"tests/fixtures/preview-clip.cjs").read_text(encoding="utf8")
+        video.write_bytes(base64.b64decode(text.split("Buffer.from(")[1].split("'")[1]))
+        info=video.stat()
+        data=remote._thumbnail(video,"video",(info.st_size,info.st_mtime_ns))
+        with Image.open(BytesIO(data)) as frame:
+            self.assertEqual(frame.size,(32,32))
+
     def test_audio_submission_uses_local_duration_and_text_only(self):
         _, owner = self.approve()
         self.remote.models.append(dict(kind="audio", id="a", name="Sound", modes=["text"], seconds=[4, 8]))
@@ -557,6 +694,28 @@ class TestRemote(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(page["events"]), 64)
         self.assertEqual(len({item["id"] for item in page["events"]}), 64)
         self.assertTrue(all(item["kind"] == "chat" for item in page["events"]))
+
+    def test_chat_can_attach_only_current_outputs_shared_with_this_phone(self):
+        directory = self.root / "H3_Studio"
+        directory.mkdir()
+        path = directory / "sample_00001_.flac"
+        path.write_bytes(b"test file")
+        record = remote._library_page(self.root, {})[0][0]
+        body = dict(action="send", thread="", text="Describe it", refs=["file-id"])
+        with patch.dict(sys.modules, folder_paths=SimpleNamespace(get_output_directory=lambda: self.root)):
+            with self.assertRaises(remote.web.HTTPBadRequest):
+                remote._workspace_request("chat", body, {}, {})
+            with self.assertRaises(remote.web.HTTPBadRequest):
+                remote._workspace_request("director", dict(body, action="add"), {}, {"file-id": record})
+            ref = remote._workspace_request("chat", body, {}, {"file-id": record})["refs"][0]
+            self.assertTrue(ref["library"])
+            self.assertEqual(ref["type"], "audio")
+            self.assertEqual(remote._read_chat_output(self.root, ref), b"test file")
+            path.write_bytes(b"replacement")
+            with self.assertRaises(remote.web.HTTPNotFound):
+                remote._read_chat_output(self.root, ref)
+            with self.assertRaises(remote.web.HTTPNotFound):
+                remote._workspace_request("chat", body, {}, {"file-id": record})
 
     def test_mobile_requests_and_advanced_settings(self):
         bundle = remote._mobile_script()

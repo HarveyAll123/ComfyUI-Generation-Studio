@@ -29,6 +29,11 @@ async function main(){
       assert.equal(url.origin,origin);
       if(p==='/')return route.fulfill({body:'<!doctype html><section hidden></section>',contentType:'text/html'});
       if(/^\/[\w-]+\.mjs$/.test(p))return route.fulfill({path:path.join(web,p.slice(1)),contentType:'text/javascript'});
+      if(p==='/api/generation-studio/chat-output'){
+        assert.equal(req.headers()['x-studio-remote'],'1');
+        assert.equal(req.postDataJSON().name,'qwen-edit_00002_.png');
+        return route.fulfill({body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64')});
+      }
       if(p==='/api/view'&&url.searchParams.get('type')==='input'&&url.searchParams.get('filename')===name){
         if(pendingFile)await pendingFile.gate;
         return route.fulfill({body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64'),contentType:'image/png'});
@@ -59,11 +64,16 @@ async function main(){
       localStorage.setItem('studio.assistant.v1.preferences',JSON.stringify({device:'cpu',profiles:[],defaults:{},
         roots:[{source:'Folder',path:'/private',enabled:true}]}));
       const {mountAssistant}=await import('/assistant.mjs');
+      const {planRender}=await import('/chat-render-settings.mjs');
+      const mediaModels=[{kind:'image',id:'pic',modes:['text','edit']},
+        {kind:'video',id:'pika',modes:['text','omni','frames'],seconds:[5,10,15]}];
       window.allowed=true;window.results=[];window.nav=[];window.outcomes=[];window.directorRuns=[];window.renderAttempts=0;
       const app=mountAssistant(document.querySelector('section'),{
         project:()=>({id:'demo'}),toast:()=>{},getDraft:()=>({prompt:'Secret desktop prompt',refs:[]}),
         busy:()=>false,privacy:()=>true,jobs:()=>[],models:()=>[{kind:'image',id:'pic',modes:['text','edit']}],
-        planChat:async(_,kind)=>({kind}),navigate:target=>window.nav.push(target),
+        planChat:async(question,kind,items)=>kind==='video'?
+          planRender({question,kind,models:mediaModels,items}):{kind},
+        navigate:target=>window.nav.push(target),
         notifyChat:failed=>window.outcomes.push(failed),
         runDirector:async action=>{window.directorRuns.push(action);return {text:'Draft added',added:['draft']}},
         renderChat:async(plan,prompt,items,brief,id,check)=>{
@@ -156,7 +166,7 @@ async function main(){
     assert.deepEqual(state.messages.at(-1).jobIds,['job-one']);
     assert.deepEqual(await page.evaluate(()=>results[0].tags),['@Image-1']);
     await cmd({action:'send',thread:existing,text:'Open Phone'});
-    await wait(existing);
+    assert.equal((await wait(existing)).messages.at(-1).target,'phone');
     assert.deepEqual(await page.evaluate(()=>nav),[]);
     const session=await read();
     assert.equal(session.threads[session.selected].input,'Private unsent message');
@@ -513,6 +523,36 @@ async function main(){
       assert.equal(calls.length,n,'reuse finished draft without a second LLM pass');
       assert.equal(await page.evaluate(()=>results.length),count+2);
     }
+    assert.deepEqual(errors,[]);
+    const record={name:'qwen-edit_00002_.png',library:true,size:68,stamp:'1234567891011121314',type:'image'};
+    reply='Balance the colors of @Image-1.';
+    const fromLibrary=await cmd({action:'send',thread:'',refs:[record],text:'edit these images using the best and fastest image model with high quality'});
+    const out=await wait(fromLibrary.thread);
+    assert.equal(out.error,undefined);
+    assert.deepEqual(out.messages.at(-1).jobIds,['job-one']);
+    assert.deepEqual(await page.evaluate(()=>results.at(-1).tags),['@Image-1']);
+    await cmd({action:'send',thread:fromLibrary.thread,text:'Generate selected shots in Director'});
+    const review=(await wait(fromLibrary.thread)).messages.at(-1);
+    assert.equal(review.target,'director');
+    assert.equal(review.review,'selected');
+    assert.deepEqual(await page.evaluate(()=>nav),[]);
+    // The Library file is the third permanent tag in this existing chat,
+    // but only that single image is active for the new frame request.
+    reply='Two reference images.';
+    const stored=await cmd({action:'send',thread:'',refs:[reference,reference],text:'Describe the images.'});
+    assert.equal((await wait(stored.thread)).error,undefined);
+    reply='A slow pan across @Image-3.';
+    const clip=await cmd({action:'send',thread:stored.thread,refs:[record],
+      text:'Make a video from this frame @Image-3 using Pika or HyperFlow at 16:9 and 15s duration'});
+    const sent=await wait(clip.thread);
+    assert.equal(sent.error,undefined);
+    assert.deepEqual(sent.messages.at(-1).jobIds,['job-one']);
+    const posted=await page.evaluate(()=>results.at(-1));
+    assert.equal(posted.plan.model,'pika');
+    assert.equal(posted.plan.mode,'frames');
+    assert.equal(posted.plan.seconds,15);
+    assert.equal(posted.plan.ratio,'16:9');
+    assert.deepEqual(posted.tags,['@Image-3']);
     assert.deepEqual(errors,[]);
     console.log('Remote desktop Chat passed folder isolation, hide, rename, restore, confirmed delete, persistence, model choices, local drafts, files, generation, revocation, edit and regenerate.');
   }finally{await browser.close()}

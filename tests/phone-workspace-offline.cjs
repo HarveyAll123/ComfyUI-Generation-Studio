@@ -19,10 +19,17 @@ async function run(browser,android){
   let allowed=false,delayChat=false,releaseChat,emptyQueue=false,showResults=false;
   const image={id:'a'.repeat(24),kind:'image',name:'Alpine-lake_00001_.png',size:3400000,time:Date.UTC(2026,11,24,8,16)};
   const clip={id:'b'.repeat(24),kind:'video',name:'Alpine-sunrise_00002_.mp4',size:4600000,time:image.time};
+  const soundtrack={id:'c'.repeat(24),kind:'audio',name:'Alpine-wind_00003_.flac',size:35000000,time:image.time};
+  const priorFailure='Choose just one generation model per message.';
+  let includeAudio=false;
   function respond({op,request,...data}){
     calls.push({op,request,...data});
     if(op==='state')return {paired:true,models:mockModels,jobs:showResults?[{...image,model:'MiniMax H3',status:'completed',ready:true}]:[],workspace:allowed,name:'Test device'};
-    if(op==='library')return showResults?{total:2,items:[image,clip]}:{total:1,items:[image]};
+    if(op==='library'){
+      const items=[image,...(showResults?[clip]:[]),...(includeAudio?[soundtrack]:[])]
+        .filter(item=>data.kind==='all'||data.kind===item.kind);
+      return {total:items.length,items};
+    }
     if(op==='attach'){
       assert.deepEqual(data,{id:'a'.repeat(24)});
       return {id:'pc-reference'};
@@ -35,7 +42,11 @@ async function run(browser,android){
       delayChat=false;
       return new Promise(resolve=>{releaseChat=()=>resolve(respond({op,request,...data}))});
     }
-    if(op==='chat')return {thread:request.thread,threads:[],messages:[{role:'assistant',text:'Your 15-second lake scene is ready.',jobIds:['job1'],
+    if(op==='chat')return {thread:request.thread,hidden:!!request.hidden,
+      ...(request.thread==='one'?{error:priorFailure}:{}),
+      threads:request.hidden?[{id:'secret',title:'Private collection'}]:[{id:'one',title:'Sound design'},{id:'two',title:'Mountain film'}],
+      reservedTags:request.thread==='one'?['@Audio-1']:[],
+      messages:[{role:'assistant',text:'Your 15-second lake scene is ready.',jobIds:['job1'],
       outputs:[{kind:'video',id:'b'.repeat(24),time:Date.UTC(2026,11,24,8,19),status:'completed'}]}],busy:false,models:[]};
     if(op==='queue')return {jobs:emptyQueue?[]:[{kind:'image',status:'running',source:'Studio',progress:3}]};
     throw Error('Unexpected action '+op);
@@ -174,7 +185,8 @@ async function run(browser,android){
   await sr('chat').locator('[data-chat=prompt]').fill('Describe @Image-1');
   await sr('chat').locator('[data-chat=send]').click();
   await page.waitForFunction(()=>!document.querySelector('[data-chat=composer]').disabled);
-  assert.deepEqual(calls.find(c=>c.request?.action==='send').request.refs,['pc-reference']);
+  assert.deepEqual(calls.find(c=>c.request?.action==='send').request.refs,[image.id]);
+  assert.equal(calls.some(c=>c.op==='attach'),false);
   await tab('director');await page.getByText('Storyboard',{exact:true}).waitFor();await fit();await capture('director');
   await tab('jobs');await page.getByText(/Studio · image · running/).waitFor();
   await capture('phone-queue');
@@ -232,6 +244,94 @@ async function run(browser,android){
   await linkToLibrary.click();await card.locator('img').waitFor();
   await sr('privacy').click();
   assert.equal(await page.locator('.sr-preview :is(img,video,audio)').count(),0);
+  // Review phone-only attachments against the chosen PC thread. No generation,
+  // upload, or hidden-chat lookup is allowed before explicit user action.
+  await tab('chat');
+  const field=id=>sr('chat').locator('[data-chat="'+id+'"]');
+  // The current request drives Draft, even while Create still has the PC
+  // Library recipe and the newest Chat message is about a different medium.
+  const inspectDraft=async(text,mode,model,detail)=>{
+    await field('prompt').fill(text);
+    await field('draft').click();
+    assert.equal(await field('draft-text').inputValue(),text);
+    assert.equal(await field('destination').inputValue(),mode);
+    assert.equal(await field('draft-model').inputValue(),model);
+    assert.match(await field('draft-note').textContent(),detail);
+    await field('close-draft').click();
+  };
+  await inspectDraft('Generate an image using MiniMax H3 Image at max resolution, 16:9','image:text','h3',/16:9.*2048 px/);
+  await inspectDraft('Make a 15s video with HyperFlow H3 Flash, 9:16','video:text','hyperflow',/15s.*9:16/);
+  await field('prompt').fill('Keep this new chat draft');
+  includeAudio=true;
+  await page.setViewportSize({width:320,height:670});
+  await tab('library');
+  const filter=type=>page.locator('[data-page=library] button[data-media='+type+']').click();
+  const transfer=async item=>{
+    const row=card.locator('article').filter({hasText:item.name});
+    await row.getByRole('button',{name:'Send to Chat'}).click();
+    await sheet.getByRole('button',{name:'Sound design'}).waitFor();
+  };
+  await filter('audio');
+  await card.getByText(soundtrack.name).waitFor();
+  assert.equal(await card.locator('article').count(),1);
+  await fit();await capture('library-audio');
+  const before=calls.length,priorMedia=media.length;
+  await transfer(soundtrack);
+  assert.equal(await sheet.getByText('Private collection').count(),0);
+  assert.equal(calls.slice(before).some(c=>c.request?.hidden),false);
+  await fit();await capture('send-to-chat');
+  await sheet.getByRole('searchbox').fill('design');
+  assert.equal(await sheet.getByText('Mountain film').count(),0);
+  await choose('Sound design');
+  await field('files').getByText(soundtrack.name).waitFor();
+  assert.equal(await field('files').getByText('@Audio-2').count(),1);
+  assert.equal(await field('prompt').inputValue(),'');
+  // An idle PC snapshot can repeat the previous send's warning. A new
+  // attachment and a refresh must not present it as a transfer failure.
+  assert.equal(await field('status').isVisible(),false);
+  await tab('jobs');await tab('chat');
+  await page.waitForFunction(()=>!document.querySelector('[data-chat=composer]').disabled);
+  assert.equal(await field('status').isVisible(),false);
+  await field('prompt').fill('Compare @Audio-2');
+  await tab('library');await filter('video');await card.getByText(clip.name).waitFor();
+  assert.equal(await card.locator('article').count(),1);
+  await transfer(clip);await choose('Hidden conversations');
+  await sheet.getByText('Private collection').waitFor();
+  assert.equal(await sheet.getByText('Mountain film').count(),0);
+  assert.equal(await sheet.getByText('New chat').isVisible(),false);
+  await choose('Private collection');
+  await field('files').getByText(clip.name).waitFor();
+  assert.match(await field('name').textContent(),/Hidden · Private collection/);
+  await tab('library');await filter('image');await card.getByText(image.name).waitFor();
+  await transfer(image);await choose('Sound design');
+  await field('files').getByText(image.name).waitFor();
+  assert.equal(await field('files').getByText(soundtrack.name).count(),1);
+  assert.equal(await field('prompt').inputValue(),'Compare @Audio-2');
+  assert.equal(await field('files').getByText(clip.name).count(),0);
+  await tab('library');await filter('all');await card.getByText(soundtrack.name).waitFor();
+  assert.equal(await card.locator('article').count(),3);
+  await transfer(image);await choose('New chat');
+  await field('files').getByText(image.name).waitFor();
+  assert.equal(await field('prompt').inputValue(),'Keep this new chat draft');
+  await inspectDraft('Edit @Image-1, max resolution','image:edit','h3',/1024 px/);
+  await inspectDraft('Generate a 10s video using HyperFlow with @Image-1 (qwen-edit_00002_.png)','video:omni','hyperflow',/10s/);
+  await inspectDraft('Make a video from this frame @Image-1 using Pika or HyperFlow at 16:9 and 15s duration','video:frames','hyperflow',/15s.*16:9/);
+  assert.equal(calls.slice(before).some(c=>['attach','submit'].includes(c.op)||c.request?.action==='send'),false);
+  assert.equal(media.length,priorMedia);
+  await tab('library');await transfer(clip);await choose('Sound design');
+  await field('files').getByText(clip.name).waitFor();
+  await field('send').click();
+  await page.waitForFunction(()=>!document.querySelector('[data-chat=composer]').disabled);
+  assert.deepEqual(calls.filter(c=>c.request?.action==='send').at(-1).request.refs,[soundtrack.id,image.id,clip.id]);
+  // The same warning on a new submission is real. Keep the draft for retry.
+  assert.equal(await field('status').textContent(),priorFailure);
+  assert.equal(await field('status').isVisible(),true);
+  assert.equal(await field('prompt').inputValue(),'Compare @Audio-2');
+  assert.equal(await field('files').getByText(clip.name).count(),1);
+  await tab('library');await transfer(image);
+  await changeAccess(false);
+  assert.equal(await sheet.isVisible(),false);
+  assert.equal(await field('files').textContent(),'');
   assert.deepEqual(errors,[]);
   if(android)assert.equal(calls.some(c=>c.op==='events'),false);
   await ctx.close();

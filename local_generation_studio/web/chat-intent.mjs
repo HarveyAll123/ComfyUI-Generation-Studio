@@ -28,6 +28,49 @@ export const mingImageName=/\bming(?:[ _-]?image(?:[ _-]?v?0[._ ]2)?(?:[ _-]?des
 export const isMingRequest=text=>mingImageName.test(text)||
   /(?:^|\b(?:use|using|with|via|on|in|for|model|pakai|gunakan|dengan)[:=]? *(?:the )?)ming\b(?! (?:dynasty|vase|porcelain|art|era|period|style)\b)/.test(text);
 export const creativeModelLabel=new RegExp('^(?:model *[:=] *)?(?:'+hyperFlowName.source+'|'+mingImageName.source+'|ming(?=[,:;]))[,:; –—-]+','i');
+// Only the user's requested output selects the model. Keep the original
+// message and attachment tags for Chat, but ignore filenames and source
+// credits when reading the output kind and settings.
+const mediaSuffix='\\.(?:png|jpe?g|webp|avif|gif|bmp|tiff?|webm|mp4|m4v|mov|mkv|avi|flac|wav|mp3|aac|ogg|opus|m4a)\\b';
+const mediaFile=new RegExp('(^|[\\s(\\[=:,·])(?:["“‘\\x60][^"“”‘’\\x60\\n]{1,260}'+mediaSuffix+'["”’\\x60]|'+
+  "'[^'\\n]{1,260}"+mediaSuffix+"'|[^@\\s()\\[\\],;]{1,260}"+mediaSuffix+')','gi');
+const sourceModel=new RegExp('\\b(?:'+[hyperFlowName.source,mingImageName.source,'ming',
+  'pika(?:[ _-]?h[ _-]?3)?(?:[ _-]?flex)?','(?:mini[ _-]?max[ _-]?)?h[ _-]?3(?:[ _-](?:flex|flash|image))?','mini[ _-]?max',
+  'qwen(?:[ _-]?image)?(?:[ _-]?2[._]1)?(?:[ _-]turbo)?','stable[ _-]?audio(?:[ _-]open(?:[ _-]1\\.0)?|[ _-]?3(?:[ _-]medium)?(?:[ _-]base)?)?',
+  'z ?image(?: turbo)?'].join('|')+')\\b','gi');
+// Recognize “or” only between adjacent model names. An unrelated “or”
+// in the scene description must never authorize an ambiguous render.
+const optionLink=/^\s*,?\s*(?:\b(?:or|atau)\b|\/)\s*(?:the\s+)?$/i;
+export function modelAlternatives(text){
+  if(!/\b(?:or|atau)\b|\//i.test(text))return [];
+  const matches=[...text.matchAll(sourceModel)];
+  if(matches.length<2)return [];
+  let linked=false;
+  for(let i=1;i<matches.length;i++){
+    const left=matches[i-1],right=matches[i];
+    const join=text.slice(left.index+left[0].length,right.index);
+    if(optionLink.test(join))linked=true;
+    else if(!/^\s*,\s*$/.test(join))return [];
+  }
+  return linked?matches:[];
+}
+export function outputRequest(text){
+  return String(text).replace(mediaFile,'$1mediaRef').replace(sourceModel,(name,index,body)=>{
+    const before=body.slice(Math.max(0,index-90),index).replace(/\s+/g,' ');
+    const after=body.slice(index+name.length,index+name.length+70);
+    const credit=/\b(?:generated|made|created|rendered|edited|taken|dibuat) (?:by|with|using|in|on|via|dengan|oleh) (?:the )?$/i.test(before);
+    const media=/^\s+(?:images?|photos?|videos?|clips?|audio|frames?)\b/i.test(after)||/[ _-]image$/i.test(name);
+    const source=/\b(?:from|based on|out of|dari) (?:the |my |an? |this |that |attached |original )*$/i.test(before)&&
+      (media||/^\s+(?:to|using|with|via|pakai)\b/i.test(after)||/(?:@\w+[_-]?\d+|\b(?:image|photo|video|clip|audio|file|reference)) from $/i.test(before));
+    const attached=media&&(/\b(?:this|that|attached|original|saved|uploaded|library) $/i.test(before)||
+      /^\s*(?:(?:image|photo|clip|audio)\s+)?to (?:generate|make|create|render) (?:an? )?video\b/i.test(after)||
+      /^qwen.*image/i.test(name)&&/^\s+image\b/i.test(after));
+    const label=/^(?:[- ]generated\b|\s+(?:output|result|attachment|file)\b)/i.test(after)||
+      /^\s*(?:(?:image|photo|video|clip|audio)\s+)?as (?:an? |the |my )?(?:input|reference|source|first frame|last frame)\b/i.test(after)||
+      /@(?:image|video|audio)[_-]?\d+\s*[(\[]\s*$/i.test(before)&&/^\s*[\])]/.test(after);
+    return credit||source||attached||label?'reference':name;
+  });
+}
 const scene=/\b(?:shots?|scenes?|adegan)\b/;
 const planning=/\b(?:plans?|outline|story\s?boards?|shot lists?|shot[- ]by[- ]shot|scene[- ]by[- ]scene|^split|breakdown|papan cerita|daftar adegan|urutan adegan)\b/;
 const modelLabel=/^(?:model *[:=] *)?(?:pika[ -]?(?:h3(?: flex)?|flex)|(?:mini ?max )?h3(?: image| flex)?|qwen(?: image)?(?: 2\.1)?(?: turbo)?|z[ -]image(?: turbo)?|stable audio(?: (?:open(?: 1\.0)?|3(?: medium)?(?: base)?))?)[,:; –—-]+/;
@@ -36,7 +79,7 @@ const modelLabel=/^(?:model *[:=] *)?(?:pika[ -]?(?:h3(?: flex)?|flex)|(?:mini ?
 // belong to settings. Only the command after them determines the output.
 export function withoutSourcePrefix(text){
   return text.replace(creativeModelLabel,'').replace(modelLabel,'')
-    .replace(/^(?:use|using|with|gunakan|pakai|dengan) (?:\d\.\d|[^!?."'“”\x60])+?[ ,:]+(?:(?:to|and|untuk|dan) )?(?=(?:(?:please|tolong) )?(?:generate|render|make|create|produce|draw|animate|buat(?:kan|in)?|bikin(?:kan|in)?)\b)/,'')
+    .replace(/^(?:use|using|with|gunakan|pakai|dengan) (?:\d\.\d|[^!?."'“”\x60])+?[ ,:]+(?:(?:to|and|untuk|dan) )?(?=(?:(?:please|tolong) )?(?:generate|render|make|create|edit|produce|draw|animate|buat(?:kan|in)?|bikin(?:kan|in)?)\b)/,'')
     .replace(/^(?:please|tolong) /,'');
 }
 
@@ -51,6 +94,10 @@ function medium(text){
   const target=Object.values(kinds).some(pattern=>pattern.test(output))?output:normalized;
   if(/^(?:animate|animasikan)\b/.test(target))return 'video';
   if(/^(?:draw|paint|sketch|illustrate|gambarkan)\b/.test(target))return 'image';
+  // The medium can be implicit in an explicit workflow name. A first
+  // frame or Omni image is a video input unless another output is stated.
+  const videoMode=/\b(?:omni|(?:first|last|start|end|opening|closing)[ -]frames?|frames? mode|mode frames?|frame (?:awal|akhir|pertama|terakhir))\b/;
+  if(videoMode.test(text)&&!/\b(?:into|to|make|generate|create|render|produce|edit|draw|draft) (?:me )?(?:an? |my |these |the )?(?:images?|photos?|pictures?|audio|sound|still frame)\b/.test(target))return 'video';
   const matches=Object.keys(kinds).filter(k=>kinds[k].test(target));
   const first=matches.sort((a,b)=>target.search(kinds[a])-target.search(kinds[b]))[0];
   // In a model-specific brief, a source like “from the attached image”
@@ -67,7 +114,7 @@ function medium(text){
   if(hyperFlowName.test(text))return 'video';
   if(isMingRequest(text))return 'image';
   if(pika.test(text)&&(prompt.test(text)||timed.test(text)||/\b(?:with|using|via|pakai|gunakan|dengan) (?:the )?pika\b/.test(text)))return 'video';
-  if(prompt.test(text)||timed.test(text)){
+  if(create.test(text)||prompt.test(text)||timed.test(text)){
     if(/\bstable audio\b/.test(text))return 'audio';
     if(/\b(?:qwen(?: image| 2\.1)|mini ?max h3 image|z[ -]image)\b/.test(text))return 'image';
   }
@@ -81,14 +128,22 @@ export function detectIntent(questionText,{history=[],draft={},items=[]}={}){
   if(!brief)return {...chat,greeting:!!raw};
   // Media tags identify sources, not the requested output format.
   const tags=[...brief.matchAll(/@(image|video|audio)[_-]?\d+\b/g)].map(m=>m[1]);
-  const text=brief.replace(/@(image|video|audio)[_-]?\d+\b/g,'reference').replace(/\s+/g,' ').trim()
+  const text=outputRequest(brief).replace(/@(image|video|audio)[_-]?\d+\b/g,'reference').replace(/\s+/g,' ').trim()
     .replace(/^(?:(?:can|could|would|will) you |(?:bisa|boleh)(?:kah)? (?:kamu )?)?(?:(?:please|tolong|coba|now|sekarang)[ ,]+)*/,'');
   const latest=history.slice().reverse().find(m=>m.role==='assistant');
   const prior=latest?.mode==='prompt'||latest?.mode==='plan'?latest:null;
   const explicit=editor.test(text);
   const tagged=!items.length&&tags.some(type=>draft.refs?.some(r=>r.type===type));
+  // A negative instruction followed by a draft request still needs a
+  // usable media prompt, without opening the editor or submitting a job.
+  if(/^(?:don'?t|do not|jangan|no need)\b/.test(text)&&prompt.test(text)&&
+     !/^(?:don'?t|do not|jangan|no need) (?:write |make |create |give me |generate )?(?:an? |the )?(?:draft|prompt)\b/.test(text)){
+    if(plan.test(text))return {...chat,mode:'plan'};
+    const kind=medium(text)||prior?.kind||tags[0]||items[0]?.type||null;
+    return {mode:'prompt',kind,useEditor:explicit||tagged,greeting:false};
+  }
   if(!text||/^(?:reference[ ,]*)+$/.test(text)||question.test(text)||discuss.test(text)||ideas.test(text)||
-      /^(?:don't|do not|jangan|no need|can i|could i|would|isn't)\b/.test(text))return {...chat,useEditor:explicit||tagged};
+      /^(?:don'?t|do not|jangan|no need|can i|could i|would|isn't)\b/.test(text))return {...chat,useEditor:explicit||tagged};
 
   if(/^(?:help (?:me )?(?:to )?|assist (?:me )?|bantu (?:aku |saya )?)/.test(text)&&!prompt.test(text))
     return plan.test(text)?{...chat,mode:'plan',useEditor:explicit}:{...chat,useEditor:explicit};

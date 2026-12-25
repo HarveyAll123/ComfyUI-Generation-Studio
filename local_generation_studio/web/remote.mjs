@@ -300,6 +300,29 @@ export function mountRemote(root,api){
 
 function mountPhone(root){
   const ask=(op,data={})=>post('/phone',{op,...data});
+  // One in-memory snapshot per active workspace. Each poll still requires
+  // a fresh authorization and desktop lookup before restoring unchanged fields.
+  const snapshots=new Map();
+  let previews=false,accessEpoch=0;
+  const thumbnail=id=>previews?'/result/'+encodeURIComponent(id)+'?preview=1':'';
+  async function snapshot(op,body={},current=()=>true){
+    const old=snapshots.get(op),epoch=accessEpoch;
+    const reply=await ask(op,{...body,known:old?.versions||{}});
+    if(reply.versions){
+      const fields={};
+      for(const [key,signature] of Object.entries(reply.versions)){
+        if(key==='access')continue;
+        if(!Object.hasOwn(reply,key)){
+          if(old?.versions[key]!==signature)throw Error('Refresh to get the latest changes.');
+          reply[key]=old.fields[key];
+        }
+        fields[key]=reply[key];
+      }
+      if(current()&&epoch===accessEpoch)
+        snapshots.set(op,{fields,versions:reply.versions});
+    }
+    return reply;
+  }
   root.innerHTML=`
     <main class="sr-shell">
       <header class="sr-line"><div class="sr-brand"><svg viewBox="0 0 36 36" width="32" height="32" aria-hidden="true">
@@ -348,9 +371,8 @@ function mountPhone(root){
         <section data-page="director" data-sr="director" hidden></section>
         <section data-page="library" hidden>
           <div class="sr-line"><h1>Library</h1><button data-sr="refreshLibrary">Refresh</button></div>
-          <p class="sr-fine" data-sr="libraryCount">From this computer</p>
           <label class="sr-talk-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><input data-sr="find" type="search" maxlength="128" placeholder="Search your library" aria-label="Search filenames"></label>
-          <div class="sr-grid"><label>Media<select data-sr="typeFilter"><option value="all">All media</option><option value="image">Images</option><option value="video">Videos</option><option value="audio">Audio</option></select></label>
+          <div class="sr-library-order"><p role="status" class="sr-fine" data-sr="libraryCount">From this computer</p>
           <label>Sort by<select data-sr="sort"><option value="new">Newest</option><option value="old">Oldest</option><option value="az">A to Z</option><option value="za">Z to A</option></select></label></div>
           <div data-sr="results"></div><div class="sr-line" data-sr="pages" hidden><button data-sr="prev">Previous</button><button data-sr="next">Next</button></div>
         </section>
@@ -421,14 +443,17 @@ function mountPhone(root){
   const libraryRows=[];
   const ui=mountPhoneControls(root,{
     notify,models:()=>models,workspace:()=>workspace&&online,privacy:()=>privacy,
-    library:data=>ask('library',data)
+    library:data=>ask('library',data),thumbnail
   });
   const decorate=(target,key)=>target.prepend(ui.icon(key));
   for(const [name,key] of [['refreshLibrary','refresh'],['hide','shield']])decorate(get(name),key);
   for(const [i,key] of ['pc','bell','shield'].entries())
     decorate(get('studio').querySelectorAll('[data-page=device] .sr-card')[i],key);
   function previewUrl(file,urls){
-    if(file.libraryId)return '/result/'+encodeURIComponent(file.libraryId);
+    if(file.libraryId){
+      if(previews&&/\.(png|webp|jpe?g)$/i.test(file.name))return thumbnail(file.libraryId);
+      return '/result/'+encodeURIComponent(file.libraryId);
+    }
     const url=URL.createObjectURL(file);urls.push(url);return url;
   }
   async function uploadFile(file){
@@ -444,20 +469,14 @@ function mountPhone(root){
     return (await response.json()).id;
   }
   const workspaceApi=op=>({
-    attach:ui.attach,confirm:ui.confirm,icon:ui.icon,previewUrl,mentions:ui.mentions,referenceField:ui.referenceField,
+    attach:ui.attach,confirm:ui.confirm,icon:ui.icon,previewUrl,thumbnail,mentions:ui.mentions,referenceField:ui.referenceField,
+    jobs:()=>navigate('jobs'),director:review=>navigate('director',review),
     sync:ui.sync,openDraft:reuseDraft,
-    currentDraft(){
-      const m=model(),mode=get('mode').value;
-      if(!m)return;
-      return {kind:m.kind,model:m.id,mode,prompt:get('prompt').value,files,settings:{
-        ratio:get('ratio').value,seconds:Number(get('seconds').value)||undefined,audio:get('audio').checked,
-        seed:get('seed').value,pixels:get('pixels').value,editResolution:get('pixels').value,
-        draft:get('pixels').value==='draft',steps:get('steps').value,format:get('format').value
-      }};
-    },
+    draftPlan:(text,refs)=>typeof phoneDraftPlan==='function'?phoneDraftPlan(text,refs,models):undefined,
     call(request){
       if(!paired||!online||!workspace)throw Error('Reconnect to Studio and check workspace access.');
-      return ask(op,{request});
+      if(['preview','previewTag'].includes(request.action))return ask(op,{request});
+      return snapshot(op,{request});
     },
     notify,models:()=>models,privacy:()=>privacy,upload:uploadFile,library:()=>navigate('library'),device:()=>navigate('device'),
     result(item){
@@ -481,7 +500,7 @@ function mountPhone(root){
       if(['chat','director','library'].includes(page))navigate('create');
     }
   }
-  function openWorkspace(){
+  function openWorkspace(onChat){
     if(!paired||!online||document.hidden||suspended)return;
     if(!privacy&&page==='create'&&files.length){preview=true;paintFiles()}
     if(!privacy&&page==='jobs')for(const row of rows.values())row.reveal();
@@ -490,11 +509,12 @@ function mountPhone(root){
       phoneChat??=mountPhoneChat(get('chat'),workspaceApi('chat'));
       const head=get('chat').querySelector('.sr-talk-head');
       if(head&&get('privacy').parentElement!==head)head.insertBefore(get('privacy'),head.querySelector('[data-chat=new]'));
-      void phoneChat.refresh();
+      if(typeof onChat==='function')onChat();
+      else void phoneChat.refresh();
     }
     if(page==='director'){
       phoneDirector??=mountPhoneDirector(get('director'),workspaceApi('director'));
-      void phoneDirector.refresh();
+      void phoneDirector.refresh(onChat);
     }
     if(page==='library')void showLibrary(offset);
     if(page==='jobs')void queueStatus();
@@ -542,7 +562,11 @@ function mountPhone(root){
     }
     if(!s.autoRatio)set('ratio',s.ratio);
     if(!s.autoDuration)set('seconds',s.seconds);
-    set('pixels',target.kind==='video'?(s.draft?'draft':'native'):recipe.mode==='edit'?s.editResolution:s.pixels);
+    if(recipe.mode==='edit')set('pixels',s.editResolution);
+    else if(!s.autoResolution){
+      if(target.kind==='image')set('pixels',s.pixels);
+      if(target.kind==='video'&&s.draft!=null)set('pixels',s.draft?'draft':'native');
+    }
     set('steps',s.flashSteps||s.steps);set('format',s.format);
     get('seed').value=/^\d{1,15}$/.test(String(s.seed))?s.seed:'';
     get('audio').checked=!!(target.audio&&s.audio);
@@ -552,6 +576,20 @@ function mountPhone(root){
     ui.sync();
     navigate('create');
     notify(recipe.references?'Draft restored. Attach your references before generating.':'Draft restored. Review it before generating.');
+  }
+  function sendToChat(item){
+    const chat=workspaceApi('chat');
+    ui.sendToChat(item,async(thread,hidden)=>{
+      const next=await chat.call({action:'state',thread,hidden});
+      if(!Array.isArray(next?.threads)||next.thread!==thread||!!next.hidden!==hidden)
+        throw Error('Chat changed. Reopen the conversation list.');
+      return next;
+    },(next,file)=>{
+      if(!workspace||!online||!paired||page!=='library'||document.hidden||suspended)return;
+      phoneChat??=mountPhoneChat(get('chat'),chat);
+      const activate=phoneChat.prepareTransfer(next,file);
+      navigate('chat',activate);
+    });
   }
   function libraryCard(item,epoch){
     const row=rowFor({...item,model:item.name,status:'completed',ready:true});
@@ -577,7 +615,15 @@ function mountPhone(root){
       }catch(e){if(epoch===libraryEpoch)notify(e.message)}
       finally{load.disabled=false}
     });
-    actions.append(load);row.box.append(detail);
+    const send=button('Send to Chat',()=>sendToChat(item),'sr-chat-transfer');
+    decorate(send,'chat');send.setAttribute('aria-haspopup','dialog');
+    actions.classList.add('sr-library-actions');
+    actions.append(load,send);
+    if(!ui.chatReference(item)){
+      send.disabled=true;
+      row.box.append(element('small','Chat supports media up to 96 MB.','sr-fine'));
+    }
+    row.box.append(detail);
     row.box.querySelector('strong').before(element('small',item.kind+' · '+
       (item.size/1048576).toFixed(2)+' MB','sr-kicker'));
     return row.box;
@@ -592,7 +638,7 @@ function mountPhone(root){
     get('pages').hidden=true;
     get('prev').disabled=get('next').disabled=true;
     try{
-      const result=await ask('library',{offset:start,sort:get('sort').value,kind:get('typeFilter').value,search:get('find').value.trim()});
+      const result=await ask('library',{offset:start,sort:get('sort').value,kind:libraryKind,search:get('find').value.trim()});
       if(epoch!==libraryEpoch)return;
       if(!result.items.length&&start>0)return showLibrary(0);
       offset=start;
@@ -603,7 +649,9 @@ function mountPhone(root){
       get('prev').disabled=offset===0;get('next').disabled=offset+result.items.length>=result.total;
     }catch(e){if(epoch===libraryEpoch)get('libraryCount').textContent=e.message}
   }
-  get('typeFilter').onchange=get('sort').onchange=()=>showLibrary(0);
+  let libraryKind='all';
+  get('libraryCount').parentElement.before(ui.mediaFilter(kind=>{libraryKind=kind;void showLibrary(0)}));
+  get('sort').onchange=()=>showLibrary(0);
   get('find').oninput=()=>{clearTimeout(findTimer);findTimer=setTimeout(()=>showLibrary(),280)};
   get('refreshLibrary').onclick=()=>showLibrary(0);
   for(const [name,step] of [['prev',-20],['next',20]])get(name).onclick=()=>{
@@ -642,15 +690,17 @@ function mountPhone(root){
       }
     };
   }
-  async function checkEvents(){
+  async function checkEvents(included){
     // Android polls the same feed natively, even when WebView timers pause.
-    if(android?.notifications||!alerts.checked||!paired||!online||eventPending||Date.now()-lastCheck<3500)return;
+    if(android?.notifications||!alerts.checked||!paired||!online||eventPending||!included&&Date.now()-lastCheck<3500)return;
     const revision=alertRevision;
     eventPending=true;lastCheck=Date.now();
     try{
-      const page=await ask('events',{since:cursor});
+      const page=included||await ask('events',{since:cursor});
       if(!paired||!alerts.checked||revision!==alertRevision||!Number.isSafeInteger(page.cursor))return;
-      const since=cursor;cursor=page.cursor;
+      const since=cursor;
+      if(since!==undefined&&page.cursor<=since)return;
+      cursor=page.cursor;
       if(since===undefined)return;
       const kinds=new Set();
       for(const e of page.events||[]){
@@ -680,8 +730,8 @@ function mountPhone(root){
     const picker=get('files');
     const m=model(),video=m.kind==='video',h3=video&&['hyperflow','h3'].includes(m.id);
     const sizes=mode==='edit'?m.editSizes:m.sizes;
-    get('sizeLabel').hidden=video?!h3:!sizes?.length;
-    choose(get('pixels'),video?[['native','Native'],['draft','Draft']]:
+    get('sizeLabel').hidden=video?!(h3||m.id==='pika'):!sizes?.length;
+    choose(get('pixels'),video?[['','Auto'],['native','Native'],['draft','Draft']]:
       [['','Auto'],...(sizes||[]).map(v=>[v,v+' px'])],'');
     get('qualityLabel').hidden=!h3;
     choose(get('steps'),[['','Model default'],...(m.id==='hyperflow'?[4,6,8]:[16,25,50]).map(v=>[v,v+' steps'])],'');
@@ -708,7 +758,7 @@ function mountPhone(root){
     get('duration').hidden=m.kind==='image';
     get('shape').hidden=get('input').hidden=m.kind==='audio';
     get('sound').hidden=!m.audio||m.kind!=='video';
-    choose(get('seconds'),[...(m.kind==='video'?[['auto','Auto']]:[]),...(m.seconds||[]).map(n=>[n,n+' s'])],m.kind==='video'?'auto':5);
+    choose(get('seconds'),[...(m.kind!=='image'?[['auto','Auto']]:[]),...(m.seconds||[]).map(n=>[n,n+' s'])],'auto');
     setMode();
   }
   get('models').onchange=setModel;
@@ -735,6 +785,10 @@ function mountPhone(root){
       if(preview&&page==='create'&&!suspended&&!document.hidden){
         const media=element(type==='Image'?'img':type.toLowerCase());
         if(type!=='Image'){media.controls=true;media.playsInline=true;media.preload='metadata'}
+        if(file.libraryId&&previews&&type!=='Image'){
+          media.preload='none';
+          if(type==='Video')media.poster=thumbnail(file.libraryId);
+        }
         media.src=previewUrl(file,urls);row.append(media);
       }
       get('tags').append(row);
@@ -761,6 +815,7 @@ function mountPhone(root){
   };
   ui.attach(get('files'),addReferences,()=>Math.max(0,limits()-files.length),()=>get('models').value+' '+get('mode').value);
   function hideAll(){
+    ++accessEpoch;snapshots.delete('chat');snapshots.delete('director');
     ui.close();
     preview=false;paintFiles();
     phoneChat?.cover();phoneDirector?.cover();
@@ -770,10 +825,16 @@ function mountPhone(root){
   }
   // The native activity may pause for the system picker without a visibility event.
   window.studioCover=()=>{suspended=true;hideAll()};
+  async function resumeWorkspace(){
+    const connected=online;
+    await refresh();
+    // render already opens the active workspace on a fresh connection.
+    if(connected)openWorkspace();
+  }
   window.studioResume=()=>{
     if(document.hidden||!suspended)return;
     suspended=false;
-    void refresh().then(openWorkspace);
+    void resumeWorkspace();
   };
   let lastCapture;
   function syncCapture(){
@@ -794,7 +855,7 @@ function mountPhone(root){
     privacyLabel();hideAll();openWorkspace();notify(privacy?'Previews covered.':'Previews are visible.');
   };
   privacyLabel();
-  function navigate(name){
+  function navigate(name,onChat){
     if(name==='chat'&&!online)return notify('Reconnecting to Studio. Try again in a moment.');
     if(name!==page){hideAll();notify('');window.scrollTo(0,0)}
     page=name;
@@ -804,7 +865,7 @@ function mountPhone(root){
     for(const el of root.querySelectorAll('[data-page]'))el.hidden=el.dataset.page!==name;
     for(const el of root.querySelectorAll('[data-tab]'))el.setAttribute('aria-pressed',String(el.dataset.tab===name));
     get('forget').hidden=page!=='device';
-    openWorkspace();
+    openWorkspace(onChat);
     if(page==='chat')sizeChat();
   }
   for(const el of root.querySelectorAll('[data-tab]'))el.onclick=()=>navigate(el.dataset.tab);
@@ -815,7 +876,7 @@ function mountPhone(root){
   document.addEventListener('visibilitychange',()=>{
     if(document.hidden)window.studioCover();
     else if(suspended)window.studioResume();
-    else void refresh().then(openWorkspace);
+    else void resumeWorkspace();
   });
   function selectKind(next){
     kind=next;
@@ -882,18 +943,32 @@ function mountPhone(root){
       const item=element(job.kind==='image'?'img':job.kind);
       if(job.kind==='image'){item.alt=job.model||'Generated image';item.decoding='async'}
       else{
-        item.controls=true;item.playsInline=true;item.preload='metadata';
+        item.controls=true;item.playsInline=true;item.preload=previews?'none':'metadata';
+        if(previews&&job.kind==='video')item.poster=thumbnail(job.id);
         // Ask mobile players for a first frame without starting playback.
-        if(job.kind==='video')item.onloadedmetadata=()=>{
+        if(job.kind==='video'&&!previews)item.onloadedmetadata=()=>{
           if(item.paused&&!item.currentTime&&item.duration>0.05)item.currentTime=0.05;
         };
       }
-      item.src=url;
+      const compact=previews&&job.kind==='image';
+      item.src=compact?thumbnail(job.id):url;
+      if(compact){
+        // A full image remains one tap away, and Download always gets the
+        // original bytes even when the card displays a lightweight thumbnail.
+        const full=button('View original',()=>{
+          if(!item.isConnected||document.hidden||suspended||!paired||!online)return;
+          item.src=url;full.remove();item.onclick=null;
+        });
+        item.onclick=()=>full.click();
+        media.append(item,full);
+      }else media.append(item);
       item.onerror=()=>{
         if(!item.isConnected)return;
+        if(compact&&item.getAttribute('src')!==url){
+          item.alt='Preview unavailable';return;
+        }
         cover();notify('The original may be unavailable or unsupported in this browser.');
       };
-      media.append(item);
       show.textContent='Hide';
     }
     function reveal(){
@@ -945,6 +1020,7 @@ function mountPhone(root){
     online=true;
     shell.classList.remove('sr-disconnected');
     paired=!!data.paired;
+    previews=!!data.previews&&(!window.StudioAndroid||window.studioPreviewSupport===true);
     syncCapture();
     setAccess(paired&&data.workspace===true);
     get('access').textContent=workspace?'Workspace enabled':'For Chat, Director and Library, select Enable workspace under Phone on your computer.';
@@ -959,6 +1035,7 @@ function mountPhone(root){
     get('check').textContent=data.check||'';
     get('studio').hidden=!paired;
     if(!paired){
+      snapshots.clear();
       cursor=undefined;alertRevision++;
       files=[];known='';hideAll();
       if(page!=='create')navigate('create');
@@ -968,7 +1045,7 @@ function mountPhone(root){
       createField.update(files);
       return;
     }
-    void checkEvents();
+    void checkEvents(data.alerts);
     if(reconnecting)openWorkspace();
     const key=JSON.stringify(data.models);
     if(key!==known&&!sending){
@@ -989,11 +1066,20 @@ function mountPhone(root){
       rows.get(job.id).update(job);
     }
   }
-  async function refresh(){
+  let foregroundRequests=0;
+  async function refresh(background=false){
+    // A slower foreground refresh must not be superseded by a waiting watch.
+    if(background&&foregroundRequests)return;
+    if(!background)foregroundRequests++;
     const stamp=++version;
     try{
-      const data=await ask('state');
-      if(stamp===version)render(data);
+      const revision=alertRevision;
+      const watch=background&&online&&paired&&!document.hidden&&snapshots.has('state');
+      const since=!android?.notifications&&alerts.checked?cursor:undefined;
+      const data=await snapshot('state',{watch,since},()=>stamp===version);
+      if(stamp!==version)return;
+      if(revision!==alertRevision)delete data.alerts;
+      render(data);
     }catch{
       if(stamp!==version)return;
       online=false;
@@ -1002,11 +1088,12 @@ function mountPhone(root){
       hideAll();
       get('status').textContent='Reconnecting…';
       get('status').classList.remove('sr-on');
-    }
+    }finally{if(!background)foregroundRequests--}
   }
   get('request').onclick=async()=>{
     const request=get('request');
     request.disabled=true;
+    foregroundRequests++;
     try{
       ++version;
       const data=await ask('pair',{name:get('name').value,code:get('code').value.trim()});
@@ -1014,10 +1101,11 @@ function mountPhone(root){
       notify('');
       render(data);
     }catch(e){notify(e.message)}
-    finally{request.disabled=false}
+    finally{request.disabled=false;foregroundRequests--}
   };
   get('forget').onclick=async()=>{
     if(!await ui.confirm('Forget this computer and remove access to these jobs?','Forget',true))return;
+    foregroundRequests++;
     try{
       ++version;
       hideAll();await ask('forget');
@@ -1029,6 +1117,7 @@ function mountPhone(root){
       try{localStorage.removeItem('studio.checkmarks')}catch{}
     }
     catch{notify('Reconnect first, or remove this phone from Studio on your computer.')}
+    finally{foregroundRequests--}
   };
   get('send').onclick=async()=>{
     const m=model();
@@ -1064,7 +1153,14 @@ function mountPhone(root){
     }catch(e){notify(e.message+' Check My jobs before retrying.')}
     finally{sending=false;get('fields').disabled=false}
   };
-  void (async()=>{while(root.isConnected){await refresh();await wait(document.hidden?12000:paired?2500:1600)}})();
+  void (async()=>{
+    while(root.isConnected){
+      await refresh(true);
+      // Updated servers hold an idle state request and return as soon as
+      // progress or permissions change. Keep the legacy cadence on old hosts.
+      await wait(document.hidden?12000:!online?2500:!paired?1600:snapshots.has('state')?350:2500);
+    }
+  })();
 }
 if(typeof document!=='undefined'&&document.getElementById('studioPhone'))mountPhone(document.getElementById('studioPhone'));
 

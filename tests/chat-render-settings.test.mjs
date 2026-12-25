@@ -16,6 +16,29 @@ const models=[mini,pika,{...picture,id:'h3',name:'MiniMax H3 Image'},qwen,
 const images=[{type:'image',name:'full-body.png'},{type:'image',name:'close-up.png'}];
 const plan=(question,options={})=>planRender({question,models,kind:'video',...options});
 
+test('explicit model and maximum settings beat the editor selection',()=>{
+  const question='generate an image using minimax h3 image, with ratio 16:9 ratio, at max resolution of the model';
+  assert.deepEqual(plan(question,{kind:'image',preferredModel:'qwen'}),
+    {kind:'image',model:'h3',mode:'text',ratio:'16:9',settings:{pixels:4096}});
+  assert.equal(plan(followupBrief('Generate it using Qwen',question,'image',models),{kind:'image'}).settings.pixels,2048);
+  assert.equal(plan('Generate an audio clip at maximum duration',{kind:'audio'}).seconds,150);
+  assert.deepEqual(plan('Create a video with minimum resolution using Pika H3').settings,{draft:true});
+  assert.deepEqual(plan('Create a video with max resolution using MiniMax H3').settings,{draft:false});
+});
+
+test('speed and quality preferences use only models that support the requested inputs',()=>{
+  const options={kind:'image',items:images,preferredModel:'qwen'};
+  const question='edit these images using the best and fastest image model with high quality';
+  assert.deepEqual(plan(question,options),{kind:'image',mode:'edit',model:'h3'});
+  assert.throws(()=>plan(question,{kind:'image'}),/Attach an image/);
+  assert.equal(plan(question,{...options,models:[qwen,{...models[2],maxRefs:1}]}).model,'qwen');
+  assert.equal(plan('Edit these photos using the fastest model',{...options,models:[qwen,models[4]]}).model,'qwen-turbo');
+  assert.equal(plan('Generate audio using the fastest audio model',{kind:'audio',preferredModel:'stable-audio-3-base'}).model,'stable-audio-3');
+  assert.equal(plan('Generate video using the fastest video model',{preferredModel:'h3'}).model,'pika');
+  assert.equal(plan('Generate video using the best video model',{preferredModel:'pika'}).model,'h3');
+  assert.throws(()=>namedModel('Generate a video using model Unknown',models),/match that model/);
+});
+
 test('the reported two-reference request selects Pika Omni at 15s, independent of the open editor',()=>{
   const question='generate a video with this boy 15s using pika h3';
   const expected={kind:'video',model:'pika',mode:'omni',seconds:15};
@@ -82,6 +105,46 @@ test('audio uses text with explicit, bounded duration and only accepts analyzed 
   assert.deepEqual(plan('Create sound for @Image-1',{...opts,items:images,describedAudio:true}),
     {kind:'audio',model:'stable-audio-3',mode:'text'});
   assert.throws(()=>plan('Create sound for @Video-1',{...opts,items:images,describedAudio:true}),/@Video-1/);
+});
+
+test('Library names and source credits cannot select a generation model or change output settings',()=>{
+  const items=[{type:'image',tag:'@Image-1',name:'qwen-edit_00002_.png'}];
+  for(const question of [
+    'Generate a video using Pika H3 with @Image-1 (qwen-edit_00002_.png)',
+    'Create a video with @Image-1 from MiniMax H3 Image using Pika H3',
+    'Generate a video from the image created with MiniMax H3, using Pika H3',
+    'Generate a video using Pika H3 with @Image-1 (Qwen Image 2.1)',
+    'Generate a video using Pika H3 from "MiniMax H3 vertical 8s.png"',
+    'Generate a video from @Image-1 using Pika H3',
+    'Generate a video using MiniMax H3 Flex',
+    'Generate a video using Pika H3 qwen-edit_00002_.png',
+    'Generate a video using Pika MiniMax H3',
+    'Use this Qwen image to make a video with Pika H3',
+    'Use MiniMax H3 Image to make a video with Pika H3',
+    'Generate a video with Pika H3 using the Qwen Image 2.1 image',
+    'Generate a video using Pika H3 reference to video',
+    'Generate a video from the image from Qwen using Pika H3',
+    'Generate a video using Pika H3, use MiniMax H3 image as a reference'
+  ])assert.deepEqual(plan(question,{items}),{kind:'video',mode:'omni',model:'pika'},question);
+  assert.equal(namedModel('Generate a video using MiniMax H3 with pika-omni_00002_.mp4'),'h3');
+  assert.equal(namedModel('Use Qwen to edit h3-text_00001_.png'),'qwen');
+  assert.equal(namedModel('Use Pika H3 with stable-audio-3_00002_.flac'),'pika');
+  assert.equal(namedModel('Generate a video from @Image-1 (qwen-edit_00002_.png)'),undefined);
+  assert.equal(namedModel('Generate a video using Pika H3 from @Image-1 made using Qwen Image 2.0'),'pika');
+  assert.equal(plan(followupBrief('Make it with Pika H3 from qwen-edit_00002_.png',
+    'Draft a 10s MiniMax H3 video','video',models),{items}).model,'pika');
+  assert.throws(()=>plan('Make a video with @Image-2 (qwen-edit_00002_.png) using Pika H3',{items}),/Attach @Image-2/);
+  assert.throws(()=>plan('Use @Image-1 to generate a video with Pika H3 and MiniMax H3',{items}),/one generation model/);
+  assert.throws(()=>plan('Make a video from qwen-edit_00002_.png with Pika H4',{items}),/match that model/);
+});
+
+test('model alternatives work across media, including follow-ups and manual overrides',()=>{
+  const question='Edit @Image-1 using Qwen Image 2.1 or MiniMax H3 Image';
+  assert.equal(plan(question,{kind:'image',items:images,preferredModel:'h3'}).model,'qwen');
+  assert.equal(plan(question,{kind:'image',items:images,modelOverride:'h3'}).model,'h3');
+  assert.equal(plan('Generate audio with Stable Audio 3 Base or Stable Audio 3',{kind:'audio'}).model,'stable-audio-3-base');
+  const next=followupBrief('Generate it for 4s','Draft a 10s video using Pika or MiniMax H3','video',models);
+  assert.equal(plan(next).model,'h3');
 });
 
 test('respect installed model names and report unsupported explicit selections',()=>{

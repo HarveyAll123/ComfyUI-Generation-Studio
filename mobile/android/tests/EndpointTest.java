@@ -16,6 +16,26 @@ public class EndpointTest {
         String base=ep.origin+"/result/abcdef1234567890abcdef12";
         assert !ep.download(base);
         assert ep.download(base+"?small=1") && ep.download(base+"?download=1");
+        assert !ep.download(base+"?preview=1");
+        assert ep.path(base+"?preview=1").endsWith("?preview=1");
+        assert ep.path(base+"?preview=1&download=1").isEmpty();
+        assert Endpoint.compressible("/remote.mjs") && Endpoint.compressible("/remote.css");
+        assert !Endpoint.compressible("/phone") && !Endpoint.compressible("/upload") && !Endpoint.compressible(ep.path(base));
+        ByteArrayOutputStream encoded=new ByteArrayOutputStream();
+        try(java.util.zip.GZIPOutputStream gz=new java.util.zip.GZIPOutputStream(encoded)){
+            gz.write("const studio=true;".getBytes("UTF-8"));
+        }
+        byte[] compressed=encoded.toByteArray();
+        InputStream decoded=Endpoint.staticBody("/remote.mjs","gzip",new ByteArrayInputStream(compressed));
+        assert "const studio=true;".equals(new String(Endpoint.read(decoded,64),"UTF-8"));
+        try{Endpoint.staticBody(ep.path(base),"gzip",new ByteArrayInputStream(compressed));throw new AssertionError();}
+        catch(IOException expected){}
+        encoded.reset();
+        try(java.util.zip.GZIPOutputStream gz=new java.util.zip.GZIPOutputStream(encoded)){
+            gz.write(new byte[1024*1024+1]);
+        }
+        try{Endpoint.staticBody("/remote.css","gzip",new ByteArrayInputStream(encoded.toByteArray()));throw new AssertionError();}
+        catch(IOException expected){}
         assert !ep.download(base+"?small=1&other=1");
         assert ep.path(ep.origin+"/other").isEmpty() && ep.path("https://10.0.0.1:8643/").isEmpty();
         assert ep.path(ep.origin+"/remote.mjs").equals("/remote.mjs");

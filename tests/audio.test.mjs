@@ -20,6 +20,17 @@ function fixture(){
   };
 }
 
+test('Auto duration derives minutes and seconds locally and on Remote, with manual override',()=>{
+  const catalog=audioCatalog(fixture());
+  for(const [prompt,seconds] of [['Light rain, 45s',45],['Two minutes and thirty seconds of waves',150],
+    ['A minute of wind',60],['1m20s',80],['max duration',150],['minimum duration',1],
+    ['Bunyi hujan 20 detik',20],['Footsteps',10],['Four minutes',150]]){
+    const spec=prepareAudio(catalog,{...request,prompt,seconds:'auto'});
+    assert.equal(spec.graph[5].inputs.seconds,seconds,prompt);
+    assert.equal(prepareAudio(catalog,{...request,prompt}).graph[5].inputs.seconds,10,prompt);
+  }
+});
+
 test('only complete Stable Audio profiles are selectable',()=>{
   const nodes=fixture();
   assert.equal(audioCatalog(nodes).filter(p=>p.ready).length,3);

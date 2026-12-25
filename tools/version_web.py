@@ -32,6 +32,7 @@ def verify_assets(check):
         return versions[name]
 
     visit('index.html')
+    visit('phone-draft.mjs')
     if check and changed:
         raise SystemExit('Run python tools/version_web.py to refresh ' + ', '.join(changed))
     print('Checked', len(versions), 'web files. Updated', len(changed))

@@ -660,6 +660,85 @@ async function main(){
     await composer.press('Enter');
     assert.equal((await completed('video',7,false,trainPrompt)).prompt,reply);
     assert.equal(calls.length,written);
+    await click('New chat');
+    const request='generate an image using minimax h3 image, with ratio 16:9 ratio, at max resolution of the model';
+    await send(request,image);
+    const wide=await completed('image',8,false,trainPrompt);
+    assert.equal(wide.model,'h3');
+    assert.equal(wide.settings.pixels,4096);
+    assert.equal(wide.settings.ratio,'16:9');
+    assert.equal(calls.at(-1).openEnded,true);
+    const freshBrief='Draft a vertical 8s video of a red boat using Pika H3';
+    await composer.fill(freshBrief);
+    if(await page.locator('.dismissReady').isVisible())await page.click('.dismissReady');
+    await click('Draft');
+    assert.equal(await chat.locator('.as-draft').inputValue(),freshBrief);
+    assert.equal(await chat.getByLabel('Draft model',{exact:true}).inputValue(),'pika');
+    await click('Done');
+    assert.equal(await composer.inputValue(),freshBrief);
+    await click('New chat');
+    await chat.locator('.as-composer input[type=file]').setInputFiles(
+      [...sources].map(([name,buffer])=>({name,buffer,mimeType:'image/png'})));
+    await send('edit these images using the best and fastest image model with high quality',
+      'Relight @Image-1 with the color palette of @Image-2.');
+    const edited=await completed('image',9,false,trainPrompt);
+    assert.equal(edited.mode,'edit');
+    assert.equal(edited.refs.length,2);
+    // Keep both images in conversation memory without attaching them again.
+    await chat.locator('.as-composer').getByRole('button',{name:'Clear',exact:true}).click();
+    await click('New chat');
+    await send("Don't generate it, just draft a 9s video of the coast using Pika H3",'The camera follows the waves.');
+    await chat.getByText('The camera follows the waves.',{exact:true}).first().waitFor();
+    assert.equal(jobs.length,9);
+    assert.deepEqual(errors,[]);
+    const libraryClip='from-library.flac';
+    const libraryImage='qwen-edit_00002_.png';
+    sources.set(libraryImage,sources.get(sourceNames[0]));
+    outputs.set(libraryImage,['image/png',sources.get(libraryImage)]);
+    outputs.set(libraryClip,['audio/wav',silentWav()]);
+    await page.route('**/generation-studio/creations*',route=>route.fulfill({json:{total:2,
+      items:[{kind:'audio',subfolder:folder,filename:libraryClip,modified:Date.now()},
+        {kind:'image',subfolder:folder,filename:libraryImage,modified:Date.now()}]}}));
+    await page.route('**/generation-studio/library-metadata*',route=>route.fulfill({json:{}}));
+    await page.click('header [data-kind=image]');
+    // The user is about to reveal the entire Library. Keep the earlier
+    // one-file privacy checks in place until this explicit action.
+    await page.route('**/api/view?*',route=>{
+      const entry=outputs.get(new URL(route.request().url()).searchParams.get('filename'));
+      if(!entry||entry[0].startsWith('audio/'))return route.fallback();
+      return route.fulfill({contentType:entry[0],body:entry[1]});
+    });
+    if(await page.getAttribute('#toggleShelf','aria-expanded')==='false')await page.click('#toggleShelf');
+    if(!await page.locator('#gallery').isVisible())await page.click('#recent');
+    await page.click('#gallery');
+    await page.click('[data-filter=audio]');
+    await page.locator('#galleryGrid .soundCard[title*="from-library"]').click();
+    await page.click('#au-chat');
+    await page.locator('#libraryChat [aria-label="Hidden conversations"]').click();
+    assert.equal(await page.locator('#libraryChat .pickNew').isVisible(),false);
+    await page.locator('#libraryChat [aria-label="Back to conversations"]').click();
+    await page.click('#libraryChat .pickNew');
+    await chat.getByText(libraryClip,{exact:true}).first().waitFor();
+    assert.equal(await composer.inputValue(),'');
+    assert.equal(jobs.length,9,'Library attachments must wait for an explicit message');
+    assert.deepEqual(errors,[]);
+    await page.click('header [data-kind=image]');
+    await page.click('#gallery');
+    await page.click('[data-filter=image]');
+    await page.locator('#galleryGrid .creation[title*="qwen-edit_00002_"]').click();
+    await page.click('#actions .sendToChat');
+    // New audio chat, draft-only chat, then the two-image edit conversation.
+    await page.locator('#libraryChat .pickChat').nth(2).click();
+    await chat.getByText(libraryImage,{exact:true}).first().waitFor();
+    assert.equal(jobs.length,9);
+    const unchanged=await page.inputValue('#prompt');
+    await send('Make a video from this frame @Image-3 ('+libraryImage+') using Pika or HyperFlow at 16:9 and 15s duration','The camera moves toward @Image-3.');
+    const transferred=await completed('video',10,false,unchanged);
+    assert.equal(transferred.model,'pika');
+    assert.equal(transferred.mode,'frames');
+    assert.equal(transferred.settings.seconds,15);
+    assert.equal(transferred.settings.ratio,'16:9');
+    assert.equal(uploads.at(-1),libraryImage);
     console.log('Offline generation passed. Pika Omni, playback, privacy, restored results, drafts, failures, advice, Phone, Director, clipboard, 31s video continuation and 170s audio.');
   }finally{await browser.close()}
 }

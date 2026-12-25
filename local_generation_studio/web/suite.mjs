@@ -1,16 +1,16 @@
 import {prepareAssistantMemory} from './chat-capacity.mjs?v=9a85a90a21ae';
-import {installClipboard} from './media-clipboard.mjs?v=1819adbc0954';
-import {planRender} from './chat-render-settings.mjs?v=04af7d25379c';
-import {editCapabilities,editPresets} from './edit-size.mjs?v=b179717573b6';
-import {mountAudio} from './audio.mjs?v=d9220e12ea3e';
-import {mountAssistant} from './assistant.mjs?v=e6b3fb874e70';
-import {mountRemote} from './remote.mjs?v=d4a5bf7a7ee5';
-import {mountDirector} from './director.mjs?v=80ff080ea5a5';
-import {active,createGraph,displayTags,issue,mapMentions,ratios,resolveAuto,steps,template} from './graph.mjs?v=cd21934b8756';
-import {restoreMedia,inspect} from './reuse-media.mjs?v=b7d41e5e998e';
-import {captureDraft,draftSettings,resolveDraft} from './drafts.mjs?v=9823574c0cb0';
-import {upload,recentFiles,view} from './queue.mjs?v=76512db735fa';
-import {$,toast,icon} from './ui.mjs?v=dbe7632316be';
+import {installClipboard} from './media-clipboard.mjs?v=9db712bfc336';
+import {planRender} from './chat-render-settings.mjs?v=e2093c9de3c6';
+import {editCapabilities,editPresets} from './edit-size.mjs?v=a4e79d0a022d';
+import {mountAudio} from './audio.mjs?v=32385a512da9';
+import {mountAssistant} from './assistant.mjs?v=9abeaca4f804';
+import {mountRemote} from './remote.mjs?v=075aa1bd138d';
+import {mountDirector} from './director.mjs?v=a1473fedfd76';
+import {active,createGraph,displayTags,issue,mapMentions,ratios,resolveAuto,steps,template} from './graph.mjs?v=562bcdb91d61';
+import {restoreMedia,inspect} from './reuse-media.mjs?v=83abf05ab2eb';
+import {captureDraft,draftSettings,resolveDraft} from './drafts.mjs?v=09d2d557515c';
+import {upload,recentFiles,view} from './queue.mjs?v=2b5e2371130f';
+import {$,toast,icon} from './ui.mjs?v=f87a5839c03a';
 
 // Only the local editor/compiler constructs graphs. Chat and paired devices
 // can propose values in a small schema, never a workflow or an endpoint.
@@ -88,7 +88,8 @@ export function mountSuite(editor){
     try{
       await readChatFiles(wanted,p,refs);
       const prompt=mode==='text'?text:workflowPrompt(text,wanted,mode);
-      const settings={};
+      const settings={...plan.settings};
+      if(settings.pixels!=null||settings.draft!=null)settings.autoResolution=false;
       if(plan.seconds)Object.assign(settings,{seconds:plan.seconds,autoDuration:false});
       if(plan.ratio)Object.assign(settings,{ratio:plan.ratio,autoRatio:false});
       if(plan.audio!=null)settings.audio=plan.audio;
@@ -140,6 +141,7 @@ export function mountSuite(editor){
     const p=editor.profiles().find(x=>x.kind===kind&&x.id===model&&x.modes.includes(mode));
     if(!p)throw Error('This model or mode is unavailable. Scan Models and review the scene.');
     const s={...editor.blank(kind,mode,model),audio:!!p.audio,...draftSettings(request.settings),profile:p,prompt};
+    s.autoResolution=request.settings?.autoResolution??(request.settings?.pixels==null&&request.settings?.draft==null);
     if(p.id==='hyperflow'&&request.flashSteps!=null)s.flashSteps=request.flashSteps;
     if(request.guides?.length&&!p.guides)throw Error('This model cannot use the saved timeline guides.');
     if(request.last&&p.last===false)throw Error('This model cannot use a last frame.');
@@ -162,6 +164,7 @@ export function mountSuite(editor){
     }else Object.assign(s,await restoreMedia({...request,refs:frames?[]:refs,
       first:frames?(request.first||refs[0]):null,last:frames?(request.last||refs[1]):null}));
     // A model's invented shot timings must not change the requested duration.
+    if(local)s.autoPrompt=local.question;
     Object.assign(s,resolveAuto(local?{...s,prompt:local.question}:s));
     const problem=issue(s);if(problem)throw Error(problem);
     if(local)for(const file of active(s)){local.check();await upload(file)}
@@ -180,7 +183,7 @@ export function mountSuite(editor){
     const sizes=kind!=='image'?[]:p.maxPixels===512?[512]:
       (id==='h3'?[1024,2048,3072,4096]:[1024,1536,2048]).filter(n=>n<=(p.maxPixels||2048));
     const editSizes=kind==='image'&&editCapabilities({model:id,profile:p}).resolution?editPresets({model:id,profile:p}):[];
-    return {id,name,kind,modes,seconds,maxRefs,audio,first,last,guides,audioRefs,videoRefs,requiresFirst,ratios,sizes,editSizes,formats:p.formats,
+    return {id,name,kind,stepCount:p.stepCount||p.steps,modes,seconds,maxRefs,audio,first,last,guides,audioRefs,videoRefs,requiresFirst,ratios,sizes,editSizes,formats:p.formats,
       editRatio:kind==='image'&&editCapabilities({model:id,profile:p}).ratio};
   });
   async function planChat(question,kind,items,describedAudio){
@@ -262,7 +265,11 @@ export function mountSuite(editor){
   }
   $('languageModels').onclick=()=>{$('modelsDialog').close();open('assistant');chat?.openModels()};
   $('audioModels').onclick=()=>{$('modelsDialog').close();open('audio')};
-  audio=mount(mountAudio,'audio',{enqueue:jobs.enqueue});
+  function sendToChat(record){
+    if(!chat)return toast('Chat is unavailable. Check setup and reopen Studio.');
+    chat.chooseConversation(record,()=>open('assistant'));
+  }
+  audio=mount(mountAudio,'audio',{enqueue:jobs.enqueue,sendToChat});
   director=mount(mountDirector,'director',{capture,prepare,watchSequence:jobs.watchSequence,
     sequenceFailure:()=>editor.notices?.failed(()=>open('director')),enqueue:jobs.enqueue,jobs:jobs.jobs,cancel:jobs.cancel,
     protected:editor.protected,assistantBusy:()=>assistantBusy,
@@ -348,5 +355,5 @@ export function mountSuite(editor){
       throw Error('Open Chat, Image or Video to paste media.');
     }
   });
-  return {open,audioResult:record=>audio?.result(record),active:()=>current};
+  return {open,sendToChat,audioResult:(record,choose)=>audio?.result(record,choose),active:()=>current};
 }

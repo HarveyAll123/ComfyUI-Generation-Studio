@@ -1,6 +1,6 @@
-import {installTagHover} from './chat-hover.mjs?v=27aa5387e20c';
-import {$,el,icon} from './ui.mjs?v=dbe7632316be';
-import {displayTags,mapMentions,normalizeMentions} from './graph.mjs?v=cd21934b8756';
+import {installTagHover} from './chat-hover.mjs?v=fb7b3f0e037c';
+import {$,el,icon} from './ui.mjs?v=f87a5839c03a';
+import {displayTags,mapMentions,normalizeMentions} from './graph.mjs?v=562bcdb91d61';
 
 // Use the graph parser's boundaries and the original UTF-16 offsets, including
 // short aliases whose canonical spelling has a different length.

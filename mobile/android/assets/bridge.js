@@ -1,6 +1,8 @@
 // The companion uses the native pinned client for POST requests. WebView
 // never receives the authentication cookie or decides which server to trust.
 (()=>{
+  // Older pinned clients do not accept the lightweight preview route.
+  window.studioPreviewSupport=true;
   const callbacks=new Map();
   let seq=0;
   window.__studioReply=(id,status,data)=>{

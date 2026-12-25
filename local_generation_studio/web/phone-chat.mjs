@@ -138,7 +138,11 @@ export function mountPhoneChat(root,api){
   };
   const prompt=get('prompt'),picker=get('picker'),log=get('messages'),status=get('status');
   const urls=new Set(),drafts=new Map(),submitted=new Map();
+  const dismissedErrors=new Map();
   let thread='',state=null,files=[],active=false,waiting=false,poll,ticket=0,show=false,expanded=false,polling=false;
+  // A read-only status poll can lose its ticket to a tap. Never interrupt a
+  // submission, an edit, or a conversation switch already in progress.
+  const blocked=()=>waiting&&!polling;
   const shown=()=>active&&!document.hidden&&root.isConnected&&!root.hidden;
   const history=get('drawer'),settings=get('settings'),latest=get('latest');
   const manage=get('manage'),folders=get('folders'),revise=get('revise'),review=get('review');
@@ -189,7 +193,7 @@ export function mountPhoneChat(root,api){
       prompt.scrollTop=top;
       syncInk();
     }
-    get('send').disabled=!prompt.value.trim()||waiting||!state||!!state.busy;
+    get('send').disabled=!prompt.value.trim()||blocked()||!state||!!state.busy;
   }
   // The drawer can browse and manage either folder without selecting a chat.
   // Its rows never supply the active composer's messages, drafts or references.
@@ -207,7 +211,7 @@ export function mountPhoneChat(root,api){
     for(const chat of rows){
       if(!chat.title.toLowerCase().includes(query))continue;
       const item=button('',()=>{
-        if(waiting)return;
+        if(blocked())return;
         history.close();
         void run({action:'state',thread:chat.id,hidden:hiddenFolder});
       });
@@ -238,13 +242,13 @@ export function mountPhoneChat(root,api){
     for(const key of ['subject','delete-title','action-status'])get(key).textContent='';
   }
   function openFolder(hidden){
-    if(waiting)return;
+    if(blocked())return;
     hiddenFolder=hidden;rows=[];get('search').value='';
     say('folder-status','Loading chats…');paintThreads();
     void run({action:'state',thread:'',hidden},[],false,true);
   }
   function change(action,extra={}){
-    if(waiting||!choice||!manage.open||!history.open||state?.busy)return;
+    if(blocked()||!choice||!manage.open||!history.open||state?.busy)return;
     say('action-status','Saving on your PC…');
     void run({action,thread:choice.id,hidden:hiddenFolder,...extra},[],false,true);
   }
@@ -373,9 +377,10 @@ export function mountPhoneChat(root,api){
     const assigned=new Set(compact.values());
     const prompt=mapTags(draftText.value.trim(),(tag,raw)=>compact.get(tag)||
       (assigned.has(tag)?'[Missing '+tag.slice(1)+']':raw));
-    const needsFiles=mode!=='text'&&(!refs.length||refs.some(r=>!r.file));
+    const needsFiles=mode!=='text'&&(!refs.length||refs.some(r=>!r.file||
+      r.file.size>24*1024*1024||!/\.(?:png|webp|jpe?g|mp4|wav)$/i.test(r.file.name)));
     let detail='Review in Create before generating.';
-    if(needsFiles)detail='Attach '+(refs.length?'the original files in order':'your references')+' in Create before generating.';
+    if(needsFiles)detail='Attach compatible references in Create before generating. Each must be up to 24 MB.';
     else if(mode==='text'&&proposal.refs.size)detail='Only the text goes to Create. Remove any reference tags before generating.';
     const supported=target&&(!settings.seconds||!original.parts&&target.seconds?.includes(settings.seconds));
     if(!supported&&target)detail=original.parts?
@@ -384,9 +389,12 @@ export function mountPhoneChat(root,api){
     const compatible=target&&refs.length<=(mode==='frames'?(target.last===false?1:2):target.maxRefs??16)&&
       !(count.Video&&target.videoRefs===false||count.Audio&&target.audioRefs===false);
     if(!compatible)detail=target?'Choose a model and input that support these references.':'Choose an available model for this draft.';
-    if(prompt.length>4000)detail='Shorten this draft to 4,000 characters to open it in Create.';
+    if(!prompt)detail='Write a prompt here or tap Draft beside a previous prompt in Chat.';
+    else if(prompt.length>4000)detail='Shorten this draft to 4,000 characters to open it in Create.';
+    const pixels=mode==='edit'?settings.editResolution:settings.pixels;
+    const steps=model==='hyperflow'?settings.flashSteps:settings.steps;
     const summary=[kind!=='image'&&settings.seconds?settings.seconds+'s':'',settings.ratio,
-      model==='hyperflow'&&settings.flashSteps?settings.flashSteps+' steps':''].filter(Boolean);
+      kind==='image'&&pixels>0?pixels+' px':'',steps?steps+' steps':''].filter(Boolean);
     draftNote.textContent=[...summary,detail].join(' · ');
     applyDraft.disabled=!compatible||!supported||!prompt||prompt.length>4000;
     settings.audio=!!target?.audio&&(settings.audio??true);
@@ -413,20 +421,16 @@ export function mountPhoneChat(root,api){
     draftRecipe();
   };
   function openDraft(msg){
-    if(!shown()||!state||waiting&&!polling||review.open)return;
+    if(!shown()||!state||blocked()||review.open)return;
     closeTip();
     const composer=!msg&&(prompt.value.trim()||files.length);
-    if(!msg&&!composer)msg=state.messages.findLast(m=>m.draft);
-    const source=msg?.draft||(!composer&&!msg&&api.currentDraft?.())||{};
+    // The header follows the current message or the newest completed reply.
+    // Earlier drafts are available on their own message, never as a fallback.
+    const latest=state.messages.at(-1);
+    if(!msg&&!composer&&latest?.draft)msg=latest;
+    const source=msg?.draft||(composer&&api.draftPlan?.(prompt.value,files))||{};
     const refs=msg?fileLabels(msg.turn&&state.messages.find(m=>m.role==='user'&&m.turn===msg.turn)||{}):
       new Map(composer?files.map(r=>[r.tag,r]):[]);
-    if(source.files){
-      const counts={Image:0,Video:0,Audio:0};
-      for(const file of source.files){
-        const kind=/\.wav$/i.test(file.name)?'Audio':/\.mp4$/i.test(file.name)?'Video':'Image';
-        const tag='@'+kind+'-'+(++counts[kind]);refs.set(tag,{tag,file});
-      }
-    }
     if(msg?.turn&&lastUpload?.turn===msg.turn)for(const ref of lastUpload.files){
       if(refs.get(ref.tag)?.name===ref.file.name)refs.set(ref.tag,ref);
     }
@@ -497,7 +501,7 @@ export function mountPhoneChat(root,api){
   revise.onclose=()=>{if(!revise.open)clearRevision()};
   get('close-revision').onclick=get('cancel-revision').onclick=()=>revise.close();
   function startRevision(msg,action){
-    if(!shown()||waiting||!state||state.busy||!thread||!msg.turn||revise.open)return;
+    if(!shown()||blocked()||!state||state.busy||!thread||!msg.turn||revise.open)return;
     closeTip();clearRevision();
     let skip=false;
     try{skip=localStorage.getItem(warningKey)==='yes'}catch{}
@@ -524,7 +528,7 @@ export function mountPhoneChat(root,api){
     if(editing){editText.focus();editText.setSelectionRange(0,0);editText.scrollTop=0;revisionTags.syncInk()}
   }
   confirmRevision.onclick=()=>{
-    if(!revision||!revise.open||!shown()||waiting||!state||state.busy)return;
+    if(!revision||!revise.open||!shown()||blocked()||!state||state.busy)return;
     const {request}=revision;
     if(request.thread!==thread||request.hidden!==!!state.hidden||!state.messages?.some(m=>m.turn===request.turn)){
       return say('revision-status','The chat changed. Close this window and open the message again.');
@@ -609,7 +613,12 @@ export function mountPhoneChat(root,api){
         const media=node(ref.kind==='Image'?'img':ref.kind.toLowerCase());
         if(ref.kind==='Image')media.alt=ref.file.name;
         else{media.controls=true;media.playsInline=true;media.preload='metadata'}
-        if(ref.file.libraryId)media.src='/result/'+encodeURIComponent(ref.file.libraryId);
+        if(ref.file.libraryId){
+          const thumb=ref.kind!=='Audio'&&api.thumbnail?.(ref.file.libraryId);
+          if(thumb&&ref.kind==='Video')media.poster=thumb;
+          if(thumb||ref.kind==='Audio')media.preload='none';
+          media.src=ref.kind==='Image'&&thumb||'/result/'+encodeURIComponent(ref.file.libraryId);
+        }
         else{const url=URL.createObjectURL(ref.file);urls.add(url);media.src=url}
         row.append(media);
       }
@@ -617,16 +626,42 @@ export function mountPhoneChat(root,api){
     }
     paintMentions();
   }
-  function checkedFiles(current,batch){
+  function validateFiles(current,batch){
     const proposed=[...current];
     for(const file of batch){
-      const kind=/\.(png|jpe?g|webp)$/i.test(file.name)?'Image':/\.mp4$/i.test(file.name)?'Video':/\.wav$/i.test(file.name)?'Audio':'';
-      if(!kind)return api.notify('Choose JPG, PNG, WebP, H.264 MP4 or PCM WAV.');
-      if(!file.size||file.size>24*1024*1024)return api.notify('Choose a nonempty file up to 24 MB.');
+      const kind=file.libraryId?({image:'Image',audio:'Audio',video:'Video'})[file.kind]:
+        /\.(png|jpe?g|webp)$/i.test(file.name)?'Image':/\.mp4$/i.test(file.name)?'Video':/\.wav$/i.test(file.name)?'Audio':'';
+      if(!kind)throw Error('Choose JPG, PNG, WebP, H.264 MP4 or PCM WAV.');
+      const cap=file.libraryId?96:24;
+      if(!file.size||file.size>cap*1024*1024)throw Error('Choose a nonempty file up to '+cap+' MB.');
+      if(file.libraryId&&proposed.some(ref=>ref.file.libraryId===file.libraryId))continue;
       proposed.push({kind,file});
     }
-    if(proposed.length>(proposed.every(f=>f.kind==='Image')?9:8))return api.notify('Attach up to 9 pictures or 8 mixed files.');
+    if(proposed.length>(proposed.every(f=>f.kind==='Image')?9:8))throw Error('Attach up to 9 pictures or 8 mixed files.');
     return proposed;
+  }
+  function checkedFiles(current,batch){
+    try{return validateFiles(current,batch)}catch(e){api.notify(e.message)}
+  }
+  function prepareTransfer(next,file){
+    if(blocked())throw Error('Wait for the current Chat request to finish.');
+    const draft=next.thread===thread?{files,text:prompt.value}:drafts.get(next.thread);
+    const failed=!next.busy&&next.error&&submitted.get(next.thread);
+    const existing=failed&&!draft?.text&&!draft?.files.length?failed.files:draft?.files||[];
+    const proposed=validateFiles(existing,[file]);
+    // Navigate only after validating the destination. Reuse the freshly read
+    // thread and preserve the draft and tag assignments belonging to each chat.
+    return ()=>{
+      ++ticket;waiting=polling=openingHidden=false;active=true;
+      // A PC snapshot can still carry the last send's warning. Keep failures
+      // visible if this phone is still waiting for that submission's outcome.
+      if(next.error&&!submitted.has(next.thread))dismissedErrors.set(next.thread,next.error);
+      apply(next,'state');
+      files=proposed;show=!api.privacy();expanded=false;
+      assignTags();paintFiles();lock();followProgress();
+      if(!api.privacy())for(const row of results)row.reveal();
+      api.notify(proposed.length===existing.length?'Already attached.':'Attached. Send when ready.');
+    };
   }
   function attach(batch){
     // State refreshes can overlap a native picker callback. The picker already
@@ -718,7 +753,11 @@ export function mountPhoneChat(root,api){
       if(!mine&&msg.draft){
         actions.append(withIcon(button('Draft',()=>openDraft(msg),'sr-turn-draft'),'draft'));
       }
-      if(msg.jobIds?.length)actions.append(button('Open Library',()=>api.library()));
+      if(!mine&&msg.target==='director'&&api.director)
+        actions.append(button(msg.review?'Review in Director':'Open Director',()=>api.director(msg.review)));
+      if(!mine&&msg.target==='phone'&&api.device)actions.append(button('Device settings',()=>api.device()));
+      if(!mine&&msg.target==='queue'&&api.jobs)actions.append(button('Open Jobs',()=>api.jobs()));
+      if(msg.jobIds?.length||!mine&&msg.target==='library')actions.append(button('Open Library',()=>api.library()));
       if(actions.childElementCount)article.append(actions);
       log.append(article);
       for(const item of msg.outputs||[]){
@@ -741,16 +780,17 @@ export function mountPhoneChat(root,api){
     }else log.scrollTop=y;
   }
   function lock(){
-    get('composer').disabled=waiting&&!polling||!state;
-    get('draft').disabled=waiting&&!polling||!state;
-    confirmRevision.disabled=waiting||!!state?.busy;
-    for(const control of log.querySelectorAll('[data-revise]'))control.disabled=waiting;
+    const pending=blocked();
+    get('composer').disabled=pending||!state;
+    get('draft').disabled=pending||!state;
+    confirmRevision.disabled=pending||!!state?.busy;
+    for(const control of log.querySelectorAll('[data-revise]'))control.disabled=pending;
     sizePrompt();
-    for(const key of ['start','new','refresh','main','hidden','options'])get(key).disabled=waiting;
-    get('threads').inert=waiting;
-    get('model').inert=waiting||!!state?.busy;
+    for(const key of ['start','new','refresh','main','hidden','options'])get(key).disabled=pending;
+    get('threads').inert=pending;
+    get('model').inert=pending||!!state?.busy;
     for(const key of ['rename','hide','restore','autoTitle','confirm-delete','delete','edit-title'])
-      get(key).disabled=waiting||!!state?.busy;
+      get(key).disabled=pending||!!state?.busy;
   }
   function caption(){
     const title=state?.threads.find(t=>t.id===thread)?.title;
@@ -759,7 +799,7 @@ export function mountPhoneChat(root,api){
   function applyFolder(next,data){
     const {thread:id,action}=data;
     const changeFolder=['hide','restore','delete'].includes(action);
-    if(action==='delete'){drafts.delete(id);submitted.delete(id);if(id===coveredThread)coveredThread=''}
+    if(action==='delete'){drafts.delete(id);submitted.delete(id);dismissedErrors.delete(id);if(id===coveredThread)coveredThread=''}
     if(changeFolder&&id===thread){
       // Return to the unsent New chat draft, not the next chat on the PC.
       apply({...next,thread:'',messages:[],hidden:false,threads:next.hidden?[]:next.threads,
@@ -817,12 +857,19 @@ export function mountPhoneChat(root,api){
     get('modelName').textContent=next.modelName||'Studio';
     if(newMessages||repaint)paintLog(switched,received);
     if(repaint||failed||modelChanged){assignTags();paintFiles()}
-    status.textContent=next.error||(next.busy?next.stage||'Studio is working…':'');
-    status.classList.toggle('sr-problem',!!next.error);
+    if(next.error!==dismissedErrors.get(thread)||['send','edit','regenerate'].includes(action))dismissedErrors.delete(thread);
+    const error=dismissedErrors.has(thread)?'':next.error;
+    status.textContent=error||(next.busy?next.stage||'Studio is working…':'');
+    status.classList.toggle('sr-problem',!!error);
     status.hidden=!status.textContent;
   }
+  function followProgress(){
+    clearTimeout(poll);
+    const live=state?.messages?.some(m=>m.outputs?.some(o=>['queued','running'].includes(o.status)));
+    if(shown()&&(state?.busy||live))poll=setTimeout(()=>run({action:'state',thread},[],true),state.busy?2800:5000);
+  }
   async function run(data,attachments=[],background=false,folderOnly=false){
-    if(waiting||!shown())return;
+    if(blocked()||background&&waiting||!shown())return;
     const id=++ticket,revising=data.action==='edit'||data.action==='regenerate';
     if(data.hidden===undefined&&state?.hidden&&thread===data.thread)data.hidden=true;
     openingHidden=!!data.hidden;
@@ -838,6 +885,7 @@ export function mountPhoneChat(root,api){
         if(state?.acceptsLabels&&attachments.length)data.labels=attachments.map(ref=>
           ref.file.name.split(/[\\/]/).at(-1).replace(/[\x00-\x1f]/g,'').slice(-140)||'Attachment');
         for(const ref of attachments){
+          if(ref.file.libraryId){data.refs.push(ref.file.libraryId);continue}
           status.textContent='Uploading '+(data.refs.length+1)+' of '+attachments.length+'…';
           ref.uploadId=ref.uploadId||await api.upload(ref.file);
           if(id!==ticket)return;
@@ -864,15 +912,14 @@ export function mountPhoneChat(root,api){
     }finally{
       if(id===ticket){
         waiting=polling=openingHidden=false;lock();
-        const live=state?.messages?.some(m=>m.outputs?.some(o=>['queued','running'].includes(o.status)));
-        if(shown()&&(state?.busy||live))poll=setTimeout(()=>run({action:'state',thread},[],true),state.busy?2800:5000);
+        followProgress();
       }
     }
   }
   function send(){
     const text=prompt.value.trim();
     if(!text)return api.notify('Enter a message first.');
-    if(waiting||!state||state.busy)return;
+    if(blocked()||!state||state.busy)return;
     if(get('mentions').querySelector('.sr-chat-missing'))return api.notify('Attach the missing reference or correct its tag.');
     const request={action:'send',thread,text};
     void run(request,[...files]);
@@ -905,6 +952,7 @@ export function mountPhoneChat(root,api){
     clearResults();
     picker.pendingSelection?.remove();delete picker.pendingSelection;
     ++ticket;waiting=polling=staleFolder=false;state=null;lastUpload=null;thread=coveredThread='';files=[];drafts.clear();submitted.clear();
+    dismissedErrors.clear();
     prompt.value=picker.value=get('title').value='';cover();
     for(const key of ['messages','threads','model','mentions','suggestions'])get(key).replaceChildren();
     get('name').textContent='New chat';get('modelName').textContent='Studio';
@@ -925,7 +973,7 @@ export function mountPhoneChat(root,api){
       if(!m.name.toLowerCase().includes(query))continue;
       const selected=m.id===state.model;
       const b=button('',()=>{
-        if(waiting||state.busy)return;
+        if(blocked()||state.busy)return;
         settings.close();
         if(!selected)void run({action:'model',thread,model:m.id});
       },'sr-choice');
@@ -952,5 +1000,5 @@ export function mountPhoneChat(root,api){
   prompt.oncompositionend=caretTip;
   prompt.onkeydown=e=>{if((e.ctrlKey||e.metaKey)&&e.key==='Enter'&&!e.isComposing){e.preventDefault();send()}};
   reset();
-  return {refresh,cover,reset};
+  return {refresh,cover,reset,prepareTransfer};
 }

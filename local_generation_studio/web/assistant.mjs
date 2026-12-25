@@ -1,21 +1,22 @@
-import {bindMedia} from './media-clipboard.mjs?v=1819adbc0954';
-import {revisionButton} from './chat-revise.mjs?v=c544e1a4a92d';
-import {remoteChatState,remoteError,phoneFiles} from './chat-remote.mjs?v=f84e1fd5a9bb';
-import {workspaceAction} from './chat-actions.mjs?v=91b4e7e42b8e';
+import {conversationPicker,libraryFile} from './library-chat.mjs?v=f7dc385ca734';
+import {bindMedia} from './media-clipboard.mjs?v=9db712bfc336';
+import {revisionButton} from './chat-revise.mjs?v=90ba04fcc22e';
+import {remoteChatState,remoteError,phoneFiles} from './chat-remote.mjs?v=16b40fe24e5d';
+import {workspaceAction} from './chat-actions.mjs?v=fc69c66f69e4';
 import {directorAction} from './chat-director.mjs?v=6deecd110ab0';
-import {clearPlayers,resultControls} from './chat-results.mjs?v=19faf38ff308';
-import {chatMemory} from './chat-memory.mjs?v=27a8b3b71784';
-import {installTagHover} from './chat-hover.mjs?v=27aa5387e20c';
-import {planRender,namedModel,followupBrief} from './chat-render-settings.mjs?v=04af7d25379c';
-import {mapMentions} from './graph.mjs?v=cd21934b8756';
-import {referenceMenu} from './mentions.mjs?v=88ad1ff3e3e9';
-import {highlightChat,chatRanges} from './chat-highlight.mjs?v=d05161e1c0a6';
-import {renderIntent,unclearReply} from './chat-render-intent.mjs?v=4a075b755a27';
-import {detectIntent} from './chat-intent.mjs?v=b0c26c8f04b4';
-import {richText,cleanText,sceneList,sceneSummary} from './chat-format.mjs?v=a32b6a770710';
-import {autoTitle,wantsTitle,extractTitle} from './chat-titles.mjs?v=f68059412922';
-import {chatTypes,analyze,chatFileLimit,audioModes,automaticAnalysis,chatPoster} from './chat-media.mjs?v=b488ce24d02b';
-import {el, btn, icon} from './ui.mjs?v=dbe7632316be';
+import {clearPlayers,resultControls} from './chat-results.mjs?v=7d1f01f3443a';
+import {chatMemory} from './chat-memory.mjs?v=2ad6bb0f1194';
+import {installTagHover} from './chat-hover.mjs?v=fb7b3f0e037c';
+import {planRender,namedModel,followupBrief} from './chat-render-settings.mjs?v=e2093c9de3c6';
+import {mapMentions} from './graph.mjs?v=562bcdb91d61';
+import {referenceMenu} from './mentions.mjs?v=7d63b73dcb7e';
+import {highlightChat,chatRanges} from './chat-highlight.mjs?v=18cb0f201854';
+import {renderIntent,unclearReply,isOpenRenderRequest,holdsAction} from './chat-render-intent.mjs?v=399b1b68f68a';
+import {detectIntent} from './chat-intent.mjs?v=5e5c964d6614';
+import {richText,cleanText,sceneList,sceneSummary} from './chat-format.mjs?v=6b8d10a9f40c';
+import {autoTitle,wantsTitle,extractTitle} from './chat-titles.mjs?v=5f7b41e9ac08';
+import {chatTypes,analyze,chatFileLimit,audioModes,automaticAnalysis,chatPoster} from './chat-media.mjs?v=663cef651afd';
+import {el, btn, icon} from './ui.mjs?v=f87a5839c03a';
 
 const defaultSettings = {context:4096, temperature:.7, topP:.95, template:'', stop:[], system:''};
 const templates = [['','Embedded in GGUF'],['chatml','ChatML'],['llama3','Llama 3'],['gemma','Gemma'],['mistral-v3','Mistral v3']];
@@ -134,6 +135,10 @@ export function messages(intent, history, question, draft, project, media=false)
   if(intent.render){
     instructions.prompt='Compose only a single finished '+kind+' prompt for the latest request. Studio will submit it to the selected local generator. Describe the content directly. Omit setup instructions, model names, headings and comments. Do not claim completion. Choose a concrete subject, style and setting yourself for a short or open-ended request. Do not ask for optional preferences. Ask a question only for a genuine contradiction or missing essential input. '+
       (kind==='audio'?'Use the available analysis to describe sounds in words. Omit tags, file names and any commands.':'Keep reference tags exactly as written.');
+  }
+  if(mode==='prompt'){
+    instructions.prompt+=' The latest user request sets the output medium and subject. Carry over details from earlier messages only for explicit continuations or revisions. Never substitute a previous task or editor prompt.';
+    if(intent.render&&draft.refs?.length)instructions.prompt+=' Keep the subjects in the selected references. For an open-ended edit, improve the composition, lighting and detail while preserving their identity.';
   }
   if(intent.parts){
     instructions.prompt=instructions.prompt.replace('a single finished','a finished').replace('a single usable','a usable');
@@ -596,6 +601,25 @@ export function mountAssistant(root,api) {
     center.querySelector('.as-composer textarea')?.focus({preventScroll:true});
   }
 
+  function chooseConversation(record,open){
+    if(locked())return api.toast('Wait for the current Chat request to finish.');
+    if(!session||projectId!==String(api.project()?.id||'scratch'))refresh();
+    const original=session;
+    conversationPicker(record,session,titleOf,async(chosen,hidden,signal)=>{
+      const target=chosen||newChat(),state=memory.state(target);
+      const [file]=await Promise.all([libraryFile(record,api.view,signal),state.ready]);
+      signal.throwIfAborted();
+      if(original!==session||projectId!==String(api.project()?.id||'scratch')||locked()||
+         chosen&&!(hidden?session.hiddenThreads:session.threads).includes(target))
+        throw Error('Chat changed. Reopen Send to Chat and try again.');
+      memory.add([file],target);
+      remoteErrors.delete(target);
+      state.target=state.items.every(f=>f.type==='image')?'image':state.items.every(f=>f.type==='audio')?'audio':'video';
+      if(!chosen)session.threads.unshift(target);
+      open();selectChat(target);
+    });
+  }
+
   function browseHidden(show){
     if(navigationLocked())return;
     closeMenus();
@@ -770,23 +794,39 @@ export function mountAssistant(root,api) {
     current.brief=msg.brief||current.messages[index-1]?.content||'';
     current.draftTags=msg.refs?.map(r=>r.tag)||[];
   }
+  let reviewedTurn=null;
   function draftItems(brief,proposal){
-    const tags=new Set(thread.draftTags||[]);
+    const tags=new Set(reviewedTurn?thread.draftTags||[]:[]);
     mapMentions(brief+'\n'+proposal,tag=>{tags.add(tag);return tag});
-    return tags.size?[...tags].map(tag=>chatRefs().find(x=>x.tag===tag)).filter(x=>x&&!x.missing):tray().items;
+    // Reply-specific drafts keep the exact reference versions used that turn.
+    const refs=reviewedTurn?.refs?memory.forMessage(reviewedTurn):[];
+    if(!tags.size)return reviewedTurn?[]:tray().items;
+    const available=[...refs,...chatRefs()];
+    return [...tags].map(tag=>available.find(x=>x.tag===tag)).filter(x=>x&&!x.missing);
   }
   function showReview(msg){
+    const input=thread.input?.trim()||'',latest=thread.messages.at(-1);
+    if(!msg&&!input&&!tray().items.some(f=>!latest?.refs?.some(ref=>ref.id===f.id))&&
+       latest?.role==='assistant'&&!latest.incomplete&&
+       (latest.mode==='prompt'||latest.scenes?.length))msg=latest;
+    reviewedTurn=msg||null;
     if(msg?.scenes?.length){
       if(thread.sceneSource!==msg.content)thread.scenes=clone(msg.scenes);
       thread.sceneSource=msg.content;thread.sceneIds=msg.added;
       focusScenes=true;
     }else if(msg){
+      const priorBrief=thread.brief;
       rememberBrief(msg);
-      if(thread.proposalSource!==msg.content)thread.proposal=cleanText(msg.content);
+      if(thread.proposalSource!==msg.content||priorBrief!==thread.brief)thread.proposal=cleanText(msg.content);
       thread.proposalSource=msg.content;
       thread.kind=msg.kind||null;thread.useEditor=!!msg.useEditor;
       focusScenes=false;
-    }else focusScenes=!!thread.scenes?.length&&thread.messages.at(-1)?.mode==='plan';
+    }else{
+      focusScenes=false;
+      // A composer draft must never overwrite a reply the user edited.
+      if(thread.composerDraft?.input!==input||thread.composerDraft?.turn!==thread.messages.length)
+        thread.composerDraft={input,turn:thread.messages.length,proposal:input};
+    }
     drawer=false;reviewing=true;save();paint();
   }
 
@@ -795,13 +835,12 @@ export function mountAssistant(root,api) {
     inspector.replaceChildren(row(text(focusScenes?'Scene plan':'Review draft','as-title'),
       btn('Done',()=>{reviewing=false;paint()})));
     if(focusScenes&&thread.scenes?.length)return reviewScenes();
-    const source=thread.messages.findLast(m=>m.role==='assistant'&&m.content===thread.proposalSource);
-    if(thread.brief==null&&source)rememberBrief(source);
-    const proposal=draftText(thread)??(thread.input?.trim()||editor.prompt||'');
-    const brief=thread.brief||thread.input||proposal;
+    const entry=reviewedTurn?thread:thread.composerDraft;
+    const proposal=(reviewedTurn?draftText(thread):entry?.proposal)??'';
+    const brief=(reviewedTurn?entry.brief:entry.brief??entry.input)||proposal;
     const items=draftItems(brief,proposal);
     const matched=row();
-    const fieldNode=input(proposal,value=>{thread.proposal=value;save();chips(value,matched)},'area');
+    const fieldNode=input(proposal,value=>{entry.proposal=value;save();chips(value,matched)},'area');
     fieldNode.placeholder='Write or edit your draft…';
     fieldNode.className='as-draft';
     chips(proposal,matched);
@@ -814,9 +853,17 @@ export function mountAssistant(root,api) {
     options.push(['image-text','Image · prompt only'],['video-text','Video · prompt only'],['audio','Audio · prompt only']);
     let requested,modelIssue='';
     try{requested=namedModel(brief,api.models())}catch(e){modelIssue=e.message}
-    const kind=thread.kind||detectIntent(brief).kind||api.models().find(x=>x.id===requested)?.kind||tray().target;
-    let target=(!kind||thread.useEditor&&editor.kind===kind)&&!items.length&&!requested&&!modelIssue&&editor.model?'editor':kind;
-    if(kind==='video'&&items.length&&/\b(?:first|last|start|end)[ -]frames?\b|frames mode/i.test(brief))target='video-frames';
+    const kind=entry.kind||renderIntent(brief,{items})?.kind||detectIntent(brief,{items}).kind||
+      api.models().find(x=>x.id===requested)?.kind||tray().target;
+    let target=(!kind||entry.useEditor&&editor.kind===kind)&&!items.length&&!requested&&!modelIssue&&editor.model?'editor':kind;
+    let predicted;
+    if(target!=='editor'&&kind&&brief){
+      try{
+        predicted=planRender({question:brief,kind,items,models:api.models(),describedAudio:true,
+          preferredModel:editor.kind===kind?editor.model:undefined});
+      }catch{}
+    }
+    if(kind==='video'&&items.length&&(predicted?.mode==='frames'||/\b(?:first|last|start|end)[ -]frames?\b|frames mode/i.test(brief)))target='video-frames';
     if(!options.some(([id])=>id===target))target=kind==='video'?'video-text':'image-text';
     const destination=choose(options,target,()=>syncModel(false));
     destination.setAttribute('aria-label','Draft destination');
@@ -836,7 +883,8 @@ export function mountAssistant(root,api) {
         const p=planRender({question:brief||fieldNode.value||'Draft',kind:output(),models:api.models(),
           items:mode()==='edit'?items.filter(x=>x.type==='image'):items,modelOverride:modelSelect.value,modeOverride:mode()});
         detail.textContent=p.parts?p.totalSeconds+'s · '+p.parts.length+' parts in Director · Review before generating':
-          [p.seconds?p.seconds+'s':'',p.ratio,p.flashSteps?p.flashSteps+' steps':'','Review before generating'].filter(Boolean).join(' · ');
+          [p.seconds?p.seconds+'s':'',p.ratio,p.settings?.pixels||p.settings?.editResolution?
+            (p.settings.pixels||p.settings.editResolution)+' px':'',p.flashSteps?p.flashSteps+' steps':'','Review before generating'].filter(Boolean).join(' · ');
       }catch(e){apply.disabled=true;detail.textContent=e.message;detail.className='as-warning'}
     }
     let scanAudio=true;
@@ -850,8 +898,8 @@ export function mountAssistant(root,api) {
         Promise.resolve(api.loadAudio()).then(()=>{if(detail.isConnected)syncModel(initial)}).catch(e=>{detail.textContent=e.message});
         return;
       }
-      const chosen=initial&&requested?requested:editor.kind===output()?editor.model:null;
-      const missing=initial&&(modelIssue||requested&&!available.some(x=>x.id===requested));
+      const chosen=initial&&(predicted?.model||requested)||(editor.kind===output()?editor.model:null);
+      const missing=initial&&(modelIssue||requested&&!available.some(x=>x.id===chosen));
       if(missing||!available.length){
         modelSelect.add(new Option(missing?'Requested model unavailable':'No compatible model',''));
         detail.className='as-warning';detail.textContent=modelIssue||'Check Models or select another compatible model.';
@@ -874,18 +922,22 @@ export function mountAssistant(root,api) {
     inspector.append(field('Open in',destination),modelField,detail,apply);
     syncModel(true);
     if(items.length)inspector.append(text('Prompt-only drafts use your description. In Omni, separate audio takes priority over video sound.'));
+    function importDraft(prompt,kind,useEditor){
+      reviewedTurn=null;
+      thread.composerDraft={input:thread.input?.trim()||'',proposal:prompt,brief:prompt,kind,useEditor,turn:thread.messages.length};
+      save();review();
+    }
     const editorTools=fold('Current editor');
     if(editor.prompt)editorTools.append(text(editor.prompt,'as-code'));
     editorTools.append(btn('Go to editor',api.openEditor,'','sliders'));
     if(editor.prompt)editorTools.append(btn('Use current editor prompt',()=>{
-      thread.proposal=editor.prompt;thread.kind=editor.kind;thread.useEditor=true;
-      delete thread.proposalSource;thread.brief='';thread.draftTags=[];save();review();
+      importDraft(editor.prompt,editor.kind,true);
     }));
     inspector.append(editorTools);
     const current=api.project()?.selected;
     if(current&&api.revise){
       const shot=fold('Revise · '+current.title);
-      shot.append(text(current.prompt||'No shot prompt yet.'),btn('Use shot prompt',()=>{thread.proposal=current.prompt;save();review()}),
+      shot.append(text(current.prompt||'No shot prompt yet.'),btn('Use shot prompt',()=>importDraft(current.prompt,current.kind,false)),
         btn('Replace this shot draft',()=>fieldNode.value.trim()?api.revise(fieldNode.value):api.toast('Write a shot prompt first.')));
       inspector.append(shot);
     }
@@ -929,12 +981,13 @@ export function mountAssistant(root,api) {
   }
 
   let stage='', sendError='';
-  function route(question,current=thread){
+  function route(question,current=thread,items=tray().items){
     // Emphasis may wrap a command. Never strip quotation, code or block markers.
     question=question.replace(/(^|\s)(\*{1,3}|_{1,2})(\S(?:[^\n]*?\S)?)\2(?=\s|[.,!?]|$)/g,'$1$3');
-    const direct=directorAction(question);
-    const workspace=direct?null:workspaceAction(question);
-    const render=direct||workspace?null:renderIntent(question,{history:current.messages});
+    const held=holdsAction(question);
+    const direct=held?null:directorAction(question);
+    const workspace=direct||held?null:workspaceAction(question);
+    const render=direct||workspace?null:renderIntent(question,{history:current.messages,items});
     return {direct,workspace,render};
   }
   function rememberScenes(ids,current=thread){
@@ -948,10 +1001,16 @@ export function mountAssistant(root,api) {
     running=ident();
     try{
       if(remote)await remote.authorize();
-      const reply=workspace||await api.runDirector(direct,current.scenes,current.sceneIds);
+      // A phone can open its own review, but only the review's approval
+      // control may start a project or an export. Never pop up a PC dialog.
+      const review=remote&&['project','selected','preview','export'].includes(direct);
+      const reply=workspace||(review?{target:'director',review:direct,
+        text:'Review the current '+({project:'project',selected:'selected shots',preview:'preview',export:'export'})[direct]+
+          ' in Director. Nothing starts until you approve it.'}:await api.runDirector(direct,current.scenes,current.sceneIds));
       if(reply.added)rememberScenes(reply.added,current);
       current.messages.push({role:'user',content:question},{
-        role:'assistant',mode:'action',content:reply.text,...(!remote&&{target:reply.target||'director',label:reply.label||'Open Director'})
+        role:'assistant',mode:'action',content:reply.text,target:reply.target||'director',label:reply.label||'Open Director',
+        ...(review&&{review:direct})
       });
       lastAnalysis.delete(current);
       if(!remote){current.input='';drawer=false;reviewing=false}
@@ -1161,11 +1220,9 @@ export function mountAssistant(root,api) {
       const fresh=!current;
       if(fresh&&hidden)throw Error('Start a new chat in Conversations.');
       if(fresh)current={...newChat(),remoteId:ident()};
-      const {workspace,direct,render}=route(text,current);
+      const {workspace,direct,render}=route(text,current,req.refs||[]);
       if(!workspace&&(!direct||direct==='create')&&!render?.reuse&&(api.busy()||issue()))
         throw Error(issue()||'Wait for generation to finish before loading the assistant.');
-      if(direct&&!['status','help','create','append'].includes(direct))
-        throw Error('Open Director to review the shots and approve this action.');
       const state=memory.state(current);
       const selectedModel=setup?.model;
       const authorize=async()=>{
@@ -1230,7 +1287,7 @@ export function mountAssistant(root,api) {
     const historyTurns=remote?.prefix||current.messages;
     const prior=conversationContext(historyTurns);
     const branch=revising?{title:current.title,messages:historyTurns}:current;
-    const command=route(question,branch);
+    const command=route(question,branch,state.items);
     // A retry authorizes only an answer. Preserve the requested writing
     // format without replaying a job, navigation or Director mutation.
     const {render:action,direct,workspace}=revising?{}:command;
@@ -1352,7 +1409,7 @@ export function mountAssistant(root,api) {
         progress();
         // A bare request may need one clarification retry. The runtime keeps
         // the same process and analyzed media for that single extra pass.
-        const openEnded=!!action&&/^(?:please )?(?:make|create|generate|render|produce) (?:me )?(?:an? )?(?:video|image|audio|picture|photo|clip|sound)[!. ]*$/i.test(question);
+        const openEnded=!!action&&isOpenRenderRequest(question);
         const payload={...active,device:prefs.device,messages:history,id,openEnded,
           ...(attachments.length?{attachments,transcribe,classify,soloVoice:classify&&opts.soloVoice}:{})};
         const {reply,transcripts,incomplete}=await call('chat',payload);
@@ -1510,7 +1567,7 @@ export function mountAssistant(root,api) {
     action.disabled=locked()||scanning;
     const draftButton=btn('Draft',()=>{if(reviewing){reviewing=false;paint()}else showReview()},'','sliders');
     draftButton.disabled=locked();draftButton.setAttribute('aria-pressed',String(reviewing));
-    draftButton.title='Review a prompt or the current editor';
+    draftButton.title='Review the current draft';
     const status=text(scanning?'Connecting…':model(setup?.model)?.name||'Local','as-status');
     if(setup?.name)status.title=setup.name;
     top.replaceChildren(row(sidebarToggle,text('Chat','as-heading'),status),row(draftButton,action));
@@ -1653,7 +1710,7 @@ export function mountAssistant(root,api) {
     hiddenList=false;thread=session.threads[session.selected];
     drawer=false;reviewing=false;focusScenes=false;sendError='';
   }
-  return {refresh,openModels,remoteCommand,cover(){
+  return {refresh,openModels,remoteCommand,chooseConversation,cover(){
     cover();
     if(hiddenList&&(!running||remotePending))leaveHidden();
   },destination:()=>thread,addFiles(files){

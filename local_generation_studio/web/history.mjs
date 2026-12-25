@@ -1,14 +1,15 @@
-import {bindMedia} from './media-clipboard.mjs?v=1819adbc0954';
-import {libraryFolder} from './library-folder.mjs?v=8659b04a9200';
-import {$,el,btn,icon,ideas,toast} from './ui.mjs?v=dbe7632316be';
-import {names} from './graph.mjs?v=cd21934b8756';
-import {view,recentFiles,storage} from './queue.mjs?v=76512db735fa';
+import {bindMedia} from './media-clipboard.mjs?v=9db712bfc336';
+import {libraryFolder} from './library-folder.mjs?v=bb64133208bc';
+import {$,el,btn,icon,ideas,toast} from './ui.mjs?v=f87a5839c03a';
+import {names} from './graph.mjs?v=562bcdb91d61';
+import {view,recentFiles,storage} from './queue.mjs?v=2b5e2371130f';
 import {libraryPage,stamp} from './order.mjs?v=157c7eb5716f';
 
 const key=f=>f.subfolder+'/'+f.filename;
 const when=val=>val?new Date(val).toLocaleString([],{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}):'';
 const reduced=()=>matchMedia('(prefers-reduced-motion:reduce)').matches;
-const canShow=f=>f?.subfolder==='H3_Studio'&&typeof f.filename==='string'&&!/[\\/]/.test(f.filename)&&/\.(png|jpe?g|webp|avif|gif|bmp|tiff?|webm|mp4|m4v|mov|mkv|avi)$/i.test(f.filename);
+const audioFile=/\.(flac|wav|mp3|aac|ogg|opus|m4a)$/i;
+const canShow=f=>f?.subfolder==='H3_Studio'&&typeof f.filename==='string'&&!/[\\/]/.test(f.filename)&&(audioFile.test(f.filename)||/\.(png|jpe?g|webp|avif|gif|bmp|tiff?|webm|mp4|m4v|mov|mkv|avi)$/i.test(f.filename));
 export function label(r){
   const id=r.model||r.file.filename.replace(/-(text|frames|edit|omni)[_.-].*$/i,'');
   return r.modelName||names[r.kind]?.[id]||r.file.filename.replace(/\.[^.]+$/,'');
@@ -21,7 +22,7 @@ async function get(path){
 async function outputs(){
   try{
     const {items,total}=await get('generation-studio/creations?all=1');
-    return {items:items.filter(canShow),total:Math.max(0,total-items.filter(f=>f.kind==='audio').length),folder:true};
+    return {items:items.filter(canShow),total,folder:true};
   }catch{
     const {jobs}=await get('jobs?status=completed&limit=250');
     const items=[];
@@ -29,7 +30,7 @@ async function outputs(){
       const f=j.preview_output;
       if(f?.type!=='output'||!canShow(f))continue;
       items.push({filename:f.filename,subfolder:f.subfolder,jobId:j.id,modified:j.execution_end_time||j.create_time,
-        kind:/\.(mp4|webm|mkv|m4v|mov|avi)$/i.test(f.filename)?'video':'image'});
+        kind:audioFile.test(f.filename)?'audio':/\.(mp4|webm|mkv|m4v|mov|avi)$/i.test(f.filename)?'video':'image'});
     }
     return {items,total:items.length,folder:false};
   }
@@ -111,15 +112,21 @@ export function historyPanel(chooseIdea,chooseResult,privateMode=false){
     bindMedia(b,{url:view(r.file),name:r.file.filename});
     b.setAttribute('aria-label','Open '+r.kind+' · '+b.title);
     b.classList.toggle('active',key(r.file)===selected);
+    b.style.setProperty('--n',Math.min(i,7));
+    const caption=el('span','',name);
+    if(large&&time)caption.append(el('small','',time));
+    if(r.kind==='audio'){
+      // No hidden audio elements or metadata downloads while browsing the grid.
+      b.classList.add('soundCard');
+      b.append(icon('audio'),el('small','soundFormat',r.file.filename.split('.').at(-1).toUpperCase()),caption);
+      return b;
+    }
     const m=el(video?'video':'img');
     if(video){m.muted=true;m.preload='metadata';m.playsInline=true;m.setAttribute('muted','')}
     else{m.alt='';m.decoding='async'}
     m.onerror=()=>{m.hidden=true;b.classList.add('noMedia');b.title='Preview unavailable · '+r.file.filename};
     const corner=icon(r.kind);corner.className='mediaIcon';
     m.dataset.url=view(r.file)+(video?'#t=0.08':'');
-    b.style.setProperty('--n',Math.min(i,7));
-    const caption=el('span','',name);
-    if(large&&time)caption.append(el('small','',time));
     b.append(m,corner,caption);lazy.observe(m);
     return b;
   }
@@ -148,7 +155,7 @@ export function historyPanel(chooseIdea,chooseResult,privateMode=false){
       if(page+1<result.pages)rail.append(pageButton(1));
       if(!result.total){
         if(items.length)rail.append(btn('No matches · Reset filters',resetFilters,'resetStrip'));
-        else rail.append(el('p','',loading?'Opening library…':'Your images and videos will appear here.'));
+        else rail.append(el('p','',loading?'Opening library…':'Your images, videos and audio will appear here.'));
       }
     }else{
       for(const [i,item] of ideas.entries()){
@@ -200,7 +207,7 @@ export function historyPanel(chooseIdea,chooseResult,privateMode=false){
     if(!result.total){
       const empty=el('div','empty');
       empty.append(icon('history'),el('strong','',loading?'Opening library…':count?'No matches':'No creations yet'),
-        el('p','sub',count?'Try another filter or search term.':'Images and videos you generate in Studio will appear here.'));
+        el('p','sub',count?'Try another filter or search term.':'Images, videos and audio you generate in Studio will appear here.'));
       grid.append(empty);
     }
     grid.scrollTop=top;

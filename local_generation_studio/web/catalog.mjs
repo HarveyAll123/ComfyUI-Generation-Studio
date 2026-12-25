@@ -1,5 +1,5 @@
-import {editSize} from './edit-size.mjs?v=b179717573b6';
-import {extraModels} from './extra.mjs?v=4d0f03ec90ea';
+import {editSize} from './edit-size.mjs?v=a4e79d0a022d';
+import {extraModels} from './extra.mjs?v=745ad7c58a5a';
 
 const folders=['diffusion_models','checkpoints','text_encoders','vae','loras','clip_vision'];
 const base=x=>x.split(/[\\/]/).pop().toLowerCase();

@@ -22,7 +22,7 @@ const controls={
   image:['Use Image to start from text or edit an attached picture.','Gunakan Image untuk membuat gambar dari teks atau mengedit gambar terlampir.'],
   video:['Use Video for text, frames or Omni references. Available modes depend on the selected model.','Gunakan Video untuk teks, bingkai, atau referensi Omni. Mode yang tersedia bergantung pada model.'],
   audio:['In Audio, choose a model and duration, then describe the sound.','Di Audio, pilih model dan durasi, lalu jelaskan suara yang diinginkan.'],
-  library:['Find images and videos in Library. If it is hidden, choose Show library. For sound, open Audio.','Temukan gambar dan video di Library. Jika disembunyikan, pilih Show library. Untuk suara, buka Audio.'],
+  library:['Find images, videos and audio in Library. Choose Show library, then Expand to search or filter by type.','Temukan gambar, video dan audio di Library. Pilih Show library lalu Expand untuk mencari atau menyaring jenis media.'],
   workflow:['Workflow takes you to ComfyUI.','Workflow membuka ComfyUI.'],
   language:['In Language models, choose Scan installed models while the queue is idle, then select a model and profile.','Di Language models, pilih Scan installed models saat antrean kosong, lalu pilih model dan profil.']
 };

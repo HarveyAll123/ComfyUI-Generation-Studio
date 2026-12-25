@@ -1,4 +1,7 @@
-import {ratios,promptRatio,editSize} from './edit-size.mjs?v=b179717573b6';
+import {promptSeconds} from './prompt-time.mjs?v=e80ba8feb02e';
+import {limits,referenceAlias,mapMentions,normalizeMentions} from './reference-tags.mjs?v=9840d662627f';
+export {limits,referenceAlias,mapMentions,normalizeMentions};
+import {ratios,promptRatio,editSize,imagePresets,requestedResolution,supportedResolution,videoDraft} from './edit-size.mjs?v=a4e79d0a022d';
 import {describeReferences} from './descriptions.mjs?v=3d53b599060e';
 
 // All content stays in the user's ComfyUI. Only connected media enter a graph.
@@ -7,7 +10,6 @@ export const models={image:['h3','qwen'],video:['h3','pika']};
 export const names={image:{h3:'MiniMax H3 Image',qwen:'Qwen Image 2.1'},video:{h3:'MiniMax H3',pika:'Pika H3 Flex'}};
 export const types=['image','video','audio'];
 export {ratios};
-export const limits={image:9,video:3,audio:3};
 export const maxFiles=s=>s.profile?.maxRefs??(s.mode==='omni'?12:s.model==='qwen'?10:16);
 export const frameCount=s=>s.profile?.frames?.(s)??Math.ceil((s.seconds*24-5)/17)*17+5;
 export const guideMode=s=>s.kind==='video'&&s.model==='h3'&&s.profile?.guides!==false&&['frames','omni'].includes(s.mode);
@@ -38,19 +40,21 @@ const logRatio=ratio=>{
   return Math.log(w/h);
 };
 const secondWords='one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen'.split(' ');
-function promptSeconds(text){
-  // Ignore shutter speeds and unrelated numbers such as dates and pixel sizes.
-  for(const [,number,word] of text.matchAll(/(?:^|[^\w./-])(?:(\d{1,3}(?:\.\d+)?)\s*-?\s*(?:seconds?|secs?|s)|([a-z]+)[\s-]+(?:seconds?|secs?))\b/gi)){
-    const value=number?+number:secondWords.indexOf(word.toLowerCase())+1;
-    if(value>0)return value;
-  }
-}
 export function resolveAuto(s){
   const result={ratio:s.ratio,seconds:s.seconds,ratioSource:'Manual',durationSource:'Manual'};
   const video=s.kind==='video',text=s.prompt||'';
   if(!video&&s.mode==='edit'){
     const size=editSize(s);
     return {...result,ratioSource:size.ratioSource,editSuggestion:size.suggestion};
+  }
+  if(s.autoResolution&&s.profile?.canSetCanvas!==false){
+    const request=requestedResolution(text);
+    if(video)result.draft=videoDraft(request)??!!s.compact;
+    else{
+      const sizes=imagePresets(s.model,s.profile?.maxPixels);
+      result.pixels=supportedResolution(request??(s.compact?1024:2048),sizes)??s.pixels;
+    }
+    result.resolutionSource=request?'Prompt':'Model default';
   }
   if(!s.autoRatio&&!(video&&s.autoDuration))return result;
   const files=active({...s,refs:s.refs??[],guides:s.guides??[]});
@@ -74,7 +78,7 @@ export function resolveAuto(s){
   if(!video||!s.autoDuration)return result;
   const allowed=s.profile?.seconds?.length?[...s.profile.seconds].sort((a,b)=>a-b):
     Array.from({length:s.model==='h3'?12:11},(_,i)=>i+(s.model==='h3'?4:5));
-  const requested=promptSeconds(text);
+  const requested=promptSeconds(text,allowed[0],allowed.at(-1));
   const clips=files.filter(f=>['video','audio'].includes(f.type)&&Number.isFinite(f.duration)&&f.duration>0);
   const longest=clips.reduce((best,f)=>!best||f.duration>best.duration?f:best,null);
   const target=requested??longest?.duration??5;
@@ -131,15 +135,6 @@ function referenceTags(s,friendly){
 }
 export const tags=s=>referenceTags(s,false);
 export const displayTags=s=>referenceTags(s,true);
-export const referenceAlias=/@(Image|Video|Audio)[_-]?(\d+)(?![\p{L}\p{M}\p{N}_@/\\-]|\.[\p{L}\p{N}_])/giu;
-export function mapMentions(text,convert){
-  return text.replace(referenceAlias,(label,type,number,index)=>{
-    // Avoid lookbehind on older WebKit. Keep emails, handles and paths intact.
-    if(index&&/[\p{L}\p{M}\p{N}_.@+%/\\-]/u.test(text[index-1]))return label;
-    return convert('@'+type[0].toUpperCase()+type.slice(1).toLowerCase()+'-'+number,index,label);
-  });
-}
-export const normalizeMentions=text=>mapMentions(text,label=>label);
 // A file keeps its mentions when the user changes the source, removes a
 // different file, or inserts audio before an existing soundtrack.
 export function remapMentions(s,previous,replaced,replacement){

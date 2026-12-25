@@ -21,7 +21,7 @@ def main():
     for buildable in scheme.iter("BuildableReference"):
         assert objects[buildable.attrib["BlueprintIdentifier"]]["isa"] == "PBXNativeTarget"
     settings = [obj["buildSettings"] for obj in objects.values() if obj.get("isa") == "XCBuildConfiguration"]
-    assert [s["CURRENT_PROJECT_VERSION"] for s in settings if "CURRENT_PROJECT_VERSION" in s] == ["12", "12"]
+    assert [s["CURRENT_PROJECT_VERSION"] for s in settings if "CURRENT_PROJECT_VERSION" in s] == ["13", "13"]
     resources = next(o["files"] for o in objects.values() if o["isa"] == "PBXResourcesBuildPhase")
     files = {objects[objects[key]["fileRef"]]["path"] for key in resources}
     for event in ("chat", "success", "failure"):
@@ -61,7 +61,7 @@ def main():
                   "requestAuthorization(for: .addOnly)", "addResource(with: kind, fileURL: source",
                   "UIDocumentPickerViewController(forExporting:", "response.expectedContentLength > 0"):
         assert guard in screen, f"Check transfer contract for {guard}"
-    print("Studio Remote iOS build 12 passes Swift syntax, project, plist, sounds, icon and export source checks.")
+    print("Studio Remote iOS build 13 passes Swift syntax, project, plist, sounds, icon and export source checks.")
 
 
 if __name__ == "__main__":

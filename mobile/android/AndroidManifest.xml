@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="studio.generation.remote" android:versionCode="12" android:versionName="1.0.0-beta.7-remote.4">
+    package="studio.generation.remote" android:versionCode="13" android:versionName="1.0.0-beta.7-remote.5">
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="36"/>
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>

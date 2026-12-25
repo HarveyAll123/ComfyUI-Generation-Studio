@@ -1,7 +1,7 @@
-import {chatFiles,chatTypes,checkChatFiles} from './chat-media.mjs?v=b488ce24d02b';
-import {mapMentions} from './graph.mjs?v=cd21934b8756';
+import {chatFiles,chatTypes,checkChatFiles} from './chat-media.mjs?v=663cef651afd';
+import {mapMentions} from './graph.mjs?v=562bcdb91d61';
 import {saveFiles,loadFiles,deleteFiles} from './chat-storage.mjs?v=4b700c981777';
-import {btn,el} from './ui.mjs?v=dbe7632316be';
+import {btn,el} from './ui.mjs?v=f87a5839c03a';
 
 const uuid=()=>crypto.randomUUID();
 const metadata=({id,type,name,tag,description})=>({id,type,name,tag,description});
@@ -53,8 +53,8 @@ export function chatMemory({current,save,paint,toast,busy}){
     }
     return fresh;
   }
-  function add(files){
-    const s=state(),fresh=prepare(files);
+  function add(files,t=current()){
+    const s=state(t),fresh=prepare(files,t);
     checkChatFiles([...s.items,...fresh]);
     s.items.push(...fresh);
   }

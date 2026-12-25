@@ -21,6 +21,27 @@ test('Automatic settings leave manual selections and the supplied state unchange
   assert.equal(resolve({kind:'image'}).ratio,'1:1');
 });
 
+test('Auto reads requested size and duration before source cues and forgets removed instructions',()=>{
+  const source={mode:'omni',refs:[first,video,sound],autoResolution:true,compact:true};
+  const prompt='Reframe 9:16 to 16:9 at maximum resolution, 12 seconds';
+  const resolved=resolve({...source,prompt});
+  assert.equal(resolved.ratio,'16:9');
+  assert.equal(resolved.draft,false);
+  assert.equal(resolved.seconds,12);
+  assert.equal(resolved.resolutionSource,'Prompt');
+  assert.equal(resolve({...source,...resolved,prompt:''}).draft,true);
+  assert.equal(resolve({...source,compact:false,prompt:'minimum resolution'}).draft,true);
+  assert.equal(resolve({...source,prompt:'480p'}).draft,true);
+  assert.equal(resolve({...source,prompt:'maximum duration'}).seconds,15);
+  assert.equal(resolve({...source,prompt:'trim this 15s clip to 8s'}).seconds,8);
+  const image={kind:'image',autoResolution:true};
+  assert.equal(resolve({...image,prompt:'4K'}).pixels,4096);
+  assert.equal(resolve({...image,model:'qwen',prompt:'4K'}).pixels,2048);
+  assert.equal(resolve({...image,prompt:'lowest resolution'}).pixels,1024);
+  assert.equal(resolve({...image,autoRatio:false,prompt:'resolution 3072'}).pixels,3072);
+  assert.equal(resolve({...image,autoResolution:false,prompt:'4K'}).pixels,undefined);
+});
+
 test('Frame order, missing dimensions, unsupported last frames and inactive inputs',()=>{
   const guide={...last,width:1080,index:26};
   const state={mode:'frames',first,last,guides:[guide]};

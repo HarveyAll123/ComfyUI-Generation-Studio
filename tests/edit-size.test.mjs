@@ -41,6 +41,22 @@ test('Auto follows explicit sizing, with aspect ratio and resolution independent
   assert.deepEqual(dimensions({...base,prompt:'A portrait in a mountainous landscape'}),[0,0]);
 });
 
+test('Auto applies output and size requests before the source while honoring manual fields',()=>{
+  const attached={...source,width:1080,height:1920};
+  const state={...base,refs:[attached],prompt:'Change this 9:16 image to 16:9 at max resolution'};
+  assert.equal(editSize(state).promptPixels,4096);
+  assert.equal(editSize(state).ratio,'16:9');
+  assert.deepEqual(shape(createGraph(h3,state,14)[32].inputs),[5472,3072]);
+  const small={...state,prompt:'Output 16:9 from 9:16 at minimum resolution'};
+  assert.equal(editSize(small).promptPixels,512);
+  assert.deepEqual(editSize(small).output,[672,384]);
+  assert.deepEqual(editSize({...state,editResolution:1024}).output,[1376,768]);
+  assert.deepEqual(editSize({...state,autoRatio:false,ratio:'1:1'}).output,[4096,4096]);
+  const q={...state,model:'qwen',profile:{canScale:false},prompt:'16:9 maximum resolution'};
+  assert.equal(editSize(q).qwenResolution,2048);
+  assert.equal(editSize(q).ratio,'source');
+});
+
 test('Custom dimensions take priority and are validated before submission',()=>{
   const state={...custom,prompt:'Vertical, 2048x2048'};
   assert.deepEqual(editSize(state).output,[1280,736]);

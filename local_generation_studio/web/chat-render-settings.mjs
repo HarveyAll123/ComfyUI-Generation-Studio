@@ -1,6 +1,7 @@
-import {limits,mapMentions,normalizeMentions} from './graph.mjs?v=cd21934b8756';
-import {promptRatio,ratios} from './edit-size.mjs?v=b179717573b6';
-import {hyperFlowName,isMingRequest} from './chat-intent.mjs?v=b0c26c8f04b4';
+import {timingRequest,promptSeconds} from './prompt-time.mjs?v=e80ba8feb02e';
+import {limits,mapMentions,normalizeMentions} from './graph.mjs?v=562bcdb91d61';
+import {promptRatio,ratios,requestedResolution,supportedResolution,videoDraft,imagePresets,editPresets} from './edit-size.mjs?v=a4e79d0a022d';
+import {hyperFlowName,isMingRequest,outputRequest,modelAlternatives} from './chat-intent.mjs?v=5e5c964d6614';
 
 // Use only durations the selected workflow supports. Prefer the fewest
 // clips, filling earlier ones first while leaving a valid final clip.
@@ -29,9 +30,71 @@ export function splitDuration(total,allowedSeconds){
 // Read settings from the user's request, never from the generated prompt,
 // filenames, previous editor contents or a model-supplied workflow.
 const normalized=text=>String(text).toLowerCase().replace(/[._·*-]+/g,' ').replace(/\s+/g,' ').trim();
+// A request for Studio to choose a model isn't an unknown model name.
+// Accept only a bounded list of qualifiers. Keep "using the X model"
+// and "model: X" errors for names outside that list.
+const autoModel=/\b(?:(?:using|use|via|with|choose|pick|pakai|gunakan|dengan) (?:the |a |an |your )?|model\s*[:=]\s*(?:the )?)((?:(?:and|but|a|the|or|most|for|installed|available|supported|compatible|optimized|optimised|suitable|local|best|quality|highest|high|top|rated|fastest|fast|quickest|quick|balanced|recommended|default|auto|automatic|image|editing|edit|video|omni|audio|sound|generation|ai|terbaik|tercepat|dan|gambar|suara|&)\s+){1,12})model\b(?! train\b)/g;
+function preferences(text){
+  const words=normalized(text);
+  const fast=/\b(?:fastest|quickest|fast|quick|speed|tercepat)\b/;
+  const quality=/\b(?:best|highest|high quality|top rated|terbaik)\b/;
+  const labels=[...words.matchAll(autoModel)].map(m=>m[1]).join(' ');
+  const speed=fast.test(labels)||/\b(?:fastest|quickest|fast|quick) (?:available |compatible )?(?:image |video |audio )?model\b|\b(?:for speed|prioriti[sz]e speed|as fast as possible|model tercepat)\b/.test(words);
+  const detail=quality.test(labels)||/\b(?:(?:best|highest|high|max(?:imum)?) quality|best (?:image |video |audio )?model|model terbaik)\b/.test(words);
+  return {speed,detail};
+}
+function imageSizes(p,mode){
+  const sizes=mode==='edit'?p.editSizes:p.sizes;
+  if(sizes)return sizes;
+  // Some older local profiles publish only the upper bound.
+  return mode==='edit'?editPresets({model:p.id,profile:p}):imagePresets(p.id,p.maxPixels);
+}
+
+// A heuristic, not a benchmark. Only compare fully compatible candidates.
+// Prefer fewer sampling steps for speed and a larger supported canvas
+// for detail. Tie-break using the editor preference and catalogue order.
+function preferredProfile(compatible,mode,preferredModel,preferences){
+  const {speed,detail}=preferences;
+  const preferred=compatible.find(p=>p.id===preferredModel)||compatible[0];
+  if(!preferred||(!speed&&!detail))return preferred;
+  const speedSteps=p=>{
+    if(p.kind==='video'&&p.id==='hyperflow')return detail?6:4;
+    if(p.kind==='video'&&p.id==='h3')return detail?25:16;
+    return p.stepCount||({h3:6,pika:6,ming:12,qwen:40,'qwen-turbo':8,
+      'stable-audio-3':8,'stable-audio-3-base':50,'stable-audio-open':50})[p.id]||Infinity;
+  };
+  const size=p=>Math.max(0,...imageSizes(p,mode));
+  const compare=(a,b)=>{
+    if(detail&&a.kind==='image'&&size(a)!==size(b))return size(b)-size(a);
+    if(speed&&speedSteps(a)!==speedSteps(b))return speedSteps(a)-speedSteps(b);
+    if(detail&&a.kind==='video')return Number(b.id==='h3')-Number(a.id==='h3');
+    return 0;
+  };
+  return compatible.reduce((best,p)=>compare(p,best)<0?p:best,preferred);
+}
+
 export function namedModel(text,models=[]){
-  const raw=String(text).toLowerCase().replace(/\b0_2\b|0_2(?=_)/g,'0.2').replace(/[_·*-]+/g,' ').replace(/\s+/g,' ');
-  const words=normalized(raw);
+  const ids=requestedModels(outputRequest(text),models);
+  return ids.find(id=>models.some(p=>p.id===id&&p.modes?.length))||ids[0];
+}
+function requestedModels(text,models){
+  const alternatives=modelAlternatives(text);
+  if(!alternatives.length){
+    const id=requestedModel(text,models);
+    return id?[id]:[];
+  }
+  // Validate the full brief too, including versions outside a short alias.
+  // Only the explicitly offered alternatives can be used as fallbacks.
+  const ids=alternatives.map(m=>requestedModel(m[0],models));
+  const first=alternatives[0],last=alternatives.at(-1);
+  const check=text.slice(0,first.index)+last[0]+text.slice(last.index+last[0].length);
+  requestedModel(check,models);
+  return [...new Set(ids)];
+}
+function requestedModel(text,models){
+  const raw=text.toLowerCase().replace(/\b0_2\b|0_2(?=_)/g,'0.2').replace(/[_·*-]+/g,' ').replace(/\s+/g,' ');
+  // A combined family and adapter name describes one workflow.
+  const words=normalized(raw).replace(/\bpika mini ?max h *3(?: flex)?\b|\bmini ?max h *3 pika(?: h *3)?(?: flex)?\b/g,'pika h3');
   const unknown=()=>Error('I couldn’t match that model. Check Models and use the full name of an installed model.');
   // Do not silently reinterpret a different release as its installed sibling.
   if(/\b(?:pika|mini ?max|hyper ?flow) *h *(?!3(?:\b|flex|flash)(?!\.\d))\d+/.test(raw))throw unknown();
@@ -42,9 +105,9 @@ export function namedModel(text,models=[]){
   const choices=[];
   if(hyperFlowName.test(words))choices.push('hyperflow');
   if(isMingRequest(raw))choices.push('ming');
-  if(/\bpika *(?:h *3(?: *flex)?|flex|model|video)\b|\bh *3 *flex\b|\b(?:use|using|with|via|on|in|for|model|pakai|gunakan|dengan)[:=]? *(?:the )?pika\b/.test(words)||
+  if(/\bpika *(?:h *3(?: *flex)?|flex|model|video)\b|\b(?:mini ?max)?h *3 *flex\b|\b(?:use|using|with|via|on|in|for|model|pakai|gunakan|dengan)[:=]? *(?:the )?pika\b/.test(words)||
     /^pika\b|\bpika(?:\s+\d+|\s*$)/.test(words)&&!/\b(?:a|the) pika\b/.test(words))choices.push('pika');
-  if(/\bmini ?max\b(?! *h *3 *flash\b)|\bmini ?maxh *3\b(?! *flash\b)/.test(words))choices.push('h3');
+  if(/\bmini ?max\b(?! *h *3 *(?:flash|flex)\b)|\bmini ?maxh *3\b(?! *(?:flash|flex)\b)/.test(words))choices.push('h3');
   if(/\bqwen(?: ?image)?(?: *2 1)?\b/.test(words))choices.push(/\bqwen(?: ?image)?(?: *2 1)? turbo\b/.test(words)?'qwen-turbo':'qwen');
   if(/\bstable ?audio(?:3)?\b/.test(words)){
     choices.push(/\bstable ?audio open\b/.test(words)?'stable-audio-open':
@@ -60,64 +123,9 @@ export function namedModel(text,models=[]){
     .filter(x=>padded.includes(' '+x.name+' ')).sort((a,b)=>b.name.length-a.name.length)[0];
   if(match)return match.id;
   if(/\bh *3\b/.test(words))return 'h3';
-  if(/\bmodel\s*[:=]|\b(?:using|via|pakai|gunakan) (?:the |a )?(?!default\b)(?:[\w ]{1,35} )?model\b(?! train\b)/.test(words))throw unknown();
+  const rest=words.replace(autoModel,' ').replace(/\bmodel\s*[:=]\s*(?:best|fastest|default|auto|recommended)\b(?! \w)/g,' ');
+  if(/\bmodel\s*[:=]|\b(?:use|using|via|pakai|gunakan) (?:the |a )?(?!default\b)(?:[\w ]{1,70} )?model\b(?! train\b)/.test(rest))throw unknown();
   if(/\b(?:use|using|via|with|for|pakai|gunakan|dengan) (?:sora|veo|kling|midjourney|dall e|flux|wan|sdxl|stable diffusion|runway|hailuo|suno|udio|ltx|hunyuan|seedance)\b/.test(words))throw unknown();
-}
-
-const small='zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen'.split(' ');
-const tens='twenty thirty forty fifty sixty seventy eighty ninety'.split(' ');
-const ones=small.slice(1,10).join('|');
-const pair='(?:(?:'+tens.join('|')+')(?:[ -](?:'+ones+'))?|'+small.join('|')+')';
-const cardinal='(?:(?:'+ones+')[ -]hundred(?:[ -](?:and )?'+pair+')?|'+pair+')';
-const timing=new RegExp('(?:^|[^\\w./–—-])(\\d+(?:[.,]\\d+)?|'+cardinal+')\\s*-?\\s*(seconds?|secs?|s|detik|minutes?|mins?|menit|m)\\b','gi');
-function valueOfNumber(text){
-  if(/^\d/.test(text))return Number(text.replace(',','.'));
-  return text.toLowerCase().split(/[ -]/).reduce((n,word)=>{
-    if(word==='hundred')return n*100;
-    if(word==='and')return n;
-    return n+(small.includes(word)?small.indexOf(word):(tens.indexOf(word)+2)*10);
-  },0);
-}
-const sceneWords='(?:scenes?|shots?|segments?|clips?|parts?|adegan|bagian)';
-const countBefore=new RegExp('\\b(\\d+|'+pair+')\\s*$','i');
-const scenesBefore=new RegExp('\\b(\\d+|'+pair+')\\s+'+sceneWords+'([ ,:]*(?:of|at|each|lasting|masing-masing)?[ ,:]*)$','i');
-const scenesAfter=new RegExp('^\\s*'+sceneWords+'\\b','i');
-function sceneCount(before,after){
-  // "two 10-second scenes" or "two scenes of 10 seconds each".
-  // A bare "2 scenes, 10s" is ambiguous, so treat 10s as the total.
-  const match=before.match(scenesBefore);
-  if(match&&(/[a-z]/i.test(match[2])||/^\s*(?:each|apiece|per (?:scene|shot|clip))\b/i.test(after)))return valueOfNumber(match[1]);
-  if(scenesAfter.test(after)&&!/\b(?:stable audio|scene|shot|part) \d+$/i.test(before)){
-    const count=before.match(countBefore);
-    if(count)return valueOfNumber(count[1]);
-  }
-  return 1;
-}
-function timingRequest(text){
-  const requests=[];
-  // Allow adjacent minutes and seconds, including "2m31s" and "two minutes and thirty seconds".
-  const clean=String(text).replace(/(\d)(m|mins?|minutes?|menit)(?=\d)/gi,'$1$2 ')
-    .replace(/\ba minute\b/gi,'1 minute');
-  let previousMinuteEnd=-1;
-  for(const match of clean.matchAll(timing)){
-    const [,number,unit]=match;
-    const before=clean.slice(0,match.index),after=clean.slice(match.index+match[0].length);
-    if(/\d\s*[-–—/]\s*$/.test(before)||/^\s*[-–—]\s*\d+\s*(?:s|secs?|seconds?|detik)\b/i.test(after))continue;
-    if(unit.toLowerCase()==='m'&&/^\s+(?:tall|high|wide|deep|away|above|below|apart|from)\b/i.test(after))continue;
-    const minutes=/^m/i.test(unit);
-    const value=valueOfNumber(number)*(minutes?60:1);
-    const requested=Math.round(value);
-    if(!Number.isSafeInteger(requested)||Math.abs(requested-value)>1e-7||requested<1)
-      throw Error('Choose a duration in whole seconds.');
-    if(!minutes&&previousMinuteEnd>=0&&/^[,\s]*(?:and|dan)?\s*$/i.test(clean.slice(previousMinuteEnd,match.index)))
-      requests.at(-1).length+=requested;
-    else requests.push({length:requested,count:sceneCount(before,after)});
-    previousMinuteEnd=minutes?match.index+match[0].length:-1;
-  }
-  const totals=new Set(requests.map(r=>r.length*r.count));
-  const counts=new Set(requests.map(r=>r.count).filter(n=>n!==1));
-  if(totals.size>1||counts.size>1)throw Error('Specify one total duration for this render.');
-  return {seconds:[...totals][0],count:[...counts][0]??1};
 }
 
 export const duration=text=>timingRequest(text).seconds;
@@ -131,7 +139,7 @@ function aspect(text){
   return promptRatio(clean);
 }
 
-const frameRequest=/\b(?:(?:first|last|start|end|opening|closing)[ -]frames?|frames? mode|mode frames?|frame (?:awal|akhir|pertama|terakhir))\b/i;
+const frameRequest=/\b(?:from (?:this|the attached) frame\b|(?:first|last|start|end|opening|closing)[ -]frames?|frames? mode|mode frames?|frame (?:awal|akhir|pertama|terakhir))\b/i;
 function inputMode(kind,text,items,describedAudio,override){
   if(override){
     const modes={audio:['text'],image:['text','edit'],video:['text','frames','omni']};
@@ -160,6 +168,8 @@ function inputMode(kind,text,items,describedAudio,override){
   }
   if(kind==='image'){
     if(counts.image!==items.length)throw Error('Image edits need image files only. Remove video and audio from Chat first.');
+    if(!items.length&&/\b(?:edit (?:an? |the |my |these |those |this |attached |source )*(?:images?|photos?|pictures?|this|these|them|it|files?|gambar|foto)|image[ -]to[ -]image|image edit|edit mode)\b/i.test(text))
+      throw Error('Attach an image to edit.');
     return items.length?'edit':'text';
   }
   const frames=override?override==='frames':frameRequest.test(text);
@@ -204,15 +214,21 @@ function textSteps(text){
 // For a revision or "make it with ..." only carry settings from the
 // previous user brief. Never parse a model's suggested scene or timecodes.
 export function followupBrief(question,previous,kind,models=[]){
+  question=outputRequest(question);
+  previous=outputRequest(previous);
   const fields=[question];
-  if(!namedModel(question,models)){
-    const id=namedModel(previous,models);
-    if(id){
+  const preference=preferences(question);
+  if(!requestedModels(question,models).length&&!preference.speed&&!preference.detail){
+    const ids=requestedModels(previous,models);
+    if(ids.length){
       const known={pika:'Pika H3 Flex',h3:'MiniMax H3',hyperflow:'HyperFlow H3 Flash',
         qwen:'Qwen Image 2.1','qwen-turbo':'Qwen Image 2.1 Turbo',ming:'Ming Image 0.2 Design',
         'stable-audio-3':'Stable Audio 3','stable-audio-3-base':'Stable Audio 3 Base','stable-audio-open':'Stable Audio Open'};
-      const name=Object.hasOwn(known,id)?known[id]:models.find(m=>m.id===id&&m.kind===kind)?.name||id;
-      fields.push('using '+name);
+      const names=ids.map(id=>Object.hasOwn(known,id)?known[id]:models.find(m=>m.id===id&&m.kind===kind)?.name||id);
+      fields.push('using '+names.join(' or '));
+    }else{
+      const {speed,detail}=preferences(previous);
+      if(speed||detail)fields.push('using the '+(detail?'best ':'')+(speed?'fastest ':'')+'model');
     }
   }
   if(kind!=='image'&&duration(question)==null){
@@ -220,6 +236,10 @@ export function followupBrief(question,previous,kind,models=[]){
     if(seconds)fields.push(count>1?count+' scenes of '+seconds/count+'s each':seconds+'s');
   }
   if(kind!=='audio'&&!aspect(question))fields.push(aspect(previous));
+  if(kind!=='audio'&&!requestedResolution(question)){
+    const res=requestedResolution(previous);
+    if(res)fields.push(typeof res==='number'?Math.round(res)+' px':res+' resolution');
+  }
   if(kind==='video'){
     if(!frameRequest.test(question)&&!/\bomni\b/i.test(question)){
       if(frameRequest.test(previous))fields.push('frames mode');
@@ -227,7 +247,7 @@ export function followupBrief(question,previous,kind,models=[]){
     }
     if(outputSound(question)===undefined&&outputSound(previous)!==undefined)
       fields.push(outputSound(previous)?'audio on':'audio off');
-    if(namedModel(fields.join(' '),models)==='hyperflow'&&textSteps(question)==null){
+    if(requestedModels(fields.join(' '),models).includes('hyperflow')&&textSteps(question)==null){
       const steps=textSteps(previous);
       if(steps!=null)fields.push('use '+steps+' steps');
     }
@@ -240,7 +260,9 @@ export function followupBrief(question,previous,kind,models=[]){
 export function planRender({question,kind,items=[],models=[],preferredModel,describedAudio=false,modelOverride,modeOverride}){
   if(!['image','video','audio'].includes(kind)||typeof question!=='string'||!question.trim())
     throw Error('Describe the image, video or audio you want to create.');
-  const target=modelOverride||namedModel(question,models);
+  question=outputRequest(question);
+  const targets=modelOverride?[modelOverride]:requestedModels(question,models);
+  const target=targets.length===1?targets[0]:undefined;
   if(target==='hyperflow'&&kind==='video'&&modeOverride!=='text'){
     if(items.some(f=>f.type==='audio'||f.type==='video'))
       throw Error('HyperFlow H3 Flash accepts image references only. Remove video and audio files or choose a compatible Omni model.');
@@ -253,11 +275,15 @@ export function planRender({question,kind,items=[],models=[],preferredModel,desc
   const {seconds,count}=kind==='image'?{}:timingRequest(question);
   const ratio=kind==='audio'?undefined:aspect(question);
   const audio=kind==='video'?outputSound(question):undefined;
-  const choices=models.filter(p=>p.kind===kind&&p.modes?.length&&(!target||target===p.id));
-  if(!choices.length)throw Error((target?'Requested '+target+' model is unavailable for '+kind:'No installed '+kind+' model is ready')+'. Check Models and scan again.');
+  const resolution=kind!=='audio'&&requestedResolution(question);
+  const preference=preferences(question);
+  const choices=models.filter(p=>p.kind===kind&&p.modes?.length&&(!targets.length||targets.includes(p.id)));
+  if(targets.length>1)choices.sort((a,b)=>targets.indexOf(a.id)-targets.indexOf(b.id));
+  if(!choices.length)throw Error((targets.length?'Requested '+targets.join(' or ')+' model is unavailable for '+kind:'No installed '+kind+' model is ready')+'. Check Models and scan again.');
   const sequences=new Map();
   const issue=p=>{
     if(!p.modes.includes(mode))return 'does not support '+mode+' mode. Check Models or change the attachments.';
+    if(kind==='image'&&resolution&&!imageSizes(p,mode).length)return 'cannot set a resolution in this mode.';
     if(kind==='video'&&p.guides===false&&/\b(?:guide[ -]frames?|timeline guides?)\b/i.test(question))
       return 'does not support guide frames. Use first and last frames or choose a model with timeline guides.';
     if(mode==='frames'&&(p.first===false||items.length>1&&p.last===false))return 'cannot use these frame slots.';
@@ -278,17 +304,30 @@ export function planRender({question,kind,items=[],models=[],preferredModel,desc
     if(ratio&&(mode==='edit'&&p.editRatio===false||p.ratios&&!p.ratios.includes(ratio)))return 'cannot set the requested aspect ratio in this mode.';
   };
   const compatible=choices.filter(p=>!issue(p));
-  const profile=compatible.find(p=>p.id===preferredModel)||compatible[0];
+  const profile=preferredProfile(compatible,mode,targets.length?undefined:preferredModel,preference);
   if(!profile)throw Error((choices[0].name||choices[0].id)+' '+issue(choices[0]));
   const plan={kind,mode,model:profile.id};
+  if(kind==='image'&&resolution){
+    const pixels=supportedResolution(resolution,imageSizes(profile,mode));
+    plan.settings=mode==='edit'?{editResolution:pixels}:{pixels};
+  }
+  if(kind==='video'&&resolution)plan.settings={draft:videoDraft(resolution)};
+  const {speed,detail}=preference;
+  if(kind==='video'&&profile.id==='h3'&&(speed||detail))
+    plan.settings={...plan.settings,steps:speed?(detail?25:16):50};
   if(profile.id==='hyperflow'){
     // A sample budget refers to diffusion steps, not the clip duration.
     const specified=textSteps(question);
     if(specified!=null)plan.flashSteps=specified;
+    else if(speed||detail)plan.flashSteps=speed?(detail?6:4):8;
   }
   const parts=sequences.get(profile);
   if(parts)Object.assign(plan,{parts,totalSeconds:seconds,seconds:parts[0]});
   else if(seconds!==undefined)plan.seconds=seconds;
+  else if(kind!=='image'&&profile.seconds?.length){
+    const requested=promptSeconds(question,Math.min(...profile.seconds),Math.max(...profile.seconds));
+    if(requested!=null)plan.seconds=requested;
+  }
   if(ratio)plan.ratio=ratio;
   if(audio!==undefined)plan.audio=audio;
   return plan;

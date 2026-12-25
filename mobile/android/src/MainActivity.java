@@ -462,7 +462,8 @@ public final class MainActivity extends Activity {
                     headers.put("Cache-Control","no-store");
                     headers.put("Referrer-Policy","no-referrer");
                     headers.put("Content-Security-Policy","default-src 'self'; object-src 'none'; frame-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'; connect-src 'none'; img-src 'self' blob: data:; media-src 'self' blob:");
-                    InputStream body=c.getInputStream();
+                    InputStream body=Endpoint.staticBody(path,c.getContentEncoding(),c.getInputStream());
+                    if(Endpoint.compressible(path))headers.remove("Content-Length");
                     if(path.equals("/")){
                         String html=new String(Endpoint.read(body,256*1024),StandardCharsets.UTF_8);
                         html=html.replace("<head>","<head><script src=\"/android-bridge.js\"></script>");

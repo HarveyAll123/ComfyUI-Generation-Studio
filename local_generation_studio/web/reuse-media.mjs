@@ -1,5 +1,5 @@
 // Shared by the file picker and Reuse. Importing this module never reads a file.
-export const accept={image:'.png,.jpg,.jpeg,.webp',video:'.mp4,.webm,.mov,.m4v',audio:'.mp3,.wav,.ogg,.flac,.m4a,.aac'};
+export const accept={image:'.png,.jpg,.jpeg,.webp',video:'.mp4,.webm,.mov,.m4v',audio:'.mp3,.wav,.ogg,.flac,.m4a,.aac,.opus'};
 export function getType(file){
   const ext=file.name.slice(file.name.lastIndexOf('.')).toLowerCase();
   return Object.keys(accept).find(t=>accept[t].split(',').includes(ext));

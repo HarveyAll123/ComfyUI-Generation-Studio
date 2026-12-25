@@ -1,8 +1,8 @@
 # Studio Remote for iPhone and iPad
 
-Studio Remote 1.0.0 (build 12) runs on iOS and iPadOS 17 or later. Open it from the Home Screen. The app includes a native computer list, certificate verification, a separate WebKit profile for each computer, and native export controls. Generation Studio on your computer provides the workspace and runs the models. Keep Studio open and your computer awake.
+Studio Remote 1.0.0 (build 13) runs on iOS and iPadOS 17 or later. Open it from the Home Screen. The app includes a native computer list, certificate verification, a separate WebKit profile for each computer, and native export controls. Generation Studio on your computer provides the workspace and runs the models. Keep Studio open and your computer awake.
 
-With the matching desktop update, Chat includes **Draft** for editing or copying a prompt. **Open in Create** lets you review it. A direct generation request runs on the PC. Send “make it” after a complete media draft to start a job. Build 12 adds this guidance to the connection tutorial.
+With the matching desktop update, Chat includes **Draft** for editing or copying a prompt. **Open in Create** lets you review it. A direct generation request runs on the PC. Send “make it” after a complete media draft to start a job. Build 13 adds searchable **Send to Chat** destinations, an **Audio** filter and prompt-based Auto settings with the matching PC update. Reopen the saved computer to refresh the workspace.
 
 ## Run on an Apple device
 

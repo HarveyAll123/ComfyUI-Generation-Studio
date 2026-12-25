@@ -3,6 +3,7 @@ import asyncio
 import base64
 import datetime
 from fractions import Fraction
+import gzip
 import hashlib
 import io
 import ipaddress
@@ -228,10 +229,26 @@ def _digest(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+def _draft_script():
+    # Bundle the same pure parsers as desktop. No extra HTTP round trips or
+    # general-purpose module serving on the paired phone's listener.
+    modules = ("reference-tags", "edit-size", "prompt-time", "chat-intent",
+               "chat-render-settings", "phone-draft")
+    parts = ["const phoneDraftPlan=(()=>{"]
+    for name in modules:
+        source = (STATIC / (name + ".mjs")).read_text(encoding="utf8")
+        exports = ",".join(re.findall(r"^export (?:const|function) (\w+)", source, re.M))
+        source = re.sub(r"^import [^\n]+;\n", "", source, flags=re.M)
+        source = re.sub(r"^export ", "", source, flags=re.M)
+        parts.append("const {" + exports + "}=(()=>{\n" + source + "\nreturn {" + exports + "};})();")
+    parts.append("return phoneDraftPlan;})();")
+    return "\n".join(parts)
+
+
 def _mobile_script():
     # The already-installed Android client allows only /remote.mjs. Serve the
     # same modules to both native clients without adding a generic file route.
-    parts = [(STATIC / "remote.mjs").read_text(encoding="utf8")]
+    parts = [_draft_script(), (STATIC / "remote.mjs").read_text(encoding="utf8")]
     for module, name in (("phone-chat", "mountPhoneChat"), ("phone-director", "mountPhoneDirector"),
                          ("phone-controls", "mountPhoneControls")):
         source = (STATIC / (module + ".mjs")).read_text(encoding="utf8")
@@ -271,7 +288,40 @@ def _library_page(directory, body):
     return rows[offset:offset+20], len(rows)
 
 
-def _workspace_request(area, data, uploads):
+def _chat_output(record):
+    import folder_paths
+    try:
+        path = _output(folder_paths.get_output_directory(), record["file"])
+        info = path.lstat()
+    except OSError:
+        raise web.HTTPNotFound() from None
+    _require((info.st_size, info.st_mtime_ns) == (record["size"], record["stamp"]), web.HTTPNotFound)
+    _require(0 < info.st_size <= 96 * 1024 * 1024, web.HTTPBadRequest)
+    return dict(library=True, name=path.name, type=record["kind"], size=info.st_size,
+                stamp=str(info.st_mtime_ns))
+
+
+def _read_chat_output(directory, ref):
+    # Read only the generation that was selected. The phone never supplies
+    # a filename. This second check covers waiting for desktop Chat to poll.
+    try:
+        source = _output(directory, dict(filename=ref.get("name"), subfolder="H3_Studio"))
+        with source.open("rb") as stream:
+            def verify():
+                info = os.fstat(stream.fileno())
+                _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and
+                         0 < info.st_size <= 96 * 1024 * 1024 and info.st_size == ref.get("size")
+                         and str(info.st_mtime_ns) == ref.get("stamp"), web.HTTPNotFound)
+                return info.st_size
+            size = verify()
+            raw = stream.read(size + 1)
+            _require(verify() == len(raw), web.HTTPNotFound)
+            return raw
+    except OSError:
+        raise web.HTTPNotFound() from None
+
+
+def _workspace_request(area, data, uploads, library=None):
     _require(isinstance(data, dict) and len(data) <= 36)
     chat = area == "chat"
     actions = ("state", "send", "rename", "autoTitle", "hide", "restore", "delete", "model", "preview",
@@ -307,8 +357,9 @@ def _workspace_request(area, data, uploads):
         if field == "refs":
             _require(data["action"] in ("send", "edit", "add") and isinstance(value, list)
                      and len(value) <= (9 if chat else 16)
-                     and all(isinstance(item, str) and item in uploads for item in value))
-            out[field] = [uploads[item] for item in value]
+                     and all(isinstance(item, str) and (item in uploads or
+                             (chat and library and item in library)) for item in value))
+            out[field] = [uploads[item] if item in uploads else _chat_output(library[item]) for item in value]
             continue
         if field in strings:
             _require(isinstance(value, str) and len(value) <= (4000 if chat else 12000))
@@ -353,13 +404,52 @@ def _phone_options(body, model, kind, mode):
     if kind == "audio":
         allowed["format"] = lambda v: v in ("flac", "mp3", "opus") and v in model.get("formats", [])
     elif kind == "video":
-        if model["id"] in ("h3", "hyperflow"):
+        if model["id"] in ("h3", "hyperflow", "pika"):
             allowed["draft"] = lambda v: type(v) is bool
+        if model["id"] in ("h3", "hyperflow"):
             allowed["steps"] = lambda v: type(v) is int and v in ((4, 6, 8) if model["id"] == "hyperflow" else (16, 25, 50))
     else:
         allowed["pixels"] = lambda v: type(v) is int and v in model.get("editSizes" if mode == "edit" else "sizes", [])
     _require(all(k in allowed and allowed[k](v) for k, v in options.items()))
     return options
+
+
+def _thumbnail(path, kind, stamp):
+    """One modest poster, stripped of metadata. Never transcode the video."""
+    from PIL import Image, ImageOps
+    with path.open("rb") as stream:
+        info = os.fstat(stream.fileno())
+        _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and
+                 (info.st_size, info.st_mtime_ns) == stamp, web.HTTPNotFound)
+        output = io.BytesIO()
+        def encode(picture):
+            _require(0 < picture.width * picture.height <= 24_000_000)
+            picture.thumbnail((480, 480), Image.Resampling.BILINEAR)
+            image = ImageOps.exif_transpose(picture).convert("RGB")
+            image.info.clear()
+            image.save(output, format="JPEG", quality=76)
+        if kind == "image":
+            with Image.open(stream, formats=("PNG", "JPEG", "WEBP")) as image:
+                encode(image)
+        else:
+            import av
+            fmt = "matroska" if path.suffix.lower() == ".webm" else "mov"
+            with av.open(stream, format=fmt, options={"enable_drefs":"0", "use_absolute_path":"0",
+                                                       "probesize":"1048576", "analyzeduration":"1000000"}) as video:
+                track = video.streams.video[0]
+                track.thread_count = 1
+                _require(0 < track.width * track.height <= 8_400_000)
+                for index, packet in enumerate(video.demux(track)):
+                    _require(index < 64)
+                    frames = packet.decode()
+                    if frames:
+                        frame = frames[0]
+                        scale = min(1, 480 / max(frame.width, frame.height))
+                        encode(frame.to_image(width=max(1,round(frame.width * scale)),
+                                              height=max(1,round(frame.height * scale))))
+                        break
+        _require(0 < output.tell() < 256 * 1024, web.HTTPUnsupportedMediaType)
+        return output.getvalue()
 
 
 def _smaller_copy(path, kind):
@@ -415,7 +505,44 @@ def _session(response, token, age):
 
 
 def _json(data):
-    return web.json_response(data, headers={"Cache-Control": "no-store"})
+    return web.json_response(data, dumps=_compact, headers={"Cache-Control": "no-store"})
+
+
+def _compact(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _asset(request, data, content_type):
+    # Only public, static UI bytes are compressed. The API and exact, range-
+    # addressable media continue to be sent separately, without compression.
+    headers = {"Vary": "Accept-Encoding"}
+    for entry in request.headers.get("Accept-Encoding", "").lower().split(","):
+        if re.fullmatch(r"\s*gzip\s*(?:;\s*q\s*=\s*(?:1(?:\.0*)?|0?\.\d*[1-9]\d*)\s*)?", entry):
+            data = gzip.compress(data, compresslevel=4, mtime=0)
+            headers["Content-Encoding"] = "gzip"
+            break
+    return web.Response(body=data, content_type=content_type, charset="utf-8", headers=headers)
+
+
+def _revision(data):
+    return hashlib.blake2s(_compact(data).encode(), digest_size=12).hexdigest()
+
+
+def _snapshot(data, body):
+    # State snapshots are reconstructed by the handset from this session
+    # only. A digest never grants access or replaces a fresh desktop check.
+    prior = body.get("known")
+    if not isinstance(prior, dict):
+        return _json(data)
+    changed = dict(data)
+    versions = {}
+    for name in ("messages", "threads", "models", "references", "reservedTags", "tags", "shots", "projects"):
+        if name in data:
+            versions[name] = _revision(data[name])
+            if prior.get(name) == versions[name]:
+                del changed[name]
+    changed["versions"] = versions
+    return _json(changed)
 
 
 async def _payload(request):
@@ -459,12 +586,19 @@ class Remote:
         self.qr = ""
         self.fingerprint = ""
         self.signal = asyncio.Event()
+        self.updates = asyncio.Event()
+        self.waiters = {}
+        self.preview_lock = asyncio.Lock()
         self.warning = ""
         self.maintenance = None
 
     @property
     def devices(self):
         return self.settings["devices"]
+
+    def _wake_phones(self):
+        self.updates.set()
+        self.updates = asyncio.Event()
 
     def save(self):
         _store(self.root / "devices.json", json.dumps(self.settings).encode())
@@ -482,6 +616,7 @@ class Remote:
         self.save()
 
     def clear_workspace(self, identity):
+        self._wake_phones()
         self.shared.pop(identity, None)
         self.events.pop(identity, None)
         self.event_cursors.pop(identity, None)
@@ -583,7 +718,7 @@ class Remote:
         elif area == "queue":
             spec = dict(action="state")
         else:
-            spec = _workspace_request(area, body.get("request"), self.refs.get(owner, {}))
+            spec = _workspace_request(area, body.get("request"), self.refs.get(owner, {}), self.shared.get(owner))
         _require(sum(device == owner for device, _, _ in self.requests.values()) < 4, web.HTTPTooManyRequests)
         ticket = secrets.token_hex(12)
         future = asyncio.get_running_loop().create_future()
@@ -600,6 +735,7 @@ class Remote:
             # running engine understands them, even if the UI is newer.
             if (area == "chat" and "threads" in reply) or (area == "director" and "shots" in reply):
                 reply["acceptsLabels"] = True
+                return _snapshot(reply, body)
             return _json(reply)
         except asyncio.TimeoutError:
             raise web.HTTPGatewayTimeout() from None
@@ -667,7 +803,7 @@ class Remote:
             ratio = "auto"
         seconds = body.get("seconds", 5)
         if kind in ("video", "audio"):
-            _require((kind == "video" and seconds == "auto") or
+            _require(seconds == "auto" or
                      (type(seconds) is int and seconds in settings.get("seconds", [])))
         options = _phone_options(body, settings, kind, mode)
         ref_ids = body.get("refs", [])
@@ -702,6 +838,7 @@ class Remote:
                     seconds=seconds if kind != "image" else 5, audio=bool(kind == "video" and settings.get("audio") and body.get("audio") is True))
         jobs[ticket] = dict(kind=kind, model=settings["name"], status="sending", time=int(time.time()*1000))
         self.queue[ticket] = dict(owner=owner, task="submit", spec=spec)
+        self._wake_phones()
         self.signal.set()
         return ticket
 
@@ -724,23 +861,46 @@ class Remote:
                 events = self.events.setdefault(key, [])
                 events.append(dict(id=cursor, kind=kind, status=status))
                 del events[:-64]
+        self._wake_phones()
 
-    def read_events(self, owner, body):
+    def _events(self, owner, body):
         cursor = self.event_cursors.setdefault(owner, int(time.time() * 1000))
         since = body.get("since", cursor)
         _require(type(since) is int and 0 <= since <= 9007199254740991)
-        return _json(dict(cursor=cursor,
-                          events=[event for event in self.events.get(owner, []) if event["id"] > since]))
+        return dict(cursor=cursor, events=[e for e in self.events.get(owner, []) if e["id"] > since])
+
+    def read_events(self, owner, body):
+        return _json(self._events(owner, body))
+
+    def _commands(self):
+        # Drain once at the initial sync or immediately after its wait wakes.
+        # Sending an empty reply first would cost an extra desktop round trip.
+        commands = []
+        for ticket, (device, future, command) in self.requests.items():
+            if command is not None and not future.done():
+                self.workspace(device, command["revision"])
+                commands.append(command)
+                self.requests[ticket] = (device, future, None)
+        if self.queue:
+            for ticket, action in self.queue.items():
+                job = self.devices[action["owner"]]["jobs"][ticket]
+                commands.append(dict(action, ticket=ticket))
+                job["issued"] = int(time.time())
+            self.queue.clear()
+            self.save()
+        return commands
 
     def sync(self, body):
-        self.models = [m for m in body.get("models", []) if m.get("kind") in ("image","video","audio")]
+        models = [m for m in body.get("models", []) if m.get("kind") in ("image","video","audio")]
+        if self.models != models or self.busy != body.get("busy", True):
+            self._wake_phones()
+        self.models = models
         self.busy = body.get("busy", True)
         self.last = time.monotonic()
         updates = body.get("acks", {})
         live = {j["id"]: j for j in body.get("jobs", [])}
         sources = {j["sourceId"]: j for j in live.values() if j.get("sourceId")}
         changed = False
-        commands = []
         # The desktop retries a batch if a sync reply was lost. A repeated
         # event must never deliver a second notification.
         events = body.get("events", [])
@@ -753,11 +913,6 @@ class Remote:
             if len(self.seen_events) > 256:
                 self.seen_events.pop(next(iter(self.seen_events)))
             self.emit(event.get("kind"), event.get("status"))
-        for ticket, (device, future, command) in self.requests.items():
-            if command is not None and not future.done():
-                self.workspace(device, command["revision"])
-                commands.append(command)
-                self.requests[ticket] = (device, future, None)
         for identity, device in self.devices.items():
             for ticket, job in device["jobs"].items():
                 previous = job["status"]
@@ -783,7 +938,10 @@ class Remote:
                         if job["status"] != status:
                             changed = True
                         job["status"] = status
-                    job["progress"] = max(0, min(100, round(update.get("progress") or 0)))
+                    progress = max(0, min(100, round(update.get("progress") or 0)))
+                    if job.get("progress") != progress:
+                        self._wake_phones()
+                    job["progress"] = progress
                     if status == "completed" and update.get("file"):
                         job["file"] = update["file"]
                         changed = True
@@ -792,18 +950,15 @@ class Remote:
                     if time.time() - unseen > 180:
                         job["status"] = "unavailable"
                         changed = True
-                if ticket in self.queue:
-                    commands.append(dict(self.queue.pop(ticket), ticket=ticket))
-                    job["issued"] = int(time.time())
-                    changed = True
-                elif job["status"] == "sending" and time.time() - job.get("issued",0) > 120:
+                if ticket not in self.queue and job["status"] == "sending" and time.time() - job.get("issued",0) > 120:
                     job["status"] = "failed"
                     changed = True
                 if job["status"] != previous:
                     self.emit(job["kind"], job["status"], identity)
         if changed:
+            self._wake_phones()
             self.save()
-        return commands
+        return self._commands()
 
     def status(self):
         self.expire()
@@ -825,6 +980,7 @@ class Remote:
         self.models = []
         self.pending = None
         self.signal.set()
+        self._wake_phones()
         for device in self.devices.values():
             for job in device["jobs"].values():
                 if job["status"] == "sending":
@@ -918,8 +1074,8 @@ class Remote:
                 icon.resize((size,size),Image.Resampling.LANCZOS).save(png,"PNG")
                 return web.Response(body=png.getvalue(),content_type="image/png")
             css = request.path == "/remote.css"
-            return web.Response(body=(STATIC / "remote.css").read_bytes() if css else _mobile_script(),
-                                content_type="text/css" if css else "text/javascript", charset="utf-8")
+            return _asset(request, (STATIC / "remote.css").read_bytes() if css else _mobile_script(),
+                          "text/css" if css else "text/javascript")
 
         app = web.Application(middlewares=[gate], client_max_size=MAX_UPLOAD + 1)
         app.on_response_prepare.append(protect)
@@ -929,6 +1085,51 @@ class Remote:
         app.router.add_post("/upload", self.upload)
         app.router.add_get("/result/{ticket}", self.result)
         return app
+
+    def _state(self, key):
+        device = self.devices[key]
+        jobs = [dict(id=ticket, kind=j["kind"], model=j["model"], time=j["time"],
+                     status=j["status"], progress=j.get("progress", 0), ready=bool(j.get("file")),
+                     canCopy=not self.busy and (j["kind"] == "image" or
+                              j.get("file",{}).get("filename","").lower().endswith(".mp4")))
+                for ticket,j in reversed(list(device["jobs"].items()))]
+        return dict(paired=True, name=device["name"], jobs=jobs, models=self.models,
+                    workspace=device.get("workspace") is True, previews=True)
+
+    async def _state_update(self, key, token, body):
+        # Hold only the read-only heartbeat, never a user action. Old clients
+        # still get an immediate full snapshot. Wake on queue and grant changes.
+        if not isinstance(body.get("known"), dict):
+            return _json(self._state(key))
+        known = body["known"]
+        deadline = time.monotonic() + 7
+        while True:
+            self.expire()
+            if self.identify(token) != key:
+                return _json({"check": ""})
+            state = self._state(key)
+            versions = {k:_revision(state[k]) for k in ("models", "jobs")}
+            versions["access"] = self.devices[key].get("revision", 0)
+            events = self._events(key, body) if "since" in body else None
+            remaining = deadline - time.monotonic()
+            if (versions != known or body.get("watch") is not True or remaining <= 0
+                    or events and events["events"]
+                    or not self.runner or self.waiters.get(key, 0) >= 2):
+                for field in ("models", "jobs"):
+                    if known.get(field) == versions[field]:
+                        del state[field]
+                if events:
+                    state["alerts"] = events
+                return _json(dict(state, versions=versions))
+            self.waiters[key] = self.waiters.get(key, 0) + 1
+            try:
+                await asyncio.wait_for(self.updates.wait(), timeout=remaining)
+            except asyncio.TimeoutError:
+                deadline = 0
+            finally:
+                self.waiters[key] -= 1
+                if not self.waiters[key]:
+                    self.waiters.pop(key)
 
     async def phone(self, request):
         body = await _payload(request)
@@ -953,14 +1154,7 @@ class Remote:
         if op == "events":
             return self.read_events(key, body)
         if op == "state":
-            device = self.devices[key]
-            jobs = [dict(id=ticket, kind=j["kind"], model=j["model"], time=j["time"],
-                         status=j["status"], progress=j.get("progress", 0), ready=bool(j.get("file")),
-                         canCopy=not self.busy and (j["kind"] == "image" or
-                                  j.get("file",{}).get("filename","").lower().endswith(".mp4")))
-                    for ticket,j in reversed(list(device["jobs"].items()))]
-            return _json(dict(paired=True, name=device["name"], jobs=jobs, models=self.models,
-                              workspace=device.get("workspace") is True))
+            return await self._state_update(key, token, body)
         if op == "library":
             return await self.library(key, body)
         if op == "attach":
@@ -1014,6 +1208,35 @@ class Remote:
                 _require((info.st_size, info.st_mtime_ns) == (record["size"], record["stamp"]), web.HTTPNotFound)
         except OSError:
             raise web.HTTPNotFound() from None
+        if "preview" in request.query:
+            _require(request.method == "GET" and list(request.query.items()) == [("preview","1")]
+                     and record["kind"] in ("image","video"))
+            # Bound concurrent decoding separately from the user's downloads.
+            # Never persist a thumbnail or send the source if previewing fails.
+            async with self.preview_lock:
+                def check_access():
+                    self.expire()
+                    _require(owner == self.identify(request.cookies.get(COOKIE)), web.HTTPForbidden)
+                    if shared:
+                        self.workspace(owner)
+                        _require(self.shared.get(owner, {}).get(ticket) == record, web.HTTPForbidden)
+                    else:
+                        _require(self.devices[owner]["jobs"].get(ticket) is record, web.HTTPForbidden)
+                check_access()
+                try:
+                    stamp = (record["size"], record["stamp"]) if shared else None
+                    if not stamp:
+                        current = file.stat()
+                        stamp = (current.st_size, current.st_mtime_ns)
+                    raw = await asyncio.to_thread(_thumbnail, file, record["kind"], stamp)
+                    check_access()
+                    current = _output(folder_paths.get_output_directory(), record["file"]).stat()
+                    _require(stamp == (current.st_size, current.st_mtime_ns), web.HTTPNotFound)
+                except web.HTTPException:
+                    raise
+                except Exception:
+                    raise web.HTTPUnsupportedMediaType() from None
+                return web.Response(body=raw, content_type="image/jpeg")
         if "small" in request.query:
             _require(request.method == "GET" and not self.busy and not self.copy_lock.locked(),
                      web.HTTPConflict)
@@ -1074,7 +1297,8 @@ class Remote:
                 except asyncio.TimeoutError:
                     pass
             _require(self.runner and self.owner == owner, web.HTTPConflict)
-            return dict(self.status(), commands=commands)
+            status = self.status()
+            return dict(status, commands=commands or self._commands())
         async with self.setup:
             if op == "stop":
                 self.settings["auto"] = False
@@ -1121,6 +1345,14 @@ class Remote:
 def register():
     from server import PromptServer
     remote = None
+
+    @PromptServer.instance.routes.post("/generation-studio/chat-output")
+    async def chat_output(request):
+        import folder_paths
+        _require(_local(request), web.HTTPForbidden)
+        ref = await _payload(request)
+        raw = await asyncio.to_thread(_read_chat_output, folder_paths.get_output_directory(), ref)
+        return web.Response(body=raw, headers={"Cache-Control": "no-store"})
 
     @PromptServer.instance.routes.post("/generation-studio/remote")
     async def control(request):

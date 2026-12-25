@@ -1,4 +1,4 @@
-import {hyperFlowName,mingImageName,creativeModelLabel} from './chat-intent.mjs?v=b0c26c8f04b4';
+import {hyperFlowName,mingImageName,creativeModelLabel} from './chat-intent.mjs?v=5e5c964d6614';
 
 // The fallback uses only user turns. Assistant replies, attachment names and
 // editor state can belong to an unrelated project.

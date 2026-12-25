@@ -18,6 +18,8 @@ export function mountPhoneControls(root,api){
     bell:'M18 10a6 6 0 0 0-12 0c0 6-3 6-3 7h18c0-1-3-1-3-7M10 21h4',
     eye:'M2 12q10-14 20 0-10 14-20 0M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0',
     edit:'M4 16 17 3l4 4L8 20H4zM14 6l4 4M13 20h8',
+    chat:'M4 4h16v13H9l-5 4zM8 9h8M8 13h5',add:'M5 12h14M12 5v14',
+    hide:'M3 3l18 18M9 5a11 11 0 0 1 13 7l-3 4M5 7l-3 5q4 7 10 7l4-1M9 10a3 3 0 0 0 5 5',
   };
   const el=(type,cls,text)=>{
     const e=document.createElement(type);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e;
@@ -85,6 +87,94 @@ export function mountPhoneControls(root,api){
     input.type='search';input.placeholder=title;input.maxLength=128;
     input.autocomplete='off';input.setAttribute('aria-label',title);
     box.append(icon('search'),input);return {box,input};
+  }
+  // Keep the media choices visible, including on the smallest phone.
+  function mediaFilter(change,video=true,audio=true){
+    const bar=el('div','sr-media-filter');
+    bar.setAttribute('role','group');bar.setAttribute('aria-label','Media');
+    for(const [key,label] of [['all','All'],['video','Videos'],['image','Images'],['audio','Audio']]){
+      if(key==='video'&&!video||key==='audio'&&!audio)continue;
+      const b=button(label,()=>{
+        if(b.getAttribute('aria-pressed')==='true')return;
+        for(const child of bar.children)child.setAttribute('aria-pressed',String(child===b));
+        change(key);
+      });
+      b.textContent=label;b.dataset.media=key;b.setAttribute('aria-pressed',String(key==='all'));
+      bar.append(b);
+    }
+    return bar;
+  }
+  // Keep generated originals on the PC. Only pass the opaque ID on Send.
+  // Other workspaces convert compatible files to generation inputs separately.
+  function chatReference(item){
+    if(!item.id||!item.size||item.size>96*1024*1024||
+       !/\.(?:png|jpe?g|webp|mp4|mov|webm|m4v|wav|flac|mp3|opus|ogg|m4a|aac)$/i.test(item.name))return;
+    return {libraryId:item.id,name:item.name,size:item.size,kind:item.kind};
+  }
+  function sendToChat(item,read,attachTo){
+    const file=chatReference(item);
+    if(!file)return api.notify('Chat supports media up to 96 MB.');
+    const body=panel('Send to Chat'),current=serial;
+    const summary=el('div','sr-to-chat');
+    const info=el('span');
+    info.append(el('strong','',file.name),el('small','','Attach as a draft. Send when ready.'));
+    summary.append(symbol(item.kind),info);
+    const {box,input}=search('Search chats');
+    const controls=el('div','sr-destination-search');
+    const toggle=button('Hidden conversations',()=>load(!hidden),'sr-folder-toggle');
+    controls.append(box,toggle);
+    const list=el('div','sr-choices sr-destinations'),note=el('p','sr-fine');
+    note.setAttribute('role','status');
+    const create=option('add','New chat','',()=>select(''));
+    create.classList.add('sr-start-chat');
+    body.append(summary,controls,create,note,list);
+    let version=0,hidden=false,threads=[],empty,opening=false;
+    const live=id=>current===serial&&id===version&&sheet.open&&api.workspace();
+    function status(text=''){note.textContent=text;note.hidden=!text}
+    function paint(){
+      list.replaceChildren();
+      const q=input.value.trim().toLowerCase();
+      for(const chat of threads){
+        if(!chat.title.toLowerCase().includes(q))continue;
+        list.append(option(hidden?'hide':'chat',chat.title,'',()=>select(chat.id)));
+      }
+      if(!list.childElementCount&&note.hidden)
+        list.append(el('p','sr-fine',q?'No matching chats.':hidden?'No hidden conversations.':'No conversations yet.'));
+    }
+    async function load(folder){
+      const id=++version;
+      hidden=folder;threads=[];empty=null;
+      input.value='';input.placeholder=hidden?'Search hidden chats':'Search chats';
+      input.setAttribute('aria-label',input.placeholder);
+      toggle.setAttribute('aria-label',hidden?'Back to chats':'Hidden conversations');
+      toggle.setAttribute('aria-pressed',String(hidden));
+      toggle.replaceChildren(icon(hidden?'back':'hide'));
+      create.hidden=hidden;create.disabled=true;
+      status(hidden?'Loading hidden conversations…':'Loading chats…');paint();
+      try{
+        const page=await read('',hidden);
+        if(!live(id))return;
+        empty=page;threads=page.threads;create.disabled=false;
+        status();paint();
+      }catch(e){if(live(id))status(e.message)}
+    }
+    async function select(thread){
+      if(opening||!live(version))return;
+      const id=++version;
+      opening=true;toggle.disabled=input.disabled=create.disabled=list.inert=true;
+      status('Opening chat…');
+      try{
+        const page=thread?await read(thread,hidden):empty;
+        if(!live(id))return;
+        attachTo(page,file);
+      }catch(e){
+        if(!live(id))return;
+        opening=false;toggle.disabled=input.disabled=create.disabled=list.inert=false;
+        status(e.message);
+      }
+    }
+    input.oninput=paint;
+    void load(false);
   }
   // A single picker design serves Create, Director, filters and analysis settings.
   const registered=new WeakMap();
@@ -203,6 +293,7 @@ export function mountPhoneControls(root,api){
       }
       function library(){
         const body=panel('PC Library',sources),current=serial;
+        const chat=picker.dataset.chat==='picker';
         const {box,input}=search('Search generated files');
         const bar=el('div','sr-line'),list=el('div','sr-choices'),footer=el('div','sr-sheet-buttons');
         let version=0,timer,offset=0,reveal=!api.privacy();
@@ -214,7 +305,10 @@ export function mountPhoneControls(root,api){
         },'sr-main');
         done.textContent='Attach';done.disabled=true;
         bar.append(counter,toggle);footer.append(done);
-        body.append(box,bar,note,list,paging);sheet.append(footer);
+        let filter=video||audio?'all':'image';
+        body.append(box);
+        if(video||audio)body.append(mediaFilter(kind=>{filter=kind;clearTimeout(timer);void load(0)},video,audio));
+        body.append(bar,note,list,paging);sheet.append(footer);
         let items=[];
         const live=()=>current===serial&&sheet.open&&active()&&api.workspace();
         function paint(){
@@ -222,25 +316,26 @@ export function mountPhoneControls(root,api){
           list.replaceChildren();
           for(const item of items){
             const size=(item.size/1048576).toFixed(1)+' MB';
-            const allowed=item.size>0&&item.size<=24*1024*1024&&(/\.(png|webp|jpe?g)$/i.test(item.name)||
+            const allowed=chat?!!chatReference(item):item.size>0&&item.size<=24*1024*1024&&(/\.(png|webp|jpe?g)$/i.test(item.name)||
               video&&/\.mp4$/i.test(item.name)||audio&&/\.wav$/i.test(item.name));
             const b=option(item.kind,item.name,size+(allowed?'':' · Download only'),()=>{
               if(chosen.has(item.id))chosen.delete(item.id);
               else if(chosen.size>=remaining()){note.textContent='Choose up to '+remaining()+' more.';return}
-              else chosen.set(item.id,{name:item.name,size:item.size,libraryId:item.id});
+              else chosen.set(item.id,chat?chatReference(item):{name:item.name,size:item.size,libraryId:item.id});
               note.textContent='';
               b.setAttribute('aria-pressed',String(chosen.has(item.id)));
               done.textContent=chosen.size?'Attach '+chosen.size:'Attach';done.disabled=!chosen.size;
             },chosen.has(item.id));
             b.disabled=!allowed;
             if(reveal&&['image','video'].includes(item.kind)&&allowed){
-              const thumb=el(item.kind==='image'?'img':'video');
-              if(item.kind==='image'){thumb.alt='';thumb.loading='lazy'}
+              const poster=api.thumbnail?.(item.id);
+              const thumb=el(poster||item.kind==='image'?'img':'video');
+              if(poster||item.kind==='image'){thumb.alt='';thumb.loading='lazy'}
               else{
                 thumb.playsInline=true;thumb.muted=true;thumb.preload='metadata';
                 thumb.onloadedmetadata=()=>{if(thumb.isConnected&&thumb.duration>.05)thumb.currentTime=.05};
               }
-              thumb.src='/result/'+encodeURIComponent(item.id);
+              thumb.src=poster||'/result/'+encodeURIComponent(item.id);
               b.firstElementChild.replaceWith(thumb);
             }
             list.append(b);
@@ -250,7 +345,7 @@ export function mountPhoneControls(root,api){
           const id=++version;offset=start;
           list.replaceChildren();paging.replaceChildren();note.textContent='';counter.textContent='Loading…';
           try{
-            const result=await api.library({offset,search:input.value.trim(),kind:video||audio?'all':'image',sort:'new'});
+            const result=await api.library({offset,search:input.value.trim(),kind:filter,sort:'new'});
             if(!live()||version!==id)return;
             items=result.items;counter.textContent=result.total+(result.total===1?' file':' files');paint();
             if(!items.length)note.textContent='No matching Studio files.';
@@ -361,18 +456,19 @@ export function mountPhoneControls(root,api){
       const version=previewVersion;
       const current=()=>version===previewVersion&&shown()&&!privacy()&&root.contains(el);
       if(local){
-        const media=node(kind==='image'?'img':kind);
+        const thumb=local.file.libraryId&&kind!=='audio'&&api.thumbnail?.(local.file.libraryId);
+        const media=node(thumb||kind==='image'?'img':kind);
         media.setAttribute('aria-hidden','true');
-        if(kind==='image')media.alt='';
+        if(thumb||kind==='image')media.alt='';
         else{
-          media.playsInline=true;media.preload='metadata';
+          media.playsInline=true;media.preload=local.file.libraryId&&kind==='audio'?'none':'metadata';
           if(kind==='video'){
             media.muted=true;
             media.onloadedmetadata=()=>{if(current()&&media.duration>.05)media.currentTime=.05};
           }else media.controls=true;
         }
         media.onerror=()=>{if(current()){media.remove();placeTip(rect)}};
-        media.src=local.file.libraryId?'/result/'+encodeURIComponent(local.file.libraryId):
+        media.src=local.file.libraryId?thumb||'/result/'+encodeURIComponent(local.file.libraryId):
           (tipUrl=URL.createObjectURL(local.file));
         tip.prepend(media);placeTip(rect);
       }else if(poster){
@@ -526,5 +622,5 @@ export function mountPhoneControls(root,api){
     }
     return {...view,update,remove,invalid:()=>prompt.getAttribute('aria-invalid')==='true'};
   }
-  return {close,attach,sync,icon,symbol,mentions,referenceField,confirm:confirmAction};
+  return {close,attach,sync,icon,symbol,mentions,referenceField,sendToChat,chatReference,mediaFilter,confirm:confirmAction};
 }

@@ -1,5 +1,6 @@
-import {cleanText} from './chat-format.mjs?v=a32b6a770710';
-import {namedModel,planRender} from './chat-render-settings.mjs?v=04af7d25379c';
+import {getType} from './reuse-media.mjs?v=83abf05ab2eb';
+import {cleanText} from './chat-format.mjs?v=6b8d10a9f40c';
+import {namedModel,planRender} from './chat-render-settings.mjs?v=e2093c9de3c6';
 
 // A projection of one requested folder only. Never serialize a session, model
 // descriptor, composer, raw file, user profile or an internal runtime error.
@@ -29,7 +30,7 @@ function draftFor(msg,request,models,text){
     draft.mode=plan.mode;
     if(safeId(plan.model))draft.model=plan.model;
     if(plan.parts)draft.parts=plan.parts.length;
-    draft.settings={ratio:plan.ratio,seconds:plan.totalSeconds||plan.seconds,audio:plan.audio,flashSteps:plan.flashSteps};
+    draft.settings={...plan.settings,ratio:plan.ratio,seconds:plan.totalSeconds||plan.seconds,audio:plan.audio,flashSteps:plan.flashSteps};
   }catch{
     // Keep the text usable when a model has since been removed. Require a
     // deliberate model choice instead of silently switching to another model.
@@ -75,6 +76,10 @@ export function remoteChatState({threads,hidden,selected,titleOf,summary,jobId,s
     const text=summary(msg);
     const record={role:msg.role,text:[text,msg.notice, msg.held&&remoteError(msg.held)].filter(Boolean).join('\n\n')};
     if(msg.incomplete)record.incomplete=true;
+    if(msg.role==='assistant'&&['director','phone','queue','library'].includes(msg.target)){
+      record.target=msg.target;
+      if(msg.target==='director'&&['project','selected','preview','export'].includes(msg.review))record.review=msg.review;
+    }
     const turn=turns?.get(msg)?.turn;
     if(turn)record.turn=turn;
     if(msg.files?.length)record.files=msg.files.slice(0,9).map(v=>label(v,140));
@@ -105,6 +110,19 @@ export async function phoneFiles(refs,labels=[]){
     throw Error('Attach up to nine images or eight mixed files per message.');
   const files=[];
   for(const ref of refs){
+    if(ref?.library===true){
+      if(!/^[\w-]{1,201}\.[a-z0-9]{2,5}$/i.test(ref.name)||!ref.type||getType(ref)!==ref.type||
+          !Number.isSafeInteger(ref.size)||ref.size<1||ref.size>96*1024*1024)throw Error('Choose a supported Library file up to 96 MB.');
+      const response=await fetch('/api/generation-studio/chat-output',{method:'POST',redirect:'error',cache:'no-store',
+        headers:{'Content-Type':'application/json','X-Studio-Remote':'1'},body:JSON.stringify(ref),signal:AbortSignal.timeout(30000)});
+      if(!response.ok)throw Error('Library file changed. Refresh Library and attach it again.');
+      const blob=await response.blob();
+      if(blob.size!==ref.size)throw Error('Incomplete Library file. Attach it again.');
+      const ext=ref.name.split('.').pop().toLowerCase();
+      const type=ref.type+'/'+({jpg:'jpeg',mov:'quicktime',mp3:'mpeg',opus:'ogg'}[ext]||ext);
+      files.push(new File([blob],ref.name,{type}));
+      continue;
+    }
     const match=/^phone-[0-9a-f]{32}\.(png|jpg|webp|mp4|wav)$/.exec(ref?.name);
     const type=match&&({mp4:'video',wav:'audio'})[match[1]]||'image';
     if(!match||ref.path!=='H3_Studio/'+ref.name||ref.type!==type)throw Error('Choose a Studio upload.');

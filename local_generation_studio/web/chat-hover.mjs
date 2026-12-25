@@ -1,4 +1,4 @@
-import {displayTags,normalizeMentions} from './graph.mjs?v=cd21934b8756';
+import {displayTags,normalizeMentions} from './graph.mjs?v=562bcdb91d61';
 
 const tags='.as-rich mark.matched-mention,.as-ok,#tags button,#referenceNames .nameRow>span,[data-preview-tag]';
 const normalized=node=>node.dataset.previewTag||normalizeMentions(node.textContent.trim());

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {phoneDraftPlan} from '../local_generation_studio/web/phone-draft.mjs';
 import {remoteChatState} from '../local_generation_studio/web/chat-remote.mjs';
 
 const mediaModels=[
@@ -44,4 +45,39 @@ test('phone review handles image edits, audio, sequences and unavailable models'
   assert.equal(draft('Use Pika H4','video').chooseModel,true);
   assert.equal(draft('Hello','image',{mode:'chat'}),undefined);
   assert.equal(draft('Write a prompt','image',{incomplete:true}),undefined);
+});
+
+const models=[
+  {kind:'image',id:'qwen',modes:['text','edit'],sizes:[1024,2048],editSizes:[512,2048]},
+  {kind:'image',id:'h3',modes:['text','edit'],sizes:[1024,2048,4096],editSizes:[512,4096]},
+  {kind:'video',id:'pika',modes:['text','frames','omni'],seconds:[5,10,15]},
+  {kind:'audio',id:'stable-audio-3',modes:['text'],seconds:[20,40]}
+];
+const refs=[{kind:'Image',tag:'@Image-1'},{type:'image/png',tag:'@Image-3'}];
+
+test('phone composer and saved phone draft ignore the Library source model',()=>{
+  const file={type:'image',tag:'@Image-1',name:'qwen-edit_00002_.png'};
+  const text='Generate a 10s video using Pika H3 with @Image-1 (qwen-edit_00002_.png)';
+  for(const draft of [phoneDraftPlan(text,[file],models),page(text,{kind:'video',refs:[file]}).messages.at(-1).draft]){
+    assert.equal(draft.model,'pika');
+    assert.equal(draft.mode,'omni');
+    assert.equal(draft.settings.seconds,10);
+    assert.equal(draft.chooseModel,undefined);
+  }
+});
+
+test('mobile composer draft uses the same settings and media routing as PC Chat',()=>{
+  const draft=phoneDraftPlan('Generate an image using MiniMax H3 Image in 16:9 at max resolution',[],models);
+  assert.equal(draft.model,'h3');
+  assert.equal(draft.settings.ratio,'16:9');
+  assert.equal(draft.settings.pixels,4096);
+  const edit=phoneDraftPlan('Edit these images with the best and fastest model',refs,models);
+  assert.equal(edit.mode,'edit');
+  assert.equal(edit.model,'h3');
+  const clip=phoneDraftPlan('Make a 15s Pika H3 video from @Image-1 as first frame and @Image-3 as last frame',refs,models);
+  assert.equal(clip.mode,'frames');
+  assert.equal(clip.settings.seconds,15);
+  assert.equal(phoneDraftPlan('Draft a 40s audio prompt for Stable Audio 3',[],models).settings.seconds,40);
+  assert.equal(phoneDraftPlan('Generate an image using model Unknown',[],models).chooseModel,true);
+  assert.deepEqual(phoneDraftPlan('Hi',[],models),{});
 });

@@ -1,17 +1,17 @@
-import {bindMedia} from './media-clipboard.mjs?v=1819adbc0954';
-import {installEditorTagHover} from './chat-hover.mjs?v=27aa5387e20c';
-import {mountSuite} from './suite.mjs?v=36f20dd4babc';
-import {resolveDraft,draftSettings} from './drafts.mjs?v=9823574c0cb0';
-import {restoreMedia,getType} from './reuse-media.mjs?v=b7d41e5e998e';
-import {syncMentionHighlights} from './mentions.mjs?v=88ad1ff3e3e9';
-import {editSize,editPresets,editRatios,editCapabilities,largeImage} from './edit-size.mjs?v=b179717573b6';
-import {models,names,modes,ratios,resolveAuto,frameCount,dimensions,steps,issue,guideMode,active,soundOut} from './graph.mjs?v=cd21934b8756';
-import {library,bridge} from './library.mjs?v=00b7712f7c17';
-import {el,btn,$,icon,check,error,toast,select,badge,ideas} from './ui.mjs?v=dbe7632316be';
-import {mediaTools} from './media.mjs?v=60e13005dfe1';
-import {historyPanel,label} from './history.mjs?v=a44dd37f6bd3';
-import {queue,view,storage,recentFiles} from './queue.mjs?v=76512db735fa';
-import {completionNotices} from './notifications.mjs?v=8e2c721a4897';
+import {bindMedia} from './media-clipboard.mjs?v=9db712bfc336';
+import {installEditorTagHover} from './chat-hover.mjs?v=fb7b3f0e037c';
+import {mountSuite} from './suite.mjs?v=47a13206f47f';
+import {resolveDraft,draftSettings} from './drafts.mjs?v=09d2d557515c';
+import {restoreMedia,getType} from './reuse-media.mjs?v=83abf05ab2eb';
+import {syncMentionHighlights} from './mentions.mjs?v=7d63b73dcb7e';
+import {editSize,imagePresets,editPresets,editRatios,editCapabilities,largeImage} from './edit-size.mjs?v=a4e79d0a022d';
+import {models,names,modes,ratios,resolveAuto,frameCount,dimensions,steps,issue,guideMode,active,soundOut} from './graph.mjs?v=562bcdb91d61';
+import {library,bridge} from './library.mjs?v=bc781ce13eb0';
+import {el,btn,$,icon,check,error,toast,select,badge,ideas} from './ui.mjs?v=f87a5839c03a';
+import {mediaTools} from './media.mjs?v=2d97dc665788';
+import {historyPanel,label} from './history.mjs?v=ec3d8cf2266d';
+import {queue,view,storage,recentFiles} from './queue.mjs?v=2b5e2371130f';
+import {completionNotices} from './notifications.mjs?v=438fae7d2158';
 
 const embedded=window.parent!==window;
 const fullscreen=$('fullscreen');
@@ -75,7 +75,7 @@ function adopt(data,initial){
 }
 function blankState(kind,mode,model){
   const hw=inventory.hw,compact=hw.device==='cpu'||!!hw.vram&&hw.vram<16*1073741824;
-  return {kind,mode,model,autoRatio:true,autoDuration:kind==='video',ratio:kind==='video'?'16:9':'1:1',seconds:5,draft:compact,
+  return {kind,mode,model,compact,autoResolution:true,autoRatio:true,autoDuration:kind==='video',ratio:kind==='video'?'16:9':'1:1',seconds:5,draft:compact,
     steps:mode==='omni'?25:50,pixels:compact?1024:2048,editResolution:0,random:true,seed:1,
     refs:[],guides:[],first:null,last:null,detail:false,prompt:'',denoise:0.65};
 }
@@ -151,6 +151,8 @@ function refresh(){
   media.show(s);settings();count();
   $('random').checked=s.random;$('seed').hidden=s.random;$('seed').value=s.seed;
 }
+const pixelLabel=n=>n===512?'512 px':n===1536?'1.5K':n/1024+'K';
+const autoSizeLabel=(video,auto)=>'Auto · '+(video?(auto.draft?'Draft':'Native'):pixelLabel(auto.pixels));
 function settings(){
   const area=$('settings'),advanced=$('extras'),video=s.kind==='video',h3=s.model==='h3';
   area.replaceChildren();advanced.replaceChildren();
@@ -163,7 +165,8 @@ function settings(){
     $('ratio').disabled=$('res').disabled=true;
     area.append(el('div','wide autoHint','This ComfyUI node sets its own output size.'));
   }else if(s.mode!=='edit'){
-    const auto=resolveAuto({...s,autoRatio:true,autoDuration:video});
+    const auto=resolveAuto({...s,autoRatio:true,autoDuration:video,autoResolution:true});
+    const sizeOption=['auto',autoSizeLabel(video,auto)];
     setting('Aspect ratio','ratio',[['auto','Auto · '+auto.ratio],...ratios.map(r=>[r,r])],s.autoRatio?'auto':s.ratio,
       v=>{s.autoRatio=v==='auto';if(!s.autoRatio)s.ratio=v},s.autoRatio?'spark':'aspect');
     $('ratio').title='Auto uses the prompt, then the first visual reference. Current suggestion from '+auto.ratioSource.toLowerCase()+'.';
@@ -171,19 +174,23 @@ function settings(){
       setting('Duration','duration',[['auto','Auto · '+auto.seconds+' s'],...s.profile.seconds.map(n=>[n,n+' second'+(n===1?'':'s')])],
         s.autoDuration?'auto':s.seconds,v=>{s.autoDuration=v==='auto';if(!s.autoDuration)s.seconds=+v},s.autoDuration?'spark':'clock');
       $('duration').title='Auto uses the prompt, then the longest reference clip. Current suggestion from '+auto.durationSource.toLowerCase()+'.';
-      setting('Resolution','res',[[0,'Native'],[1,'Draft']],+s.draft,v=>s.draft=!!+v,'image',!h3&&!s.profile.stepOptions);
+      setting('Resolution','res',[sizeOption,[0,'Native'],[1,'Draft']],s.autoResolution?'auto':+s.draft,
+        v=>{s.autoResolution=v==='auto';if(!s.autoResolution)s.draft=!!+v},s.autoResolution?'spark':'image',!h3&&!s.profile.stepOptions);
       if(s.model==='hyperflow')setting('Quality','quality',[[4,'Quick · 4'],[6,'Balanced · 6'],[8,'Fine · 8']],steps(s),v=>s.flashSteps=+v,'layers');
       if(h3)setting('Quality','quality',[[16,'Quick · 16'],[25,'Balanced · 25'],[50,'Fine · 50']],s.steps,v=>s.steps=+v,'layers');
     }else{
-      const sizes=s.profile.maxPixels===512?[512]:(h3?[1024,2048,3072,4096]:[1024,1536,2048]).filter(n=>n<=s.profile.maxPixels);
-      setting('Resolution','res',sizes.map(n=>[n,n===512?'512 px':n===1536?'1.5K':n/1024+'K']),s.pixels,v=>s.pixels=+v,'image');
+      const sizes=imagePresets(s.model,s.profile.maxPixels);
+      setting('Resolution','res',[sizeOption,...sizes.map(n=>[n,pixelLabel(n)])],s.autoResolution?'auto':s.pixels,
+        v=>{s.autoResolution=v==='auto';if(!s.autoResolution)s.pixels=+v},s.autoResolution?'spark':'image');
     }
+    $('res').title='Auto uses the requested resolution, limited to the available presets. Choose a preset to override the prompt.';
     const foot=el('div','formfoot');
     foot.append(el('span','',dimensions(s).join(' × ')),el('span','',video?frameCount(s)+' frames · '+s.profile.fps+' fps · '+(frameCount(s)/s.profile.fps).toFixed(2)+' s':'PNG'));area.append(foot);
-    if(s.autoRatio||s.autoDuration){
+    if(s.autoRatio||s.autoDuration||s.autoResolution){
       const hints=[];
       if(s.autoRatio)hints.push('Ratio · '+s.ratioSource);
       if(s.autoDuration)hints.push('Duration · '+s.durationSource);
+      if(s.autoResolution)hints.push('Resolution · '+s.resolutionSource);
       const hint=el('div','wide autoHint');
       hint.setAttribute('aria-live','polite');
       hint.append(icon('spark'),el('span','',hints.join('   /   ')));
@@ -203,7 +210,7 @@ function settings(){
 }
 function editSettings(area,setting){
   const size=editSize(s);
-  s.editRequested=size.requested;
+  s.editRequested=size.promptPixels;
   const custom=size.custom;
   const suggestion=size.suggestion==='source'?'Source':editRatios.includes(size.suggestion)?size.suggestion:'Prompt';
   const ratioMenu=[['auto','Auto · '+suggestion],['source','Match source'],...editRatios.map(r=>[r,r])];
@@ -283,7 +290,7 @@ function updateAuto(){
   if(s.mode==='text'&&s.profile.canSetCanvas===false)return;
   if(s.mode==='edit'){
     const size=editSize(s);
-    if(s.editSuggestion!==size.suggestion||s.editRequested!==size.requested){
+    if(s.editSuggestion!==size.suggestion||s.editRequested!==size.promptPixels){
       Object.assign(s,resolveAuto(s));
       settings();
     }
@@ -291,7 +298,8 @@ function updateAuto(){
   }
   const next=resolveAuto(s);
   // Keep the Auto choice current in the menu even when a manual value is selected.
-  const suggestion=resolveAuto({...s,autoRatio:true,autoDuration:s.kind==='video'});
+  const suggestion=resolveAuto({...s,autoRatio:true,autoDuration:s.kind==='video',autoResolution:true});
+  if(!s.autoResolution)$('res').options[0].text=autoSizeLabel(s.kind==='video',suggestion);
   if(!s.autoRatio)$('ratio').options[0].text='Auto · '+suggestion.ratio;
   if(s.kind==='video'&&!s.autoDuration)$('duration').options[0].text='Auto · '+suggestion.seconds+' s';
   const timeline=next.seconds!==s.seconds&&guideMode(s);
@@ -410,6 +418,7 @@ async function restoreDraft(recipe,signal,chatRefs){
   if(!s||!entry(kind,model)?.modes.includes(mode))return toast('Open Models to restore the original model and mode.');
   const key=kind+'-'+mode;
   const settings=draftSettings(recipe.settings);
+  if(settings.autoResolution==null&&(settings.pixels!=null||settings.draft!=null))settings.autoResolution=false;
   // Earlier workflows saved only the actual seed. Keep it fixed on recovery.
   if(settings.seed!=null&&settings.random==null)settings.random=false;
   const next={...blankState(kind,mode,model),...settings,...restored,prompt};
@@ -470,7 +479,7 @@ function resultActions(r){
   a.hidden=false;a.replaceChildren(info);
   const dl=el('a');dl.href=view(r.file);dl.download=r.file.filename;dl.append(icon('download'),document.createTextNode('Download'));
   if(!concealed&&r.kind==='image')a.append(btn('Edit',()=>reuse(r,'image'),'','image'),btn('Animate',()=>reuse(r,'video'),'','video'));
-  a.append(dl);
+  a.append(btn('Send to Chat',()=>suite.sendToChat(r),'sendToChat','chat'),dl);
   function showSeed(seed){
     if(seed==null)return;
     info.textContent=label(r)+' · Seed '+seed;
@@ -538,6 +547,9 @@ function setVisibility(master,hide,{save=true,focus=false,shield=false}={}){
   if(focus)(concealed?$('viewer'):$('hideResult')).focus({preventScroll:true});
 }
 function showResult(record,masked=false,generated=false){
+  if(record.kind==='audio'){
+    suite.open('audio');suite.audioResult(record,true);return;
+  }
   selectedResult=record;
   if(privacy||masked)concealed=true;
   const mediaElement=paint();
@@ -545,12 +557,12 @@ function showResult(record,masked=false,generated=false){
   return mediaElement;
 }
 function generated(record,intermediate=false){
-  if(intermediate){
-    if(record.kind==='audio')suite.audioResult(record);
-    else history.update('recent',record,true);
+  if(record.kind==='audio'){
+    suite.audioResult(record);history.update('recent',record);
+    if(!intermediate)return notices.complete(record,null,false);
     return;
   }
-  if(record.kind==='audio'){suite.audioResult(record);return notices.complete(record,null,false)}
+  if(intermediate){history.update('recent',record,true);return}
   const mediaElement=showResult(record,false,true);
   // Chat has its own privacy control. Keep a separately hidden editor covered.
   if(!privacy&&!mediaElement&&record.sourceId?.startsWith('chat:')){
@@ -562,7 +574,7 @@ function generated(record,intermediate=false){
 }
 function openCompletion(record,wasHidden){
   for(const dialog of document.querySelectorAll('dialog[open]'))dialog.close();
-  if(record.kind==='audio'){suite.open('audio');suite.audioResult(record);return}
+  if(record.kind==='audio'){suite.open('audio');suite.audioResult(record,true);return}
   suite.open('creator');
   if(wasHidden||privacy||concealed){
     concealed=true;

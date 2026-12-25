@@ -31,6 +31,7 @@ async function main(){
       const chats=[{id:'other',title:'Sound sketch'},{id:'existing',title:'Desktop conversation'}];
       let model='one',busy=false;
       const threads={existing:[{role:'assistant',text:'**Hello** <img src="https://outside.invalid">',files:['portrait.png'],jobIds:['j']}]};
+      window.unrelatedReply=()=>threads.existing.push({role:'assistant',text:'A separate topic.'});
       const {mountPhoneControls}=await import('/phone-controls.mjs');
       window.chat=mountPhoneChat(document.querySelector('section'),{
         mentions:mountPhoneControls(document.body,{}).mentions,
@@ -53,6 +54,10 @@ async function main(){
           if(thread&&!target)throw Error('Chat unavailable');
           if(window.delayFolder&&data.action==='state'&&hidden&&!thread)
             await new Promise(resolve=>{window.releaseFolder=resolve});
+          if(window.holdPoll&&data.action==='state'&&thread==='existing'){
+            window.holdPoll=false;
+            await new Promise(resolve=>{window.resumePoll=resolve});
+          }
           if(data.action==='send'){
             if(data.text==='Reject')throw Error('Test rejection');
             if(!thread)chats.push({id:'new',title:'New'});
@@ -74,12 +79,19 @@ async function main(){
             threads[thread].push({role:'assistant',text:'Done!',turn:'turn-one',
               draft:{kind:'video',mode:'omni',model:'pika',prompt:'Pan from @Image-3 toward @Video-1'}});
           }
-          return {thread,busy,stage:'Writing the video prompt…',hidden,threads:chats.filter(c=>!!c.hidden===hidden).map(c=>({...c})),
+          const result={thread,busy,stage:'Writing the video prompt…',hidden,threads:chats.filter(c=>!!c.hidden===hidden).map(c=>({...c})),
             messages:[...(threads[thread]||[])],tags:thread?['@Image-1']:[],reservedTags:thread?['@Image-1','@Image-2']:[],
             model,modelName:model,models:[{id:'one',name:'One',size:3221225472},{id:'two',name:'Two',vision:true,audio:true}],visual:true,audioModes:['off','levels']};
+          if(window.pollJob&&thread==='existing'){
+            result.messages.push({role:'assistant',text:'In queue',outputs:[{status:'queued'}]});
+            window.pollJob=false;window.holdPoll=true;
+          }
+          return result;
         },
         notify(value){window.notice=value},library(){window.opened=true},privacy:()=>window.privacy,
         models:()=>[{kind:'video',id:'pika',name:'Pika H3 Flex',modes:['omni','text']}],
+        currentDraft:()=>({kind:'image',prompt:'Unrelated Create draft'}),
+        draftPlan:(text,refs)=>{window.planned={text,count:refs.length};return {kind:'video',mode:'text',model:'pika'}},
         openDraft(recipe){window.applied={prompt:recipe.prompt,files:recipe.files.map(f=>f.name)}},
         async upload(file){uploads.push(file.name);return 'ref'+uploads.length}
       });
@@ -119,6 +131,10 @@ async function main(){
     assert.equal(await field('prompt').inputValue(),'');
     assert.equal(await field('search').isVisible(),false);
     assert.equal(await field('model').isVisible(),false);
+    await field('draft').click();
+    assert.equal(await field('draft-text').inputValue(),'');
+    assert.equal(await field('apply-draft').isDisabled(),true);
+    await field('close-draft').click();
     await fit();
     await starter.click();
     assert.ok((await field('prompt').inputValue()).trim().length>0);
@@ -198,7 +214,22 @@ async function main(){
     });
     assert.equal(await page.evaluate(()=>calls.filter(c=>c.action==='send').length),1);
     await field('close-draft').click();
+    await page.evaluate(()=>{window.unrelatedReply();return chat.refresh()});
+    await field('draft').click();
+    assert.equal(await field('draft-text').inputValue(),'');
+    await field('close-draft').click();
+    await field('prompt').fill('My current video using Pika');
+    await field('draft').click();
+    assert.equal(await field('draft-text').inputValue(),'My current video using Pika');
+    assert.equal(await field('draft-model').inputValue(),'pika');
+    assert.deepEqual(await page.evaluate(()=>window.planned),{text:'My current video using Pika',count:0});
+    await field('close-draft').click();
+    await field('prompt').fill('');
+    await page.evaluate(()=>{window.pollJob=true;return chat.refresh()});
+    await page.waitForFunction(()=>!!window.resumePoll,null,{timeout:8000});
+    assert.equal(await field('new').isEnabled(),true);
     await field('new').click();
+    await page.evaluate(()=>window.resumePoll());
     assert.equal(await field('prompt').inputValue(),'My unsent draft');
     await field('prompt').fill('Reject');
     await field('send').click();

@@ -1,5 +1,7 @@
-import {bindMedia} from './media-clipboard.mjs?v=1819adbc0954';
-import {resolveDraft} from './drafts.mjs?v=9823574c0cb0';
+import {bindMedia} from './media-clipboard.mjs?v=9db712bfc336';
+import {resolveDraft} from './drafts.mjs?v=09d2d557515c';
+
+import {promptSeconds} from './prompt-time.mjs?v=e80ba8feb02e';
 
 // Native ComfyUI Stable Audio templates, with the optional prompt rewriter off.
 // Keep model paths and executable nodes private to this module. Remote callers
@@ -58,6 +60,9 @@ function freshSeed(){
   const [a,b]=crypto.getRandomValues(new Uint32Array(2));
   return (a&0x1fffff)*0x100000000+b;
 }
+function autoAudioDuration(prompt,p){
+  return Math.min(p.limit,Math.max(p.min,Math.round(promptSeconds(prompt,p.min,p.limit)??10)));
+}
 export function prepareAudio(catalog,request){
   const p=catalog.find(item=>item.id===request?.model&&item.ready);
   if(!p)throw Error('Choose an installed audio model. Check setup and scan again.');
@@ -66,7 +71,8 @@ export function prepareAudio(catalog,request){
   const prompt=request.prompt;
   if(typeof prompt!=='string'||!prompt.trim()||prompt.length>maxPrompt)throw Error('Describe the sound in 1–'+maxPrompt+' characters.');
   const settings=request.settings||{};
-  const seconds=number(request.seconds??settings.seconds??10,p.min,p.limit,'Duration');
+  const length=request.seconds??settings.seconds??10;
+  const seconds=length==='auto'?autoAudioDuration(prompt,p):number(length,p.min,p.limit,'Duration');
   const format=request.format??settings.format??p.formats[0];
   if(!p.formats.includes(format))throw Error('Choose an available audio format.');
   const inputSeed=request.seed??settings.seed;
@@ -228,6 +234,7 @@ const layout=`
         <label>Duration (s)<input id="au-duration" type="number" step="1" min="1" value="10" required></label>
         <div><label for="au-format">Export</label><div class="select"><span id="au-codec">—</span><select id="au-format"></select><span data-symbol="down"></span></div></div>
       </div>
+      <label class="check"><input id="au-auto-duration" type="checkbox" checked>Auto duration from prompt</label>
       <div class="fine" id="au-limit"></div>
       <label class="check"><input id="au-random" type="checkbox" checked>New seed each time</label>
       <label id="au-fixed" hidden>Seed<input id="au-seed" type="number" min="0" step="1" value="0" required disabled></label>
@@ -254,6 +261,7 @@ const layout=`
         <button type="button" id="au-copy" data-symbol="copy" hidden>Copy prompt</button>
         <button type="button" id="au-reuse" data-symbol="history" hidden>Reuse</button>
         <button type="button" id="au-use-seed" data-symbol="sliders" hidden>Use seed</button>
+        <button type="button" id="au-chat" data-symbol="chat" hidden>Send to Chat</button>
         <a class="au-download" data-symbol="download" hidden>Download</a>
       </div>
     </section>
@@ -284,6 +292,11 @@ export function mountAudio(root,api){
     duration.disabled=format.disabled=random.disabled=!p?.ready;
     seed.disabled||=!p?.ready;
   }
+  const autoDuration=q('auto-duration');
+  function suggestDuration(){
+    const p=profile();
+    if(autoDuration.checked&&p?.ready)duration.value=autoAudioDuration(prompt.value,p);
+  }
   function showModel(){
     const p=profile();
     q('steps').hidden=!p;
@@ -310,6 +323,8 @@ export function mountAudio(root,api){
     format.replaceChildren(...p.formats.map(f=>new Option(f.toUpperCase(),f)));
     if(p.formats.includes(previous))format.value=previous;
     duration.min=p.min;duration.max=p.limit;
+    autoDuration.disabled=!p.ready;
+    suggestDuration();
     if(duration.valueAsNumber>p.limit)duration.value=p.limit;
     q('limit').textContent=p.ready?p.min+'–'+p.limit+' seconds · Actual length may vary slightly.':'';
     updateSettings();
@@ -333,7 +348,7 @@ export function mountAudio(root,api){
     return scanning;
   }
   function models(){
-    return catalog.filter(p=>p.ready).map(p=>({kind:'audio',id:p.id,name:p.name,modes:['text'],maxRefs:0,audio:true,
+    return catalog.filter(p=>p.ready).map(p=>({kind:'audio',id:p.id,name:p.name,stepCount:p.steps,modes:['text'],maxRefs:0,audio:true,
       seconds:Array.from({length:p.limit-p.min+1},(_,i)=>i+p.min),formats:[...p.formats]}));
   }
   function getDraft(){
@@ -346,7 +361,7 @@ export function mountAudio(root,api){
   }
   function applyPrompt(text){
     if(typeof text!=='string'||text.length>maxPrompt)throw Error('Audio prompts can contain up to '+maxPrompt+' characters.');
-    prompt.value=text;prompt.focus();
+    prompt.value=text;suggestDuration();prompt.focus();
   }
   function useSeed(value){
     random.checked=false;seed.value=value;updateSettings();
@@ -360,7 +375,8 @@ export function mountAudio(root,api){
       api.toast('Review the saved prompt before using it.');return false;
     }
     model.value=p.id;showModel();
-    duration.value=saved.seconds??10;
+    autoDuration.checked=saved.seconds==null||saved.seconds==='auto'||saved.autoDuration===true;
+    duration.value=autoDuration.checked?10:saved.seconds;
     if(p.formats.includes(saved.format))format.value=saved.format;
     seed.value=saved.seed??0;random.checked=saved.random??(saved.seed==null);updateSettings();
     applyPrompt(recipe.prompt);
@@ -411,6 +427,8 @@ export function mountAudio(root,api){
     q('title').textContent=record?.modelName||record?.file.filename||'Listen here';
     q('info').textContent=record?(record.modelName?record.file.filename:'Local audio file'):'Choose a clip from your Library or generate one. Playback starts when you press Play.';
     q('copy').hidden=q('reuse').hidden=q('use-seed').hidden=true;
+    q('chat').hidden=!record||!api.sendToChat;
+    q('chat').onclick=record?()=>api.sendToChat(record):null;
     q('prompt-saved').hidden=!record;
     q('text').textContent=record?'Looking for the saved prompt…':'';
     renderLibrary();
@@ -454,11 +472,11 @@ export function mountAudio(root,api){
     if(selected&&items&&(!current||current.id!==selected.id||current.modified>stamp(selected)+5000))select(null);
     else renderLibrary();
   }
-  function result(record){
+  function result(record,open=false){
     if(record?.kind!=='audio'||!validFile(record.file))return;
     ++revision;q('reload').disabled=false;
     records=[record,...records.filter(r=>r.file.filename!==record.file.filename)];
-    if(root.hidden||!player.paused)renderLibrary();
+    if(!open&&(root.hidden||!player.paused))renderLibrary();
     else select(record);
   }
   function loadModels(){return catalog.length?null:scan()}
@@ -469,6 +487,9 @@ export function mountAudio(root,api){
   }
   seed.max=maxSeed;
   model.onchange=showModel;format.onchange=random.onchange=updateSettings;
+  autoDuration.onchange=suggestDuration;
+  prompt.oninput=suggestDuration;
+  duration.oninput=()=>{autoDuration.checked=false};
   q('scan').onclick=scan;q('reload').onclick=library;
   q('more').onclick=()=>{limit+=20;renderLibrary()};
   q('queue').onclick=()=>api.openQueue();

@@ -30,6 +30,10 @@ These files use local app storage (IndexedDB). They count toward your storage qu
 
 Try “Make a 10-second video of a ferry using HyperFlow H3 Flash with 6 steps” or “Draft a poster in Ming Image 0.2 Design using @Image-1.” You can also use “H3 Flash” and “Ming Image.” HyperFlow accepts up to nine stills for Omni or a first frame and optional last frame. Ming edits accept up to eight pictures including the source. A draft stays in review until you ask to generate.
 
+Use **Draft** above Chat to check your unsent message or the latest prompt. To revisit an earlier answer, open the draft on that reply. “Generate an image using MiniMax H3 Image, 16:9 at max resolution” asks Studio to queue a job. “Draft a 16:9 image prompt, don’t generate it” leaves the queue alone. Studio holds incomplete answers and requests with missing required inputs.
+
+When you ask for speed or quality, Studio compares compatible models using supported canvas sizes and estimated sampling steps. These estimates do not measure render time or visual quality on your computer. Name a model to choose it directly.
+
 Name the model and duration in your request. For example, “Draft a 12-second video prompt for Pika H3” opens a draft with Pika H3 selected even if the editor was using MiniMax. Ask for a draft of a longer sequence to review it in Director before rendering.
 
 “Make a 31-second video of a train using Pika H3” queues three clips of 15, 11 and 5 seconds. A 170-second request on a 150-second audio model queues two sections of 150 and 20 seconds. Studio supports up to 120 parts per request. Chat shows each result separately. Use Director to check continuity, pause the sequence or export the assembled project.

@@ -1,4 +1,4 @@
-import {detectIntent,withoutSourcePrefix,hyperFlowName,isMingRequest} from './chat-intent.mjs?v=b0c26c8f04b4';
+import {detectIntent,withoutSourcePrefix,hyperFlowName,isMingRequest,modelAlternatives} from './chat-intent.mjs?v=5e5c964d6614';
 
 // The same checks protect a new reply and a saved draft being released later.
 export function unclearReply(content){
@@ -10,22 +10,48 @@ export function unclearReply(content){
 // Hold and review instructions take priority, even at the end of a longer brief.
 const hold=/\b(?:hold|wait|pause|stop|cancel|later|before|until|unless|if|maybe|review|preview|approve|approval|confirm|confirmation|permission|ask (?:me|questions|first|for)|clarify|discuss first|show (?:it|me|them|the result) first|let me (?:see|check|read)|check with me|(?:check|see|read) (?:it )?first|on my (?:command|signal)|after i|only after|hold off|but first|not yet|show (?:me )?(?:a |the )?(?:draft|prompt|plan)|not|never|don'?t|can'?t|no (?:need|renders?|rendering|generation|generating|automation|auto)|without (?:render|generat|creat)\w*|jangan|belum|tidak|nggak|ngga|gak|ga usah|tunggu|tahan|batal|nanti|sebelum|sampai|kalau|jika|mungkin|dulu|persetujuan|konfirmasi|izin)\b/;
 const guidance=/\b(?:help|assist(?:ance)?|guidance|plan(?:ning)?|outline|brainstorm(?:ing)?|explore|discuss|suggest(?:ions?)?|advi[cs]e|recommend|tips|guidelines?|proofread|rework|rethink|polish|improv(?:e|ing)|refin(?:e|ing|ements?)|rewrit(?:e|ing)|revis(?:e|ing|ions?)|feedback|advice|evaluate|critique|optimi[sz]e|draft(?:ing)?|bantu(?:an)?|rencana(?:kan)?|perbaiki|sempurnakan|revisi|bahas|sarankan)\b/;
-const discuss=/\b(?:wording|phrase|sentence|translation|generation|workflows?|recommendations?|comparison|analysis|descriptions?|summar(?:y|ies)|answers?|penjelasan|ringkasan)\b/;
+const discuss=/\b(?:wording|phrase|sentence|translation|generation(?! model\b)|workflows?|recommendations?|comparison|analysis|descriptions?|summar(?:y|ies)|answers?|penjelasan|ringkasan)\b/;
 const writing=/\b(?:drafts?|prompts?|proposals?|ideas?|plans?|lists?|examples?|instructions?|tips?|advice|suggestions?|tutorials?|guide|explain|how to|concepts?|scripts?|stories|story|story\s?boards?|shot lists?|scenarios?|screenplay|lyrics|captions?|text only|draf|konsep|contoh|saran|ide|cara|panduan|cerita|naskah|skenario|lirik)\b/;
 const command=/^(?:generate|render|create|make|edit|produce|draw|paint|illustrate|sketch|animate|turn|convert|buat(?:kan|in)?|bikin(?:kan|in)?|gambarkan|animasikan|ubah|jadikan)\b/;
 const repeat=/^(?:generate|render|(?:generate|render|create|make|produce|buat(?:kan|in)?|bikin(?:kan|in)?) (?:it|this|that|ini|itu|tadi|yang tadi|sekarang|now))$/;
 const runDraft=/^(?:generate (?:this|that)|render (?:this|that|the|your)) (?:prompt|draft)$/;
 const polite=/^(?:please|kindly|tolong|silakan|langsung|now|sekarang)[ ,]+/;
 const addressed=/^(?:(?:can|could|would|will) (?:you|u)|(?:bisa|boleh)(?:kah)?(?: kamu)?) /;
-const questionDetail=/\b(?:please|kindly|tolong|me|now|sekarang|of|showing|featuring|about|from|with (?:this|these|my|the attached)|using|pakai|tentang|dari|berupa|dengan|pika|qwen|mini ?max|stable audio|\d+[ -]?(?:s|secs?|seconds?|detik|mins?|minutes?|menit))\b|@(image|audio|video)[_-]?\d+\b|(?:generate|make|render|create) (?:it|this|that)\s*[?？]$/;
+const questionDetail=/\b(?:please|kindly|tolong|me|now|sekarang|of|showing|featuring|about|from|with (?:this|these|my|the attached)|using|(?:max(?:imum)?|min(?:imum)?|highest|lowest) (?:resolution|duration)|pakai|tentang|dari|berupa|dengan|pika|qwen|mini ?max|stable audio|(?:first|last) frame|omni|(?:edit|animate) (?:this|these|my|the attached)|\d+[ -]?(?:s|secs?|seconds?|detik|mins?|minutes?|menit))\b|@(image|audio|video)[_-]?\d+\b|(?:generate|make|render|create) (?:it|this|that)\s*[?？]$/;
 const setting=/\b(?:pika|mini ?max|qwen|stable audio|omni|(?:first|last) frame|reference|attached|\d+[ -]?(?:s|secs?|seconds?|detik|mins?|minutes?|menit))\b|@(image|audio|video)[_-]?\d+\b|\b\d{1,2}:\d{1,2}\b/;
+
+const normalize=text=>text.trim().toLowerCase().replace(/[’‘]/g,"'").replace(/\s+/g,' ');
+
+// Director has valid "review" and "preview" actions. Block those words
+// only for media generation unless they explicitly ask to review first.
+export function holdsAction(question){
+  if(typeof question!=='string')return false;
+  const raw=normalize(question);
+  return hold.test(raw.replace(/\b(?:review|preview)\b/g,''))||
+    /\b(?:(?:review|preview|draft) (?:it )?(?:only|first)|(?:only|just|first) (?:a )?(?:draft|preview|review)|no (?:auto[ -]?)?(?:action|submit|submission|queue|run|job|export|connection|pairing|creating|making)|without (?:running|sending|submitting|queuing|queueing|connecting|pairing)|don t|do nt|skip (?:the )?(?:render|generation|queue)|janganlah)\b/.test(raw);
+}
+
+// Leave anything describing a specific subject or action out of the
+// open-ended retry path. A model, shape and size alone are not a subject.
+export function isOpenRenderRequest(question){
+  if(typeof question!=='string'||!question.trim()||holdsAction(question))return false;
+  const brief=requestBody(normalize(question));
+  if(!command.test(withoutSourcePrefix(brief))||writing.test(brief))return false;
+  return !brief.replace(/@(?:image|video|audio)[_-]?\d+\b/g,' ')
+    .replace(/\b(?:mini[ -]?max|pika|h[ -]?3|flex|hyper[ -]?flow|flash|qwen|turbo|ming|design|stable|medium|base|open)\b/g,' ')
+    .replace(/\b(?:generate|render|create|make|edit|produce|animate|buat(?:kan|in)?|bikin(?:kan|in)?|animasikan|tolong|please|a|an|the|me|you|my|this|these|those|it|your|and|or|of|for|at|by|on|in|with|without|via|use|using|from|now|any|available|installed|supported|default|local|best|quality|fast|fastest|quickest|balanced|highest|max(?:imum)?|high|full|min(?:imum)?|lowest|smallest|to|as|duration|generation|length|longest|shortest|native|possible|resolution|size|aspect|ratio|res|model|steps?|px|pixels?|seconds?|secs?|minutes?|mins?|s|m|text|mode|omni|first|last|frames?|attached|attachments?|references?|vertical|horizontal|widescreen|square|images?|photos?|pictures?|videos?|clips?|films?|audio|sounds?|effects?|sfx|soundscape|gambar|foto|suara|dengan|dan|pakai|gunakan|dari|ini|terbaik|tercepat|resolusi|maksimal|detik)\b/g,' ')
+    .replace(/\b\d+(?:\.\d+)?(?:px|k|s|secs?|seconds?|m|mins?|minutes?|detik)?\b/g,' ')
+    .replace(/[\s.,:;=!?/()_-]/g,'');
+}
 
 function requestBody(raw){
   const start=raw.replace(/^(?:hi+|hey+|hello+|hai|halo|ok(?:ay)?|yes|sure|ya|oke|baik)\b[!.,\s]*/,'').replace(polite,'');
   // "Can you generate a video?" asks about capability. A polite, specific
   // request such as "Could you make a video of a fox?" is actionable.
+  const options=/[?？]/.test(raw)?modelAlternatives(raw):[];
+  const question=options.length?raw.slice(0,options[0].index)+raw.slice(options.at(-1).index):raw;
   if(/[?？]/.test(raw)&&(!addressed.test(start)||!(questionDetail.test(raw)||hyperFlowName.test(raw)||isMingRequest(raw))||
-    !/^[^?？]+[?？]$/.test(raw)||/\b(?:possible|capable|able to|instead|or|what|when|how|why|whether|support|on (?:my|this) (?:pc|device|machine|computer|system)|(?:more|longer|less|shorter) than|any (?:length|duration|resolution|size)|maximum|limits?|bisa tidak|atau)\b/.test(raw)))return '';
+    !/^[^?？]+[?？]$/.test(raw)||/\b(?:possible|capable|able to|instead|or|what|when|how|why|whether|support|on (?:my|this) (?:pc|device|machine|computer|system)|(?:more|longer|less|shorter) than|any (?:length|duration|resolution|size)|maximum(?! (?:resolution|quality))|limits?|bisa tidak|atau)\b/.test(question)))return '';
   const body=start.replace(addressed,'')
     .replace(/^(?:i (?:want|need) you to|i(?:'d| would) like you to|go ahead(?: and)?)[ ,]+/,'')
     .replace(polite,'').replace(/[.!?,？ ]+$/,'');
@@ -56,12 +82,12 @@ function followup(history,kind,changed=false){
   return {kind:intent.kind,reuse:false,followup:true};
 }
 
-export function renderIntent(question,{history=[]}={}){
+export function renderIntent(question,{history=[],items=[]}={}){
   if(typeof question!=='string')return null;
   // Negated draft alternatives still request the actual asset.
-  const raw=question.trim().toLowerCase().replace(/’/g,"'").replace(/\s+/g,' ')
+  const raw=normalize(question)
     .replace(/\b(?:not (?:just |only )?(?:an? |the )?|no )(?:prompts?|drafts?)\b(?=\s*(?:[,.!]|$))/g,'').trim();
-  if(hold.test(raw))return null;
+  if(hold.test(raw)||holdsAction(raw))return null;
   const commandText=requestBody(raw),text=withoutSourcePrefix(commandText);
   // Some users give the brief first, then explicitly ask to run it. Require
   // a self-contained media brief here, never a quotation or a discussion.
@@ -101,11 +127,14 @@ export function renderIntent(question,{history=[]}={}){
      /^(?:make|create) it .+ (?:and |then )(?:generate|render)(?: it)?$/.test(text))
     return followup(history,null,true);
   const body=text.replace(/@(image|audio|video)[_-]?\d+\b/g,'reference');
+  if(/^edit (?:this|these|those|them|it|(?:my |the )?(?:attached )?(?:files?|references?))\b/.test(body)&&
+     !/\b(?:video|audio|into|to an?)\b/.test(body)&&items.length&&items.every(f=>f.type==='image'))
+    return {kind:'image',reuse:false};
   if(/^(?:turn|convert|ubah|make (?:it|them|sure)|buat (?:ini|itu))\b/.test(body)&&
      !/\b(?:into|to an?|as an?|menjadi|jadi) /.test(body)&&!/^make it an? (?!bit )/.test(body))return null;
   // Reuse the ordinary language router for media vocabulary and multi-scene
   // detection. No history, editor or files are passed for this decision.
-  const intent=detectIntent(body);
+  const intent=detectIntent(text);
   if(intent.mode==='chat'&&!intent.kind&&body!==raw){
     // A leading model name may be the only medium hint for a timed brief.
     const full=detectIntent(raw);

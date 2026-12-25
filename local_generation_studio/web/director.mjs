@@ -1,9 +1,9 @@
-import {bindMedia} from './media-clipboard.mjs?v=1819adbc0954';
-import {displayTags} from './graph.mjs?v=cd21934b8756';
-import {getType,uploadedName} from './reuse-media.mjs?v=b7d41e5e998e';
-import {chatPoster} from './chat-media.mjs?v=b488ce24d02b';
-import {el,btn,check} from './ui.mjs?v=dbe7632316be';
-import {pieces,recipeFor,editList,runningTime,dependsOn,priorShot,needsFrame} from './storyboard.mjs?v=45d52c333195';
+import {bindMedia} from './media-clipboard.mjs?v=9db712bfc336';
+import {displayTags} from './graph.mjs?v=562bcdb91d61';
+import {getType,uploadedName} from './reuse-media.mjs?v=83abf05ab2eb';
+import {chatPoster} from './chat-media.mjs?v=663cef651afd';
+import {el,btn,check} from './ui.mjs?v=f87a5839c03a';
+import {pieces,recipeFor,editList,runningTime,dependsOn,priorShot,needsFrame} from './storyboard.mjs?v=ce0411023374';
 
 const id=()=>crypto.randomUUID(),key='studio1:director-v1';
 const newProject=()=>({id:id(),title:'Untitled film',brief:'',continuity:'',scenes:[],ratio:'16:9'});

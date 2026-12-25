@@ -61,6 +61,29 @@ test('direct commands, revisions and discussion requests stay distinct with name
   assert.equal(title('Ming-Image-0.2-Design: draw an image of a train'),'Train · Image');
 });
 
+test('a choice of models submits one compatible plan in brief order, with the selected Library frame',()=>{
+  const question='make a video from this frame @Image-3 using pika or hyperflow at 16:9 and 15s duration of this scene';
+  const items=[refs[2]];
+  assert.deepEqual(renderIntent(question,{items}),{kind:'video',reuse:false});
+  assert.equal(renderIntent('Could you '+question+'?',{items}).kind,'video');
+  assert.equal(renderIntent(question+', just draft it',{items}),null);
+  assert.equal(renderIntent('Can you make a video or an image?',{items}),null);
+  assert.equal(namedModel(question,models),'pika');
+  assert.deepEqual(draft(question,{items,preferredModel:'hyperflow'}),{
+    kind:'video',mode:'frames',model:'pika',seconds:15,ratio:'16:9'});
+  assert.equal(draft(question,{items,models:[mini,hyperflow]}).model,'hyperflow');
+  assert.throws(()=>draft(question,{items,models:[mini]}),/unavailable/);
+  assert.equal(draft('Generate a video with HyperFlow H3 Flash or Pika H3 Flex',{items}).model,'hyperflow');
+  assert.equal(draft('Generate a video with HyperFlow or Pika',{items:[{type:'video'}]}).model,'pika');
+  assert.equal(draft('Generate a video with Pika or MiniMax H3 for 4s',{
+    models:[...models,{...mini,seconds:[4]}]}).model,'h3');
+  assert.equal(draft('Make a video with Pika, HyperFlow or MiniMax H3',{items}).model,'pika');
+  assert.equal(draft('Buat video pakai Pika atau HyperFlow',{items}).model,'pika');
+  assert.equal(draft('Make a video with Pika / HyperFlow',{items}).model,'pika');
+  assert.throws(()=>draft('Generate a video with Pika H3 and MiniMax H3 of red or blue water'),/one generation model/);
+  assert.throws(()=>draft('Make a video using Pika H3 or HyperFlow H4'),/match that model/);
+});
+
 test('HyperFlow uses images for Omni and requires a first frame in frames mode',()=>{
   const q='Generate a video with HyperFlow H3 Flash';
   assert.equal(draft(q).mode,'text');

@@ -1,5 +1,5 @@
-import {bindMedia} from './media-clipboard.mjs?v=1819adbc0954';
-import {el,btn} from './ui.mjs?v=dbe7632316be';
+import {bindMedia} from './media-clipboard.mjs?v=9db712bfc336';
+import {el,btn} from './ui.mjs?v=f87a5839c03a';
 
 // Keep only the output descriptor, never media bytes or a saved reveal flag.
 // A hidden visual must have no media element, source URL, or poster.

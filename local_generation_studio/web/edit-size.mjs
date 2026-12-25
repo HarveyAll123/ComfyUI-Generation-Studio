@@ -1,8 +1,14 @@
 export const ratios=['16:9','9:16','1:1','4:3','3:4','3:2','2:3','21:9'];
 export function promptRatio(text,choices=ratios){
-  for(const [,a,b] of text.matchAll(/\b(\d{1,2})\s*[:x×]\s*(\d{1,2})\b/gi)){
-    if(choices.includes(a+':'+b))return a+':'+b;
+  let explicit;
+  for(const match of text.matchAll(/\b(\d{1,2})\s*[:x×]\s*(\d{1,2})\b/gi)){
+    const ratio=match[1]+':'+match[2];
+    if(!choices.includes(ratio))continue;
+    // “Reframe 9:16 to 16:9” and “output 16:9 from 9:16” both ask for 16:9.
+    if(/\b(?:to|into|output|target|jadi|menjadi)(?: (?:a|an|aspect|ratio|format))*\s*[:=]?\s*$/i.test(text.slice(0,match.index)))return ratio;
+    explicit??=ratio;
   }
+  if(explicit)return explicit;
   // "A portrait in a mountainous landscape" describes content, not framing.
   if(/\bultra[- ]?wide\b/i.test(text))return '21:9';
   if(/(?:^|[,;.!?]\s*)square\b(?=\s*(?:$|[,;.!?]))|\bsquare[- ](?:format|aspect|orientation|composition|crop|frame|canvas|image|photo|video|clip|post|layout|ratio)\b|\b(?:format|ratio|orientation|crop)\s*[:=]?\s*square\b/i.test(text.trim()))return '1:1';
@@ -13,6 +19,29 @@ export function promptRatio(text,choices=ratios){
 }
 
 export const editRatios=[...ratios,'4:5','5:4','2:1','1:2'];
+export function imagePresets(model,max=model==='h3'?4096:2048){
+  return max===512?[512]:(model==='h3'?[1024,2048,3072,4096]:[1024,1536,2048]).filter(n=>n<=max);
+}
+// Return a pixel budget, not an arbitrary width. Select among the actual
+// presets so numeric requests cannot exceed what the workflow exposes.
+export function requestedResolution(text){
+  const level=text.match(/\b(max(?:imum)?|highest|largest|full|best|min(?:imum)?|lowest|smallest|low)(?:[ -](?:native|possible|available|supported|output|model)){0,2}[ -](?:resolution|res|size)\b|\b(?:resolution|res|size)\s*(?:[:=]|of|at|to)?\s*(?:the )?(max(?:imum)?|highest|largest|min(?:imum)?|lowest|smallest)\b|\bresolusi (maksimal|tertinggi|minimal|terendah)\b/i);
+  if(level)return /^(?:min|low|small|terendah)/i.test(level[1]||level[2]||level[3])?'min':'max';
+  const pair=text.match(/\b(\d{3,5})\s*[×x]\s*(\d{3,5})\b/i);
+  if(pair)return Math.sqrt(+pair[1]*+pair[2]);
+  const numeric=text.match(/\b(\d(?:\.\d+)?)\s*k\b|\b(\d{3,5})\s*(?:px|pixels?|p)\b|\b(?:resolution|resolusi|res|size)\s*(?:[:=]|of|at|to)?\s*(\d{3,5})\b/i);
+  if(numeric)return numeric[1]?+numeric[1]*1024:+(numeric[2]||numeric[3]);
+}
+export function supportedResolution(request,sizes){
+  if(!request||!sizes?.length)return;
+  if(request==='max')return Math.max(...sizes);
+  if(request==='min')return Math.min(...sizes);
+  return sizes.reduce((best,n)=>Math.abs(n-request)<Math.abs(best-request)?n:best);
+}
+export function videoDraft(request){
+  const size=supportedResolution(request,[480,768]);
+  return size==null?undefined:size===480;
+}
 // A missing framing node should never take away Qwen's native size presets.
 // Unrecognized editing recipes start with just their own default sizing.
 export function editCapabilities(s){
@@ -92,12 +121,14 @@ export function editSize(s){
   const suggestion=pair?pair.join(':'):hint||'source';
   const ratio=!caps.ratio?'source':s.autoRatio===false?s.ratio||'source':suggestion;
   const ratioSource=custom?'Custom':ratio==='source'?'Source image':s.autoRatio===false?'Manual':'Prompt';
-  const requested=pair&&!value?Math.sqrt(pair[0]*pair[1]):0;
+  const request=!value&&caps.resolution?requestedResolution(s.prompt||''):undefined;
+  const exact=pair&&typeof request==='number';
+  const requested=exact?request:supportedResolution(request,presets)||0;
   const unknown=s.profile?.canSetCanvas===false||s.profile?.canSetResolution===false||
     (!caps.resolution&&!checkpoint);
   const initial=unknown?[0,0]:nativeSize(s,w,h);
   const native=ratio==='source'&&!value&&!requested;
-  const needsScale=ming||(checkpoint&&!native)||(qwen&&(custom||ratio!=='source'||!!requested));
+  const needsScale=ming||(checkpoint&&!native)||(qwen&&(custom||ratio!=='source'||!!exact));
   const baseArea=Math.sqrt(initial[0]*initial[1])||s.pixels||Math.min(max,2048);
   const pixels=custom?0:value||requested||Math.min(max,Math.max(Math.min(1024,max),baseArea));
   let warning='',output=initial;
@@ -119,7 +150,7 @@ export function editSize(s){
       // budget. Only its first reference determines the sampling canvas.
       if(!r)output=[0,0];
       else if(qwen&&!needsScale)output=[Math.sqrt(pixels*pixels*r),Math.sqrt(pixels*pixels/r)].map(n=>nearest(n,32));
-      else if(requested&&s.autoRatio!==false)output=pair.map(n=>Math.round(n/32)*32);
+      else if(exact&&s.autoRatio!==false)output=pair.map(n=>Math.round(n/32)*32);
       else output=fit(r,pixels);
       if(ming&&r)output=mingCanvas(...output);
     }
@@ -142,8 +173,8 @@ export function editSize(s){
   }
   const high=width*height>2048**2*1.03;
   return {canvas:native&&!ming?[0,0]:output,output,native,ratio,ratioSource,suggestion,caps,unknown,
-    qwenResolution:qwen&&!needsScale?value:0,scaleSource:needsScale,cropped,
-    custom,high,warning,max,requested:!!requested};
+    qwenResolution:qwen&&!needsScale?value||requested:0,scaleSource:needsScale,cropped,
+    custom,high,warning,max,requested:!!requested,promptPixels:requested};
 }
 export function largeImage(s){
   return s.kind==='image'&&(s.mode==='edit'?editSize(s).high:s.pixels>2048);

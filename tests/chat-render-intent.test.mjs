@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import {strict as assert} from 'node:assert';
-import {renderIntent} from '../local_generation_studio/web/chat-render-intent.mjs';
+import {renderIntent,isOpenRenderRequest,holdsAction} from '../local_generation_studio/web/chat-render-intent.mjs';
 
 const prompt='A 15-second shot of the boy from @Image-1 and @Image-2.';
 const previous={role:'assistant',mode:'prompt',kind:'video',content:prompt};
@@ -22,6 +22,32 @@ test('automatic generation uses the requested output, including two Pika referen
   };
   for(const [kind,requests] of Object.entries(briefs))for(const q of requests)
     assert.deepEqual(renderIntent(q,context),{kind,reuse:false},q);
+});
+
+test('generation commands with settings and no subject can use a creative default',()=>{
+  for(const [kind,text] of [
+    ['image','generate an image using minimax h3 image, with ratio 16:9 ratio, at max resolution of the model'],
+    ['image','edit these images using the best and fastest image model with high quality'],
+    ['image','Edit these images with the best image generation model'],
+    ['image','Edit @Image-1'],['image','Edit these using the fastest model'],
+    ['video','Make a film using @Image-1 as the first frame at 4K'],
+    ['video','Generate 12s using Pika H3 Flex and Omni @Image-1'],
+    ['audio','Generate an audio at max duration using Stable Audio 3']
+  ]){
+    assert.deepEqual(renderIntent(text,context),{kind,reuse:false},text);
+    assert.equal(isOpenRenderRequest(text),true,text);
+  }
+  assert.equal(isOpenRenderRequest('Generate an image of a boat with the fastest model'),false);
+  assert.equal(isOpenRenderRequest('Create a video but wait for approval'),false);
+});
+
+test('holds also block non-render actions without blocking an explicit Director review',()=>{
+  for(const text of ['Connect my phone, but wait','Pair the phone, draft first',
+    'Plan a shot in Director but do not run it','Create an image, no auto-generation','Don’t generate audio, draft it.']){
+    assert.equal(holdsAction(text),true,text);
+    assert.equal(renderIntent(text,context),null,text);
+  }
+  assert.equal(holdsAction('Preview the next shot in Director'),false);
 });
 
 test('instructions to hold or review win over a generation request',()=>{
