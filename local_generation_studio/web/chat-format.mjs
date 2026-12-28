@@ -1,84 +1,90 @@
 // Format trusted structure only. Everything from a conversation stays text,
 // including HTML, file paths and URLs. No browser HTML parser or remote assets.
-import {chatRanges} from './chat-highlight.mjs?v=18cb0f201854';
+import {timingRequest} from './prompt-time.mjs?v=1cee71302fbf';
+import {followupBrief} from './chat-render-settings.mjs?v=1ef06aa3d42f';
+import {detectIntent,outputRequest,continuesDraft} from './chat-intent.mjs?v=6729bbb7580d';
+import {unclearReply} from './chat-render-intent.mjs?v=b314111239e2';
+import {chatRanges} from './chat-highlight.mjs?v=3d61f7eae821';
+import {extractTitle} from './chat-titles.mjs?v=0ee3a7fc5bc1';
 
-const styles={'**':'strong','*':'em','_':'em','__':'u','~~':'s','==':'mark','\x60':'code','<u>':'u'};
-const separator=/^(?:-{2,}|\*{3,}|_{3,}|(?:-\s+){2,}-)$/;
-const word=/[\p{L}\p{M}\p{N}_]/u;
-function inline(source,depth=0){
-  if(depth>=5)return [source];
-  const parts=[];
-  let start=0;
-  // Scan bounded spans. Never treat underscores inside paths or tags as syntax.
-  for(const match of source.matchAll(/\x60+|\*{1,3}|_{1,2}|~~|==|<u>/gi)){
-    const i=match.index,token=match[0].toLowerCase();
-    if(i<start||i+token.length===source.length)continue;
-    const code=token[0]==='\x60';
-    if(!code&&(word.test(source[i-1]||'')||/\s/.test(source[i+token.length])))continue;
-    const close=token==='<u>'?'</u>':token;
-    const from=i+token.length;
-    let end=source.indexOf(close,from);
-    if(end<=from||end-from>2048||!code&&(/\s/.test(source[end-1])||word.test(source[end+close.length]||'')))continue;
-    if(token==='*'&&source[end+1]==='*')continue;
-    if(i>start)parts.push(source.slice(start,i).replace(/ --+ /g,' — '));
-    const body=source.slice(from,end);
-    const children=code?[body]:inline(body,depth+1);
-    parts.push(token==='***'?{tag:'strong',children:[{tag:'em',children}]}:
-      {tag:code?'code':styles[token],children});
-    start=end+close.length;
-  }
-  if(start<source.length)parts.push(source.slice(start).replace(/ --+ /g,' — '));
-  return parts;
+import {cleanText,inline,markdownBody,node,write} from './chat-markdown.mjs?v=875d5d299ab1';
+export {cleanText,copyText} from './chat-markdown.mjs?v=875d5d299ab1';
+
+// Older models sometimes insert the routing hint after an introduction.
+// The hint is presentation metadata only. A user's command authorizes a job.
+export function replyParts(raw){
+  const source=extractTitle(String(raw||'')).reply;
+  const marker=/(\*\*|__|\x60)?\[\[\s*studio\s*:\s*(image|audio|video)\s*\]\]\1[ \t]*/gi;
+  const first=marker.exec(source);
+  if(!first)return {content:source,prompt:source};
+  const pos=first.index,rest=source.slice(pos+first[0].length);
+  const controlLine=!source.slice(source.lastIndexOf('\n',pos)+1,pos).trim();
+  // A routing marker can precede the title in older saved replies.
+  const content=extractTitle(source.replace(marker,'').trim()).reply.trim();
+  const prompt=controlLine&&rest.trim()?extractTitle(rest.replace(marker,'').trim()).reply.trim():content;
+  return {content,prompt,kind:first[2].toLowerCase()};
 }
-function blocks(value){
-  const lines=value.replace(/\r\n?/g,'\n').split('\n');
-  const result=[];
-  for(let i=0;i<lines.length;i++){
-    const raw=lines[i];
-    const line=raw.trim();
-    if(!line){result.push({tag:'gap'});continue}
-    const fence=line.match(/^(\x60{3,}|~{3,})[\w+.-]*$/);
-    if(fence){
-      const code=[];
-      while(++i<lines.length&&lines[i].trim()!==fence[1])code.push(lines[i]);
-      result.push({tag:'pre',children:[code.join('\n')]});
-      continue;
+
+// Recover a reviewable draft for an old reply without modifying the stored
+// conversation, registering a generation or changing incomplete messages.
+export function displayReply(msg,request){
+  if(msg?.role!=='assistant'||!msg.content)return msg;
+  const reply=replyParts(msg.content);
+  const safe=!msg.incomplete&&!msg.greeting&&!msg.target&&!msg.scenes?.length;
+  const review=safe&&!msg.held&&(!msg.mode||msg.mode==='chat')&&reply.kind&&
+    !unclearReply(reply.content)&&!unclearReply(reply.prompt);
+  const prompt=reply.kind?reply.prompt:msg.prompt&&replyParts(msg.prompt).prompt;
+  const visible=reply.content!==msg.content||prompt!==msg.prompt?
+    {...msg,content:reply.content,...(prompt!==undefined&&{prompt})}:msg;
+  if(!safe||!review&&msg.mode!=='prompt')return visible;
+  // Historic UI versions sometimes recorded the prior medium or editor brief
+  // on a completely new request. Retain inherited settings for true follow-ups.
+  const question=request?.role==='user'?request.content:'';
+  const explicit=question&&detectIntent(question).kind;
+  const kind=explicit||msg.kind||reply.kind;
+  const stale=explicit&&msg.brief&&msg.brief!==question&&
+    (msg.kind!==explicit||detectIntent(msg.brief).kind&&detectIntent(msg.brief).kind!==explicit);
+  let brief=stale?question:msg.brief;
+  if(brief&&question&&brief!==question&&(kind==='video'||kind==='audio')){
+    // A legacy saved brief can be missing a duration or carry the editor's
+    // old default. Only the paired user request can override it here.
+    const requested=timingRequest(outputRequest(question),true).seconds;
+    if(requested&&requested!==timingRequest(outputRequest(brief),true).seconds){
+      try{brief=followupBrief(question,brief,kind)}
+      catch{brief=question}
     }
-    if(separator.test(line)){result.push({tag:'hr'});continue}
-    const heading=line.match(/^#{1,6}\s+(.+?)(?:\s+#+)?$/);
-    const list=line.match(/^(?:[-*+•]|(\d{1,4})[.)])\s+(.+)$/);
-    const quote=line.match(/^>\s?(.*)$/);
-    const tag=heading?'h3':list?list[1]?'ol':'ul':quote?'blockquote':'p';
-    const body=heading?.[1]??list?.[2]??quote?.[1]??line;
-    const children=inline(body.replace(/\\\*\\\*/g,'**'));
-    const lead=tag==='p'&&children.length===1&&children[0]?.tag==='strong';
-    result.push({tag:lead?'h3':tag,number:list?.[1],children});
   }
-  return result;
+  if(!review&&brief===msg.brief&&kind===msg.kind)return visible;
+  return {...visible,mode:'prompt',kind,...(brief?{brief}:{})};
 }
 
-const plain=parts=>parts.map(part=>typeof part==='string'?part:plain(part.children)).join('');
-export function cleanText(value){
-  return blocks(value).map(({tag,children,number})=>{
-    if(!children)return '';
-    const prefix=tag==='ol'?number+'. ':tag==='ul'?'• ':'';
-    return prefix+plain(children);
-  }).join('\n').replace(/\n{3,}/g,'\n\n').trim();
+// Resolve settings from the user turns on this branch, including older
+// conversations whose saved briefs lost the duration on an intermediate edit.
+// Never read timings from generated scene prose or a later turn.
+export function resolvedBrief(history,reply,models=[]){
+  let i=history.lastIndexOf(reply);
+  let turn=displayReply(reply,history[i-1]);
+  const kind=turn?.kind;
+  const changes=[];
+  while(i>=3&&!turn?.selectedVideo&&turn?.mode==='prompt'&&['audio','video'].includes(kind)){
+    const request=history[i-1];
+    if(request?.role!=='user'||!continuesDraft(request.content))break;
+    const prev=displayReply(history[i-2],history[i-3]);
+    if(prev?.role!=='assistant'||prev.incomplete||prev.mode!=='prompt'||prev.kind!==kind)break;
+    changes.push(request.content);
+    turn=prev;
+    i-=2;
+  }
+  let brief=turn?.brief||history[i-1]?.content||'';
+  for(const change of changes.reverse()){
+    try{brief=followupBrief(change,brief,kind,models)}
+    catch{return reply?.brief||change}
+  }
+  return brief;
 }
 
-function node(tag,cls=''){
-  const element=document.createElement(tag);
-  if(cls)element.className=cls;
-  return element;
-}
-function write(parent,parts,refs){
-  for(const part of parts){
-    if(typeof part!=='string'){
-      const child=node(part.tag,part.tag==='mark'?'as-emphasis':'');
-      write(child,part.children,refs);
-      parent.append(child);
-      continue;
-    }
+function highlighter(refs){
+  return (parent,part)=>{
     let i=0;
     for(const {start,end,matched} of chatRanges(part,refs)){
       const label=node('mark',matched?'matched-mention':'missing-mention');
@@ -87,34 +93,11 @@ function write(parent,parts,refs){
       i=end;
     }
     parent.append(part.slice(i));
-  }
+  };
 }
 
 export function richText(value,refs=[]){
-  const root=node('div','as-content as-rich');
-  let list,space=false;
-  for(const {tag,number,children} of blocks(value)){
-    if(tag==='gap'){list=null;space=true;continue}
-    let part;
-    if(tag==='ol'||tag==='ul'){
-      if(list?.localName!==tag){
-        list=node(tag);
-        if(space)list.classList.add('as-space');
-        root.append(list);
-      }
-      part=node('li');
-      if(number!==undefined)part.value=Number(number);
-      list.append(part);
-    }else{
-      list=null;
-      part=node(tag);
-      if(space)part.classList.add('as-space');
-      root.append(part);
-    }
-    if(children)write(part,children,refs);
-    space=false;
-  }
-  return root;
+  return markdownBody(value,highlighter(refs));
 }
 
 export function sceneSummary(scenes){
@@ -124,7 +107,7 @@ export function sceneList(scenes,refs){
   const root=node('ol','as-content as-scenes');
   for(const scene of scenes){
     const card=node('li'),title=node('strong'),info=node('span','as-scene-info');
-    write(title,inline(scene.title),refs);
+    write(title,inline(scene.title),highlighter(refs));
     info.textContent=scene.kind+' · '+scene.seconds+'s';
     card.append(title,info,richText(scene.prompt,refs));
     root.append(card);

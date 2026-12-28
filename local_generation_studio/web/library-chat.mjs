@@ -47,13 +47,14 @@ export function conversationPicker(record,session,titleOf,attach){
     toggle.setAttribute('aria-pressed',String(hidden));
     toggle.replaceChildren(icon(hidden?'eye':'conceal'));fresh.hidden=hidden;
     for(const t of hidden?session.hiddenThreads:session.threads){
+      if(!t.messages.length)continue;
       const label=titleOf(t);
       if(!label.toLowerCase().includes(search.value.trim().toLowerCase()))continue;
       const item=btn('',()=>pick(t),'pickChat','chat');
-      item.append(el('span','',label),el('small','',t.messages.length?String(t.messages.length)+' messages':'New'));
+      item.append(el('span','',label),el('small','',String(t.messages.length)+' messages'));
       list.append(item);
     }
-    if(!list.childElementCount)list.append(el('p','',search.value?'No matching conversations':'No hidden conversations'));
+    if(!list.childElementCount)list.append(el('p','',search.value?'No matching conversations':hidden?'No hidden conversations':'No conversations yet'));
   }
   function cover(){if(document.hidden)box.close()}
   search.oninput=draw;

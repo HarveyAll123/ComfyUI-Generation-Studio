@@ -10,7 +10,8 @@ const storySource=/\b(?:from|using|based on|with|use|dari|pakai|gunakan) (?:this
 const writing=/\b(?:story|stories|script|screenplay|dialogue|poem|plot|lyrics|cerita|naskah|dialog|puisi|lirik)\b/;
 const question=/^(?:what|when|where|why|who|how|which|is|are|do|does|should|apa|apakah|kenapa|mengapa|bagaimana|gimana|mana|kapan|siapa)\b/;
 const discuss=/^(?:explain|analy[sz]e|compare|summari[sz]e|transcribe|describe|review|critique|tell me|brainstorm|suggest|discuss|help me understand|jelaskan|analisis|bandingkan|ringkas|transkrip|deskripsikan|bahas)\b/;
-const create=/\b(?:make|create|generate|produce|render|write|draw|paint|design|give me|build|plan|draft|want|need|turn|convert|buat(?:kan|in)?|bikin(?:kan|in)?|tulis(?:kan)?|rancang|jadikan|mau|ingin)\b/;
+const create=/\b(?:make|create|(?:re)?generate|produce|render|write|draw|paint|design|give me|build|plan|draft|want|need|turn|convert|buat(?:kan|in)?|bikin(?:kan|in)?|tulis(?:kan)?|rancang|jadikan|mau|ingin)\b/;
+const timeEdit=/^(?:(?:(?:duration|length|durasi)\s*[:=]?\s*|(?:i want it to be|it should be|let it last|it should last|set (?:its |the )?(?:duration|length) to) ))?\d+\s*(?:s|secs?|seconds?|detik)(?: please| instead| long)?[.!]?$/;
 const revise=/^(?:make (?:it|this|that|the|them)|do (?:it|the same)|add|remove|replace|keep|edit|rewrite|revise|change|improve|refine|shorten|extend|continue|try again|another|use|same|more|less|switch|turn|convert|ubah|perbaiki|revisi|lanjutkan|tambahkan|hapus|ganti|pertahankan|gunakan|pakai|lebih|bikin lebih)\b/;
 const editor=/\b(?:editor|current (?:draft|prompt)|my (?:draft|prompt)|draft (?:ini|saya)|prompt (?:saya|di editor|saat ini))\b/;
 const prompt=/\b(?:prompts?|draft)\b/;
@@ -54,6 +55,14 @@ export function modelAlternatives(text){
   }
   return linked?matches:[];
 }
+// Whether the user is revising an existing brief. This carries settings
+// only. Authorization to submit media is always decided by renderIntent.
+export function continuesDraft(text){
+  const value=String(text).trim().toLowerCase().replace(/^(?:(?:ok(?:ay)?|please|now|then|just|pls|tolong|(?:can|could|would|will) you)[,!\s]+)+/,'');
+  if(/\b(?:new|unrelated|different|fresh|start over|from scratch|separate|baru)\s+(?:(?:\d+[- ]?s|short|long) )?(?:video|clip|film|scene|audio|project|prompt|story|subject|topic)\b|\b(?:start over|from scratch|unrelated)\b/.test(value))return false;
+  return revise.test(value)||timeEdit.test(value)||/^(?:adjust|update|brighter|darker|slower|faster|(?:generate|render|create|make) (?:it|this|that|the (?:video|audio|clip|image)))\b/.test(value);
+}
+
 export function outputRequest(text){
   return String(text).replace(mediaFile,'$1mediaRef').replace(sourceModel,(name,index,body)=>{
     const before=body.slice(Math.max(0,index-90),index).replace(/\s+/g,' ');
@@ -71,6 +80,15 @@ export function outputRequest(text){
     return credit||source||attached||label?'reference':name;
   });
 }
+// Only unambiguous model names in output positions can change a prior draft's
+// medium. An input credited to another model or bare “MiniMax H3” cannot.
+export function requestedModelKind(text){
+  const target=outputRequest(text).toLowerCase();
+  if(/\b(?:qwen|mini[ _-]?max[ _-]?h[ _-]?3[ _-]image|z[ -]image|image model)\b/.test(target)||isMingRequest(target))return 'image';
+  if(/\b(?:stable[ _-]?audio|audio model)\b/.test(target))return 'audio';
+  if(pika.test(target)||hyperFlowName.test(target)||/\b(?:video model|(?:using|with|via|pakai|dengan) (?:the )?pika)\b/.test(target))return 'video';
+  return null;
+}
 const scene=/\b(?:shots?|scenes?|adegan)\b/;
 const planning=/\b(?:plans?|outline|story\s?boards?|shot lists?|shot[- ]by[- ]shot|scene[- ]by[- ]scene|^split|breakdown|papan cerita|daftar adegan|urutan adegan)\b/;
 const modelLabel=/^(?:model *[:=] *)?(?:pika[ -]?(?:h3(?: flex)?|flex)|(?:mini ?max )?h3(?: image| flex)?|qwen(?: image)?(?: 2\.1)?(?: turbo)?|z[ -]image(?: turbo)?|stable audio(?: (?:open(?: 1\.0)?|3(?: medium)?(?: base)?))?)[,:; –—-]+/;
@@ -79,7 +97,7 @@ const modelLabel=/^(?:model *[:=] *)?(?:pika[ -]?(?:h3(?: flex)?|flex)|(?:mini ?
 // belong to settings. Only the command after them determines the output.
 export function withoutSourcePrefix(text){
   return text.replace(creativeModelLabel,'').replace(modelLabel,'')
-    .replace(/^(?:use|using|with|gunakan|pakai|dengan) (?:\d\.\d|[^!?."'“”\x60])+?[ ,:]+(?:(?:to|and|untuk|dan) )?(?=(?:(?:please|tolong) )?(?:generate|render|make|create|edit|produce|draw|animate|buat(?:kan|in)?|bikin(?:kan|in)?)\b)/,'')
+    .replace(/^(?:use|using|with|gunakan|pakai|dengan) (?:\d\.\d|[^!?."'“”\x60])+?[ ,:]+(?:(?:to|and|untuk|dan) )?(?=(?:(?:please|tolong) )?(?:(?:re)?generate|render|make|create|edit|produce|draw|animate|buat(?:kan|in)?|bikin(?:kan|in)?)\b)/,'')
     .replace(/^(?:please|tolong) /,'');
 }
 
@@ -97,7 +115,8 @@ function medium(text){
   // The medium can be implicit in an explicit workflow name. A first
   // frame or Omni image is a video input unless another output is stated.
   const videoMode=/\b(?:omni|(?:first|last|start|end|opening|closing)[ -]frames?|frames? mode|mode frames?|frame (?:awal|akhir|pertama|terakhir))\b/;
-  if(videoMode.test(text)&&!/\b(?:into|to|make|generate|create|render|produce|edit|draw|draft) (?:me )?(?:an? |my |these |the )?(?:images?|photos?|pictures?|audio|sound|still frame)\b/.test(target))return 'video';
+  const otherOutput=/\b(?:into|to|make|(?:re)?generate|create|render|produce|edit|draw|draft) (?:(?:it|me|as|again|another|new|an?|my|these|the|still) ){0,5}(?:images?|photos?|pictures?|audio|sound|still frame)\b/;
+  if(videoMode.test(text)&&!otherOutput.test(normalized))return 'video';
   const matches=Object.keys(kinds).filter(k=>kinds[k].test(target));
   const first=matches.sort((a,b)=>target.search(kinds[a])-target.search(kinds[b]))[0];
   // In a model-specific brief, a source like “from the attached image”
@@ -116,7 +135,7 @@ function medium(text){
   if(pika.test(text)&&(prompt.test(text)||timed.test(text)||/\b(?:with|using|via|pakai|gunakan|dengan) (?:the )?pika\b/.test(text)))return 'video';
   if(create.test(text)||prompt.test(text)||timed.test(text)){
     if(/\bstable audio\b/.test(text))return 'audio';
-    if(/\b(?:qwen(?: image| 2\.1)|mini ?max h3 image|z[ -]image)\b/.test(text))return 'image';
+    if(/\b(?:qwen(?: image| 2\.1)|mini ?max h3 image|z[ -]image|(?:using|with|via|pakai|dengan) qwen)\b/.test(text))return 'image';
   }
   return null;
 }
@@ -149,7 +168,9 @@ export function detectIntent(questionText,{history=[],draft={},items=[]}={}){
     return plan.test(text)?{...chat,mode:'plan',useEditor:explicit}:{...chat,useEditor:explicit};
   if(/^(?:plan|outline|explore|suggest|brainstorm|advise|rencanakan|bahas)\b/.test(text)&&!plan.test(text)&&!prompt.test(text))
     return {...chat,useEditor:explicit};
-  const change=revise.test(text);
+  const timedEdit=prior?.mode==='prompt'&&['video','audio'].includes(prior.kind)&&
+    timeEdit.test(text);
+  const change=revise.test(text)||timedEdit;
   const making=create.test(text.replace(mingImageName,''))||change;
   const reference=items.length>0||tags.length>0;
   const reviseEditor=change&&!reference&&!prior&&!!draft.prompt&&!text.includes(':')&&

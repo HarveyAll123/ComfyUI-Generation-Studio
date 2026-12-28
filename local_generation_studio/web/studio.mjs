@@ -1,16 +1,16 @@
 import {bindMedia} from './media-clipboard.mjs?v=9db712bfc336';
-import {installEditorTagHover} from './chat-hover.mjs?v=fb7b3f0e037c';
-import {mountSuite} from './suite.mjs?v=47a13206f47f';
-import {resolveDraft,draftSettings} from './drafts.mjs?v=09d2d557515c';
+import {installEditorTagHover} from './chat-hover.mjs?v=83da42c1f350';
+import {mountSuite} from './suite.mjs?v=7788d5e0dc6a';
+import {resolveDraft,draftSettings} from './drafts.mjs?v=817838b29b9d';
 import {restoreMedia,getType} from './reuse-media.mjs?v=83abf05ab2eb';
-import {syncMentionHighlights} from './mentions.mjs?v=7d63b73dcb7e';
+import {syncMentionHighlights} from './mentions.mjs?v=e7497cfdf26c';
 import {editSize,imagePresets,editPresets,editRatios,editCapabilities,largeImage} from './edit-size.mjs?v=a4e79d0a022d';
-import {models,names,modes,ratios,resolveAuto,frameCount,dimensions,steps,issue,guideMode,active,soundOut} from './graph.mjs?v=562bcdb91d61';
+import {models,names,modes,ratios,resolveAuto,frameCount,dimensions,steps,issue,guideMode,active,soundOut} from './graph.mjs?v=ac6b19c67ff2';
 import {library,bridge} from './library.mjs?v=bc781ce13eb0';
 import {el,btn,$,icon,check,error,toast,select,badge,ideas} from './ui.mjs?v=f87a5839c03a';
-import {mediaTools} from './media.mjs?v=2d97dc665788';
-import {historyPanel,label} from './history.mjs?v=ec3d8cf2266d';
-import {queue,view,storage,recentFiles} from './queue.mjs?v=2b5e2371130f';
+import {mediaTools} from './media.mjs?v=8df656046328';
+import {historyPanel,label} from './history.mjs?v=c0eb51c401fb';
+import {queue,view,storage,recentFiles} from './queue.mjs?v=ed51ab36b607';
 import {completionNotices} from './notifications.mjs?v=438fae7d2158';
 
 const embedded=window.parent!==window;

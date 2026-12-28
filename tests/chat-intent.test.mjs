@@ -76,3 +76,11 @@ test('drafts retain their requested medium when a model or source is mentioned f
     'Make a 45 second video storyboard with 3 linked scenes.','Split the 40s video into two scenes.'])
     assert.equal(detectIntent(q).mode,'plan',q);
 });
+
+test('a current image request overrides first-frame hints and previous video context',()=>{
+  for(const q of ['Generate another image from the first frame of the previous video',
+    'Make it using Qwen','Regenerate an image','Generate again an image from that first frame',
+    'Use the video to regenerate a photo'])
+    assert.deepEqual(detectIntent(q,conversation),{...chat,mode:'prompt',kind:'image'},q);
+  assert.equal(detectIntent('Use this image as the first frame to make a video',conversation).kind,'video');
+});

@@ -577,10 +577,15 @@ export function mountPhoneControls(root,api){
     prompt.before(wrap);wrap.append(ink,prompt);
     let refs=[];
     const view=mentions(root,prompt,{
-      ink,poster,privacy,
+      ink,privacy,
+      poster:poster&&((tag,el)=>poster(tag,el,refs.find(r=>r.tag===tag)?.file)),
       shown:()=>!document.hidden&&prompt.isConnected&&!prompt.closest('[hidden],[inert]'),
       resolve(tag){
         const item=refs.find(r=>r.tag===tag);
+        if(item?.file?.posterRequest){
+          const {local,name}=item.file;
+          return local?{local:{...item,file:local}}:{saved:{name}};
+        }
         return item?.file?{local:item}:{saved:item};
       },
       insert(tag){

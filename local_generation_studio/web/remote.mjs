@@ -27,7 +27,8 @@ async function post(path,body,desktop=false){
     401:'Pair this device again.',
     403:'Check the pairing code or ask the computer owner to enable workspace access.',
     415:'Choose a compatible reference up to 24 MB. Videos and audio must be 2–15 seconds.',
-    404:'File unavailable. Refresh the Library and try again.',
+    404:body.op==='attachSaved'?'Chat attachment unavailable. Reopen this draft in Chat or reattach the file.':
+      'File unavailable. Refresh the Library and try again.',
     504:'Studio did not answer in time. Refresh before retrying an action.',
     409:'The session changed. Refresh Studio and try again.',
     429:'No open pairing window or too many requests. Check Studio and try again.'
@@ -232,7 +233,7 @@ export function mountRemote(root,api){
           if(!running)break;
           for(const command of next.commands){
             const {ticket,task,spec,jobId}=command;
-            if(['chat','director','recipe','queue'].includes(task)){
+            if(['chat','director','recipe','queue','attachSaved'].includes(task)){
               // Keep normal queue sync and revocations moving during slow desktop work.
               const identity={device:command.owner,revision:command.revision};
               const check=()=>call('workspace-check',identity);
@@ -254,7 +255,7 @@ export function mountRemote(root,api){
               if(task==='cancel')acks[ticket]={canceled:await api.cancel(jobId)};
               else if(task==='submit'){
                 const verify=()=>call('verify',{ticket,device:command.owner});
-                acks[ticket]={id:await api.submit(spec,'phone:'+ticket,verify)};
+                acks[ticket]={id:await api.submit(spec,'phone:'+ticket,verify,command.owner)};
               }
             }catch(e){
               acks[ticket]={failed:true};
@@ -458,6 +459,15 @@ function mountPhone(root){
   }
   async function uploadFile(file){
     if(!paired||!online)throw Error('Reconnect to Studio before uploading.');
+    if(file.savedId||file.inputId){
+      if(!workspace)throw Error('Reconnect to Chat before using its attachments.');
+      if(file.inputId)return file.inputId;
+      // A previous session's Chat file must be resolved by the PC anew
+      // for every generation. Never send its saved handle as an upload ID.
+      const {id}=await ask('attachSaved',{id:file.savedId});
+      if(!id)throw Error('Reopen this draft in Chat or reattach the missing file.');
+      return id;
+    }
     if(file.libraryId){
       if(!workspace)throw Error('Reconnect to your PC Library.');
       return (await ask('attach',{id:file.libraryId})).id;
@@ -472,7 +482,8 @@ function mountPhone(root){
     attach:ui.attach,confirm:ui.confirm,icon:ui.icon,previewUrl,thumbnail,mentions:ui.mentions,referenceField:ui.referenceField,
     jobs:()=>navigate('jobs'),director:review=>navigate('director',review),
     sync:ui.sync,openDraft:reuseDraft,
-    draftPlan:(text,refs)=>typeof phoneDraftPlan==='function'?phoneDraftPlan(text,refs,models):undefined,
+    videoDescription:typeof phoneDraftPlan==='function'?phoneDraftPlan.videoDescription:undefined,
+    draftPlan:(text,refs,manual)=>typeof phoneDraftPlan==='function'?phoneDraftPlan(text,refs,models,manual):undefined,
     call(request){
       if(!paired||!online||!workspace)throw Error('Reconnect to Studio and check workspace access.');
       if(['preview','previewTag'].includes(request.action))return ask(op,{request});
@@ -492,7 +503,7 @@ function mountPhone(root){
     root.querySelector('[data-basic]').hidden=workspace;
     get('device').hidden=!workspace;
     if(!allowed){
-      files=files.filter(file=>!file.libraryId);
+      files=files.filter(file=>!file.libraryId&&!file.posterRequest);
       hideAll();phoneChat?.reset();phoneDirector?.reset();
       get('results').replaceChildren();get('queue').replaceChildren();get('queue').hidden=true;
       get('find').value='';offset=0;clearTimeout(findTimer);
@@ -571,11 +582,13 @@ function mountPhone(root){
     get('seed').value=/^\d{1,15}$/.test(String(s.seed))?s.seed:'';
     get('audio').checked=!!(target.audio&&s.audio);
     get('prompt').value=recipe.prompt;
-    if(recipe.files?.length)addReferences(recipe.files);
-    else createField.update(files);
+    if(recipe.files?.length){
+      addReferences(recipe.files);
+      if(files.length!==recipe.files.length)return;
+    }else createField.update(files);
     ui.sync();
     navigate('create');
-    notify(recipe.references?'Draft restored. Attach your references before generating.':'Draft restored. Review it before generating.');
+    notify(recipe.references?'Draft restored. Reattach any missing references before generating.':'Draft restored. Review it before generating.');
   }
   function sendToChat(item){
     const chat=workspaceApi('chat');
@@ -764,13 +777,32 @@ function mountPhone(root){
   get('models').onchange=setModel;
   get('mode').onchange=setMode;
   let files=[],urls=[],preview=false,privacy=true,page='create',kind='image',suspended=false;
-  const createField=ui.referenceField(root.querySelector('[data-page=create]'),get('prompt'));
+  const createField=ui.referenceField(root.querySelector('[data-page=create]'),get('prompt'),{
+    async poster(tag,el,file){
+      if(!file?.posterRequest||!workspace||privacy)return;
+      const result=await ask('chat',{request:file.posterRequest});
+      if(result.tag===file.posterRequest.tag)return {...result,tag};
+    }
+  });
   try{privacy=localStorage.getItem('studio.phone.privacy')!=='off'}catch{}
   function clearPreviews(){
     for(const e of get('tags').querySelectorAll('video,audio')){e.pause();e.removeAttribute('src');e.load()}
     get('tags').replaceChildren();
     for(const url of urls)URL.revokeObjectURL(url);
     urls=[];
+  }
+  // A transferred upload may outlive the local gallery File. Preview only
+  // the same bounded poster that Chat is allowed to show for this reference.
+  async function savedPreview(row,file){
+    try{
+      const result=await ask('chat',{request:file.posterRequest});
+      if(!row.isConnected||!workspace||!preview||page!=='create'||suspended||document.hidden||
+         result.tag!==file.posterRequest.tag||!result.poster||result.poster.length>=160000)return;
+      const image=element('img');image.alt=file.name;
+      const bytes=Uint8Array.from(atob(result.poster),ch=>ch.charCodeAt(0));
+      image.src=previewUrl(new Blob([bytes],{type:'image/jpeg'}),urls);
+      row.append(image);
+    }catch{/* The name stays visible if a saved preview is unavailable. */}
   }
   function paintFiles(){
     clearPreviews();
@@ -783,13 +815,18 @@ function mountPhone(root){
       remove.setAttribute('aria-label','Remove '+file.name);
       row.append(chip,element('span',role+file.name),remove);
       if(preview&&page==='create'&&!suspended&&!document.hidden){
+        if(file.posterRequest&&!file.local){
+          if(type!=='Audio'&&workspace)void savedPreview(row,file);
+          get('tags').append(row);
+          return;
+        }
         const media=element(type==='Image'?'img':type.toLowerCase());
         if(type!=='Image'){media.controls=true;media.playsInline=true;media.preload='metadata'}
         if(file.libraryId&&previews&&type!=='Image'){
           media.preload='none';
           if(type==='Video')media.poster=thumbnail(file.libraryId);
         }
-        media.src=previewUrl(file,urls);row.append(media);
+        media.src=previewUrl(file.local||file,urls);row.append(media);
       }
       get('tags').append(row);
     });
@@ -1142,7 +1179,7 @@ function mountPhone(root){
     try{
       const refs=[];
       for(const file of files){
-        notify('Uploading reference '+(refs.length+1)+' of '+files.length+'…');
+        notify((file.posterRequest||file.libraryId?'Preparing':'Uploading')+' reference '+(refs.length+1)+' of '+files.length+'…');
         refs.push(await uploadFile(file));
       }
       notify('Sending…');

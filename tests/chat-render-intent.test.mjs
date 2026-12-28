@@ -50,6 +50,50 @@ test('holds also block non-render actions without blocking an explicit Director 
   assert.equal(holdsAction('Preview the next shot in Director'),false);
 });
 
+test('skipping Draft releases only a requested render and still obeys explicit holds',()=>{
+  for(const kind of ['image','video','audio']){
+    const history=[...context.history,{role:'user',content:'Draft a '+kind+' prompt.'},
+      {role:'assistant',mode:'prompt',kind,content:'Waves at dawn.'}];
+    for(const text of [
+      'Ok generate the '+kind+' please dont ask me to open the draft just generate it',
+      'Please generate the '+kind+', don’t ask me to open Draft.',
+      'Don’t ask me to open the draft. Just generate the '+kind+' please!',
+      'Render the '+kind+' without opening the draft window.',
+      'Generate it, skip the draft.',
+      'Do not ask me for confirmation, just generate it.',
+      'Render it without asking for approval.',
+      'Render it without asking me to open the draft.',
+      'Don’t give me a prompt, just generate the '+kind+'.',
+      'Generate the '+kind+' but don’t just give me a prompt.',
+      'Generate the '+kind+' please don’t open the draft just do it.',
+      'Now generate the '+kind+'. Don’t show me a draft, just make it.'
+    ]){
+      assert.equal(holdsAction(text),false,text);
+      assert.deepEqual(renderIntent(text,{history}),{kind,reuse:true,prompt:'Waves at dawn.'},text);
+    }
+    for(const text of [
+      'Do not generate the '+kind+'. Don’t ask me to open the draft.',
+      'Don’t ask me to open the draft. Don’t generate it either.',
+      'Do not ask me to generate the '+kind+'.',
+      'Generate the '+kind+' but don’t show me the prompt. Wait for me to confirm.',
+      'Don’t give me a prompt or generate the '+kind+'.',
+      'Do not generate it without asking me to open the draft.',
+      'Generate the '+kind+' but don’t just give me a prompt, I need a plan.',
+      'Skip the draft but wait before generating the '+kind+'.',
+      'Generate the '+kind+' without opening the draft but only if I approve.',
+      'Generate the '+kind+', skip the draft. Do not render yet.',
+      'Generate the '+kind+' prompt, don’t ask me to open the draft.',
+      'Generate the '+kind+', don’t ask me to open Draft, just write a prompt.',
+      'Don’t ask me to open the draft.',
+      'Do not ask me to open a draft and generate it myself.',
+      'Why did you say “generate the '+kind+' without opening Draft”?',
+      'I said: “Generate the '+kind+', skip the draft.”'
+    ])assert.equal(renderIntent(text,{history}),null,text);
+    assert.deepEqual(renderIntent('Generate a new '+kind+' of waves without opening the draft',{history}),
+      {kind,reuse:false});
+  }
+});
+
 test('instructions to hold or review win over a generation request',()=>{
   for(const text of [
     'Hold off on generating a video','Generate a video but hold','Generate a video, show me first.',
@@ -182,4 +226,123 @@ test('draft-only instructions cannot release a previous prompt by accident',()=>
     'Make a 30s video if it looks good.','"Make a 20s video using Pika H3."',
     'Pika H3: "Make a 20s video."','Make a sentence containing "make a video"'])
     assert.equal(renderIntent(q,context),null,q);
+});
+
+test('a new named output supersedes a completed video even after an extended discussion',()=>{
+  const afterChat={...context,history:[...context.history,...Array.from({length:15},()=>[
+    {role:'user',content:'How was that scene lit?'},
+    {role:'assistant',mode:'chat',content:'Soft window light.'}
+  ]).flat()]};
+  for(const turn of [context,afterChat]){
+    for(const q of ['Generate again an image','Now I want to generate an image',
+      'Let’s make an image','Regenerate an image','This time please generate a photo',
+      'OK, now please make a new image','Can you make another image?',
+      'Alr generate again an image','I want another image, generate it',
+      'Can you make an image instead?','Make the image instead','Generate this image',
+      'Make another image using the first frame of that video',
+      'Generate a still image from the last frame of the video',
+      'Make it as an image using the first frame',
+      'Now generate an image from that video prompt','Generate an image with the same prompt',
+      'Now generate an image based on the previous prompt','Make it an image instead'])
+      assert.deepEqual(renderIntent(q,turn),{kind:'image',reuse:false},q);
+    for(const q of ['Generate again an image','Let’s make an image','Can you create another image?',
+      'Regenerate a new image with Qwen Image 2.1'])
+      assert.equal(isOpenRenderRequest(q),true,q);
+    for(const q of ['Regenerate an image prompt','Now make another image but wait',
+      'This time create an image or another video','Can you make an image or generate a video?',
+      'Let’s make a video storyboard instead','I want to generate an image myself',
+      'I want to make an image but it failed','I want to generate an image if possible',
+      'Please draft an image again','Please discuss how to make an image',
+      'Do not generate another image','Generate this image but only as a prompt'])
+      assert.equal(renderIntent(q,turn),null,q);
+  }
+  assert.equal(renderIntent('Make it again',afterChat),null);
+  assert.deepEqual(renderIntent('Make it again',context),{kind:'video',reuse:true,prompt});
+  assert.equal(renderIntent('Generate this image',{history:[{...previous,held:'Check settings'}],items:context.items}),null);
+});
+
+test('changing model families never carries incompatible settings from the old turn',()=>{
+  for(const [model,kind] of [['MiniMax H3 Image','image'],['Qwen','image'],['Qwen Image 2.1','image'],
+    ['Ming-Image-0.2-Design','image'],['Stable Audio 3','audio']])
+    assert.deepEqual(renderIntent('Make it using '+model,context),{kind,reuse:false},model);
+  for(const q of ['Make it with this Qwen Image','Make it using the image generated by Qwen',
+    'Generate it with MiniMax H3','Make it using the first frame'])
+    assert.deepEqual(renderIntent(q,context),{kind:'video',reuse:false,followup:true},q);
+  assert.deepEqual(renderIntent('Generate it using Pika H3',{history:[{...previous,kind:'image'}]}),
+    {kind:'video',reuse:false});
+});
+
+test('short conversational commands can launch the next asset without replaying the previous medium',()=>{
+  for(const kind of ['image','audio','video']){
+    const history=[previous,{role:'user',content:'Draft a '+kind+' prompt.'},{...previous,kind,content:'A lake in summer.'}];
+    assert.deepEqual(renderIntent('Come on generate it',{history}),{kind,reuse:true,prompt:'A lake in summer.'});
+    assert.equal(renderIntent('Ok generate the '+kind+' please',{history:[previous]})?.kind,kind);
+    assert.equal(renderIntent('Come on, just make a '+kind+' prompt instead',{history}),null);
+    assert.equal(renderIntent('Make a '+kind+' in Markdown',{history}),null);
+    assert.equal(renderIntent('Ok, wait, do not generate it',{history}),null);
+  }
+});
+
+test('explicit releases use the actual draft, including legacy prompts recovered from a reply',()=>{
+  const user={role:'user',content:'Draft an image prompt with Qwen Image 2.1.'};
+  const image={role:'assistant',mode:'prompt',kind:'image',content:'Here you go.\nA silver lake.',prompt:'A silver lake.'};
+  const history=[...context.history,user,image];
+  const action={kind:'image',reuse:true,prompt:image.prompt};
+  for(const text of ['Generate it','Now make the image','Render that image again'])
+    assert.deepEqual(renderIntent(text,{history}),action,text);
+  for(const prompt of ['', 'Which subject?', '[[studio:image]]', 'Sorry, I cannot do that.'])
+    assert.equal(renderIntent('Generate it',{history:[...history.slice(0,-1),{...image,prompt}]}),null);
+});
+
+test('a named earlier draft can survive several discussion turns, but pronouns cannot select one',()=>{
+  const aside=[{role:'user',content:'What is a softbox?'},{role:'assistant',mode:'chat',content:'A light modifier.'}];
+  const discussion=Array.from({length:9},()=>aside).flat();
+  for(const kind of ['image','audio','video']){
+    const request={role:'user',content:'Write a '+kind+' prompt about the sea.'};
+    const answer={role:'assistant',mode:'prompt',kind,content:'A proposal.\nOcean waves.',prompt:'Ocean waves.'};
+    const draft=[request,answer];
+    const history=[...(kind==='video'?[]:context.history),...draft,...discussion];
+    for(const text of ['Generate the '+kind,'Now make that earlier '+kind,'Render the previous '+kind+' please',
+      'Make the '+kind+' again','Could you generate that '+kind+'?'])
+      assert.deepEqual(renderIntent(text,{history}),{kind,reuse:true,prompt:answer.prompt,turnOffset:-19},text);
+    for(const text of ['Generate','Make it','Make this prompt','Generate it now','Generate another '+kind+' prompt',
+      'Hold on, render the '+kind+' later','Please make the '+kind+' but show me first'])
+      assert.equal(renderIntent(text,{history}),null,text);
+    const release='Please generate that previous '+kind;
+    const heldDraft=[{role:'user',content:'Don’t generate it yet. Draft a '+kind+' prompt.'},answer,...discussion];
+    assert.equal(renderIntent(release,{history:heldDraft})?.kind,kind);
+    assert.equal(renderIntent(release+' later',{history:heldDraft}),null);
+    for(const turns of [discussion,[answer,...discussion],[...history,...draft,...aside],
+      [request,{...answer,held:'Check settings.'},...aside],
+      [request,{...answer,incomplete:true},...aside],
+      [{role:'user',content:'How does '+kind+' generation work?'},answer,...aside],
+      [request,{...answer,prompt:'Please clarify the location.'},...aside]])
+      assert.equal(renderIntent(release,{history:turns}),null,release);
+    assert.deepEqual(renderIntent('Generate a new '+kind,{history}),{kind,reuse:false});
+    assert.deepEqual(renderIntent('Make this '+kind,{history,items:[{type:'image'}]}),{kind,reuse:false});
+  }
+});
+
+test('a direct request to skip Draft always plans the named output, including in older chats',()=>{
+  for(const kind of ['image','video','audio']){
+    const text='Ok generate the '+kind+' please dont ask me to open the draft just generate it';
+    const user={role:'user',content:'Write a '+kind+' prompt of a river.'};
+    const draft={role:'assistant',mode:'prompt',kind,content:'Rain falls on a river.'};
+    const aside=[{role:'user',content:'Where is Draft?'},{role:'assistant',mode:'chat',content:'Open Draft at the top.'}];
+    const newPlan={kind,reuse:false};
+    for(const q of [text,'Generate the '+kind+'. Skip Draft.','Render the '+kind+'.']){
+      for(const history of [[],aside,[...aside,...aside],[{...user,content:'How does '+kind+' generation work?'},draft,...aside]])
+        assert.deepEqual(renderIntent(q,{history}),newPlan,q);
+      for(const answer of [{...draft,incomplete:true},{...draft,held:'Check settings.'},{...draft,content:'Which setting?'},
+        {...draft,content:'Open Draft to generate it.'},{role:'assistant',mode:'chat',content:'Please click on Draft.'}]){
+        assert.deepEqual(renderIntent(q,{history:[user,answer]}),{...newPlan,followup:true},q);
+        assert.deepEqual(renderIntent(q,{history:[user,draft,user,answer,...aside]}),{...newPlan,followup:true,turnOffset:-3},q);
+      }
+      const history=[user,{...draft,content:'An older proposal.'},...aside,user,draft,...aside,...aside];
+      assert.deepEqual(renderIntent(q,{history}),{kind,reuse:true,prompt:draft.content,turnOffset:-5},q);
+      assert.equal(renderIntent(q+' Wait for approval.',{history}),null);
+      assert.equal(renderIntent(q+' as a prompt only.',{history}),null);
+      assert.equal(renderIntent('Just generate it',{history}),null);
+    }
+  }
 });

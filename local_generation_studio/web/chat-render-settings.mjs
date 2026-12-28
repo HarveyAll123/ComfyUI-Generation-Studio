@@ -1,7 +1,7 @@
-import {timingRequest,promptSeconds} from './prompt-time.mjs?v=e80ba8feb02e';
-import {limits,mapMentions,normalizeMentions} from './graph.mjs?v=562bcdb91d61';
+import {timingRequest,promptSeconds,durationLimit} from './prompt-time.mjs?v=1cee71302fbf';
+import {limits,mapMentions,normalizeMentions} from './graph.mjs?v=ac6b19c67ff2';
 import {promptRatio,ratios,requestedResolution,supportedResolution,videoDraft,imagePresets,editPresets} from './edit-size.mjs?v=a4e79d0a022d';
-import {hyperFlowName,isMingRequest,outputRequest,modelAlternatives} from './chat-intent.mjs?v=5e5c964d6614';
+import {hyperFlowName,isMingRequest,outputRequest,modelAlternatives} from './chat-intent.mjs?v=6729bbb7580d';
 
 // Use only durations the selected workflow supports. Prefer the fewest
 // clips, filling earlier ones first while leaving a valid final clip.
@@ -35,14 +35,45 @@ const normalized=text=>String(text).toLowerCase().replace(/[._·*-]+/g,' ').repl
 // and "model: X" errors for names outside that list.
 const autoModel=/\b(?:(?:using|use|via|with|choose|pick|pakai|gunakan|dengan) (?:the |a |an |your )?|model\s*[:=]\s*(?:the )?)((?:(?:and|but|a|the|or|most|for|installed|available|supported|compatible|optimized|optimised|suitable|local|best|quality|highest|high|top|rated|fastest|fast|quickest|quick|balanced|recommended|default|auto|automatic|image|editing|edit|video|omni|audio|sound|generation|ai|terbaik|tercepat|dan|gambar|suara|&)\s+){1,12})model\b(?! train\b)/g;
 function preferences(text){
-  const words=normalized(text);
+  const words=normalized(text).replace(/, */g,' ');
   const fast=/\b(?:fastest|quickest|fast|quick|speed|tercepat)\b/;
   const quality=/\b(?:best|highest|high quality|top rated|terbaik)\b/;
   const labels=[...words.matchAll(autoModel)].map(m=>m[1]).join(' ');
-  const speed=fast.test(labels)||/\b(?:fastest|quickest|fast|quick) (?:available |compatible )?(?:image |video |audio )?model\b|\b(?:for speed|prioriti[sz]e speed|as fast as possible|model tercepat)\b/.test(words);
+  const speed=fast.test(labels)||/\b(?:fast|quick|fastest|quickest) (?:and|but|&) (?:high quality|highest quality|best)\b|\b(?:high quality|highest quality|best) (?:and|but|&) (?:fast|quick|fastest|quickest)\b/.test(words)||/\b(?:fastest|quickest|fast|quick) (?:available |compatible )?(?:image |video |audio )?model\b|\b(?:for speed|prioriti[sz]e speed|as fast as possible|model tercepat)\b/.test(words);
   const detail=quality.test(labels)||/\b(?:(?:best|highest|high|max(?:imum)?) quality|best (?:image |video |audio )?model|model terbaik)\b/.test(words);
   return {speed,detail};
 }
+export function videoDescription(id,mode,settings={}){
+  if(id==='hyperflow')return (settings.flashSteps||6)+' steps. A compact H3 model for quick iterations with text or still images.';
+  if(id==='pika')return mode==='omni'?'6 steps. An H3 adapter for combining visual references, including video.':
+    '6 steps. An adapter that speeds up the standard H3 workflow.';
+  if(id==='h3')return (settings.steps?settings.steps+' steps. ':'')+'The full H3 workflow. More sampling steps give you finer control and usually take longer.';
+  return 'Supports this video request on your computer.';
+}
+
+// Use the same validator as submission. The model list alone cannot tell us
+// whether a profile can accept these references or deliver the requested time.
+export function videoComparison(question,items,models){
+  const clean=outputRequest(question);
+  const {speed,detail}=preferences(clean);
+  if(!speed||!detail||requestedModels(clean,models).length)return;
+  const spec={kind:'video',question,items,models};
+  const best=planRender(spec);
+  const options=[];
+  for(const {id,name,kind} of models){
+    if(kind!=='video'||options.some(x=>x.id===id))continue;
+    let plan;
+    try{plan=planRender({...spec,modelOverride:id})}catch{continue}
+    const parts=plan.parts?.length;
+    const description=videoDescription(id,plan.mode,{...plan.settings,flashSteps:plan.flashSteps});
+    options.push({id,name:name||id,description:parts?parts+' clips. '+description:description});
+  }
+  if(options.length<2)return;
+  const rank=id=>id===best.model?0:id==='hyperflow'?1:id==='pika'?2:3;
+  options.sort((a,b)=>rank(a.id)-rank(b.id));
+  return {mode:best.mode,seconds:best.totalSeconds||best.seconds,options};
+}
+
 function imageSizes(p,mode){
   const sizes=mode==='edit'?p.editSizes:p.sizes;
   if(sizes)return sizes;
@@ -123,7 +154,7 @@ function requestedModel(text,models){
     .filter(x=>padded.includes(' '+x.name+' ')).sort((a,b)=>b.name.length-a.name.length)[0];
   if(match)return match.id;
   if(/\bh *3\b/.test(words))return 'h3';
-  const rest=words.replace(autoModel,' ').replace(/\bmodel\s*[:=]\s*(?:best|fastest|default|auto|recommended)\b(?! \w)/g,' ');
+  const rest=words.replace(/, */g,' ').replace(autoModel,' ').replace(/\bmodel\s*[:=]\s*(?:best|fastest|default|auto|recommended)\b(?! \w)/g,' ');
   if(/\bmodel\s*[:=]|\b(?:use|using|via|pakai|gunakan) (?:the |a )?(?!default\b)(?:[\w ]{1,70} )?model\b(?! train\b)/.test(rest))throw unknown();
   if(/\b(?:use|using|via|with|for|pakai|gunakan|dengan) (?:sora|veo|kling|midjourney|dall e|flux|wan|sdxl|stable diffusion|runway|hailuo|suno|udio|ltx|hunyuan|seedance)\b/.test(words))throw unknown();
 }
@@ -231,9 +262,11 @@ export function followupBrief(question,previous,kind,models=[]){
       if(speed||detail)fields.push('using the '+(detail?'best ':'')+(speed?'fastest ':'')+'model');
     }
   }
-  if(kind!=='image'&&duration(question)==null){
+  // A cue such as “fade at 5s” in an edit does not replace the total.
+  if(kind!=='image'&&timingRequest(question,false,true).seconds==null&&!durationLimit(question,'min','max')){
     const {seconds,count}=timingRequest(previous);
-    if(seconds)fields.push(count>1?count+' scenes of '+seconds/count+'s each':seconds+'s');
+    if(seconds)fields.push(count>1?count+' scenes of '+seconds/count+'s each':'duration '+seconds+'s');
+    else fields.push(durationLimit(previous,'minimum duration','maximum duration'));
   }
   if(kind!=='audio'&&!aspect(question))fields.push(aspect(previous));
   if(kind!=='audio'&&!requestedResolution(question)){
@@ -303,7 +336,16 @@ export function planRender({question,kind,items=[],models=[],preferredModel,desc
     }
     if(ratio&&(mode==='edit'&&p.editRatio===false||p.ratios&&!p.ratios.includes(ratio)))return 'cannot set the requested aspect ratio in this mode.';
   };
-  const compatible=choices.filter(p=>!issue(p));
+  let compatible=choices.filter(p=>!issue(p));
+  if(kind==='video'&&!targets.length&&compatible.length){
+    // Prefer one intact shot to an unnecessary sequence. Among compatible
+    // profiles use the balanced six-step workflows before full H3. A user
+    // can still ask for the highest quality, fastest or a specific model.
+    const clips=p=>sequences.get(p)?.length||1;
+    const fewest=Math.min(...compatible.map(clips));
+    compatible=compatible.filter(p=>clips(p)===fewest);
+    preferredModel=['hyperflow','pika','h3'].find(id=>compatible.some(p=>p.id===id))||preferredModel;
+  }
   const profile=preferredProfile(compatible,mode,targets.length?undefined:preferredModel,preference);
   if(!profile)throw Error((choices[0].name||choices[0].id)+' '+issue(choices[0]));
   const plan={kind,mode,model:profile.id};

@@ -1,4 +1,4 @@
-import {hyperFlowName,mingImageName,creativeModelLabel} from './chat-intent.mjs?v=5e5c964d6614';
+import {hyperFlowName,mingImageName,creativeModelLabel} from './chat-intent.mjs?v=6729bbb7580d';
 
 // The fallback uses only user turns. Assistant replies, attachment names and
 // editor state can belong to an unrelated project.
@@ -51,17 +51,25 @@ export function wantsTitle(thread,question){
   return !!thread?.messages?.some(msg=>msg?.role==='user'&&turn(msg.content).body);
 }
 
-// Extract just the optional, standalone metadata line. Never interpret a
-// marker inside a paragraph, code sample or scene JSON as a new chat title.
+// Some models omit the "title:" field. Accept that form only as a short,
+// standalone heading. Preserve inline links, code, nested arrays and other
+// control fields (especially [[studio:video]]) for their own parsers.
+const titleLine=/^\s*(?:#{1,6}[ \t]+)?(\*\*|__)?\[\[[ \t]*(title[ \t]*:)?([^\r\n\[\]]*)\]\]\1[ \t]*(?:\r?\n|$)/i;
+const bareHeading=/^\p{L}[\p{L}\p{M}\p{N}'’–-]*(?:[ \t]+[\p{L}\p{M}\p{N}'’&–-]+){1,9}$/u;
+
 export function extractTitle(reply){
-  const header=reply.match(/^\s*\[\[title:([^\r\n\[\]]*)\]\][ \t]*(?:\r?\n|$)/i);
+  const header=reply.match(titleLine);
   if(!header)return {title:'',reply};
+  const raw=header[3].trim();
+  if(!header[2]&&(raw.length>96||!bareHeading.test(raw)))return {title:'',reply};
   const rest=reply.slice(header[0].length);
-  const name=clean(clean(header[1]).replace(reference,'$1').replace(model,''));
-  const invalid=!rest.trim()||!/[\p{L}\p{N}]/u.test(name)||
+  const name=clean(clean(raw).replace(reference,'$1').replace(model,''));
+  const invalid=!/[\p{L}\p{N}]/u.test(name)||
     /^(?:short topic|new chat|untitled|none|null|n\/a)$/i.test(name)||
     /[<>@]|https?:\/\/|\.(?:jpe?g|png|webp|mp4|mov|webm|m4v|wav|mp3|flac|aac|ogg|m4a)\b/i.test(name);
-  return {title:invalid?'':compact(name),reply:rest};
+  // A title can be the entire answer. Keep it readable instead of returning
+  // an empty message or truncating the body to the sidebar character limit.
+  return {title:invalid?'':compact(name),reply:rest.trim()?rest:name};
 }
 
 export function autoTitle(thread){

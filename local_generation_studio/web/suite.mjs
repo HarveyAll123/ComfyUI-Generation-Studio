@@ -1,15 +1,15 @@
 import {prepareAssistantMemory} from './chat-capacity.mjs?v=9a85a90a21ae';
 import {installClipboard} from './media-clipboard.mjs?v=9db712bfc336';
-import {planRender} from './chat-render-settings.mjs?v=e2093c9de3c6';
+import {planRender} from './chat-render-settings.mjs?v=1ef06aa3d42f';
 import {editCapabilities,editPresets} from './edit-size.mjs?v=a4e79d0a022d';
-import {mountAudio} from './audio.mjs?v=32385a512da9';
-import {mountAssistant} from './assistant.mjs?v=9abeaca4f804';
-import {mountRemote} from './remote.mjs?v=075aa1bd138d';
-import {mountDirector} from './director.mjs?v=a1473fedfd76';
-import {active,createGraph,displayTags,issue,mapMentions,ratios,resolveAuto,steps,template} from './graph.mjs?v=562bcdb91d61';
+import {mountAudio} from './audio.mjs?v=f0875ecd0574';
+import {mountAssistant} from './assistant.mjs?v=35a359bea190';
+import {mountRemote} from './remote.mjs?v=3c4de7a91eba';
+import {mountDirector} from './director.mjs?v=7142967cff1e';
+import {active,createGraph,displayTags,issue,mapMentions,ratios,resolveAuto,steps,template} from './graph.mjs?v=ac6b19c67ff2';
 import {restoreMedia,inspect} from './reuse-media.mjs?v=83abf05ab2eb';
-import {captureDraft,draftSettings,resolveDraft} from './drafts.mjs?v=09d2d557515c';
-import {upload,recentFiles,view} from './queue.mjs?v=2b5e2371130f';
+import {captureDraft,draftSettings,resolveDraft} from './drafts.mjs?v=817838b29b9d';
+import {upload,recentFiles,view} from './queue.mjs?v=ed51ab36b607';
 import {$,toast,icon} from './ui.mjs?v=f87a5839c03a';
 
 // Only the local editor/compiler constructs graphs. Chat and paired devices
@@ -109,7 +109,7 @@ export function mountSuite(editor){
       check();
       const url=URL.createObjectURL(file);
       const item={url};refs.push(item);
-      Object.assign(item,await inspect(file,type,url),{nickname:description.slice(0,52)});
+      Object.assign(item,await inspect(file,type,url),{nickname:String(description||'').slice(0,52)});
       // Keep standalone audio tags stable when a reference video also has sound.
       if(type==='video'&&(p.audioRefs===false||items.some(x=>x.type==='audio')))item.sound=false;
     }
@@ -294,9 +294,10 @@ export function mountSuite(editor){
   },checkMemory:prepareAssistantMemory});
   async function phoneCommand(task,req,check,device){
     await check();
+    if(task==='attachSaved')return {type:chat.lookupPhoneInput(req.id,device).type};
     if(task==='chat'&&chat?.remoteCommand){
       const state=await chat.remoteCommand(req,check,device);
-      if(req.action==='preview')return state;
+      if(req.action==='preview'||state.videoChoice)return state;
       const byId=new Map(jobs.jobs().map(j=>[j.id,j]));
       // Resolve only results linked to turns in this visible conversation.
       let remaining=24;
@@ -332,14 +333,45 @@ export function mountSuite(editor){
     }
     throw Error('This workspace is unavailable. Check Studio on the computer.');
   }
-  remote=mount(mountRemote,'remote',{bridge:editor.bridge,phoneCommand,loadAudioModels:()=>audio?.loadModels(),busy:()=>assistantBusy||shared.busy(),jobs:jobs.jobs,cancel:jobs.cancel,submit:async(req,sourceId,verify)=>{
+  remote=mount(mountRemote,'remote',{bridge:editor.bridge,phoneCommand,loadAudioModels:()=>audio?.loadModels(),busy:()=>assistantBusy||shared.busy(),jobs:jobs.jobs,cancel:jobs.cancel,submit:async(req,sourceId,verify,device)=>{
     if(!['video','image','audio'].includes(req.kind))throw Error('Choose a supported model.');
     const {kind,model,mode,prompt,refs,seconds,ratio,audio}=req;
     const {seed,pixels,steps,draft,format}=req.options||{};
     const settings={random:seed==null,seed,draft,format,
       ...(mode==='edit'?{editResolution:pixels}:{pixels}),...(model==='hyperflow'?{flashSteps:steps}:{steps})};
-    const spec=await prepare({kind,model,mode,prompt,refs,seconds,ratio,audio,settings});
-    await verify?.();return jobs.enqueue(spec,sourceId);
+    const request={kind,model,mode,prompt,refs,seconds,ratio,audio,settings};
+    if(!refs?.some(r=>r.savedId)){
+      const spec=await prepare(request);
+      await verify?.();return jobs.enqueue(spec,sourceId);
+    }
+    // Resolve historical Chat files on this PC only at submission. Preserve
+    // ordering when other slots contain new uploads or Library selections.
+    await verify();
+    const sources=refs.map(ref=>ref.savedId?chat.lookupPhoneInput(ref.savedId,device):null);
+    const check=()=>{
+      refs.forEach((ref,i)=>{
+        if(ref.savedId&&(chat.lookupPhoneInput(ref.savedId,device)!==sources[i]||ref.type!==sources[i].type))
+          throw Error('Review the changed attachments in Chat.');
+      });
+    };
+    const checked=[];
+    try{
+      const profile=editor.profiles().find(p=>p.kind===kind&&p.id===model&&p.modes.includes(mode));
+      if(!profile||mode==='text')throw Error('Review the selected model and inputs.');
+      await readChatFiles(sources.filter(Boolean),profile,checked,check);
+      const uploaded=await restoreMedia({refs:refs.filter(r=>!r.savedId)});
+      let oldIndex=0,newIndex=0;
+      request.refs=refs.map(ref=>{
+        if(!ref.savedId)return uploaded.refs[newIndex++];
+        const file=checked[oldIndex++];
+        if(file.type==='video')file.sound=false;
+        return file;
+      });
+      await verify();check();
+      const spec=await prepare(request,{question:prompt,check});
+      await verify();check();
+      return jobs.enqueue(spec,sourceId);
+    }finally{for(const item of checked)URL.revokeObjectURL(item.url)}
   }});
   if(remote?.outcome)jobs.onOutcome?.(remote.outcome);
   installClipboard({toast,

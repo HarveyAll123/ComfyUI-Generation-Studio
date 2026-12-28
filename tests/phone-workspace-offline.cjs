@@ -21,7 +21,8 @@ async function run(browser,android){
   const clip={id:'b'.repeat(24),kind:'video',name:'Alpine-sunrise_00002_.mp4',size:4600000,time:image.time};
   const soundtrack={id:'c'.repeat(24),kind:'audio',name:'Alpine-wind_00003_.flac',size:35000000,time:image.time};
   const priorFailure='Choose just one generation model per message.';
-  let includeAudio=false;
+  let includeAudio=false,restoreSaved=false,restoreAttempts=0;
+  const savedId='e'.repeat(24),savedUpload='f'.repeat(24);
   function respond({op,request,...data}){
     calls.push({op,request,...data});
     if(op==='state')return {paired:true,models:mockModels,jobs:showResults?[{...image,model:'MiniMax H3',status:'completed',ready:true}]:[],workspace:allowed,name:'Test device'};
@@ -29,6 +30,17 @@ async function run(browser,android){
       const items=[image,...(showResults?[clip]:[]),...(includeAudio?[soundtrack]:[])]
         .filter(item=>data.kind==='all'||data.kind===item.kind);
       return {total:items.length,items};
+    }
+    if(op==='attachSaved'){
+      assert.deepEqual(data,{id:savedId});
+      // Simulate a stale handle on the second Generate. The phone must
+      // recheck the saved file, preserving the draft without submitting.
+      return ++restoreAttempts===1?{id:savedUpload}:{error:'Reattach the unavailable saved file.'};
+    }
+    if(op==='submit'){
+      assert.equal(data.mode,'frames');
+      assert.deepEqual(data.refs,[savedUpload,'pc-reference']);
+      return {ticket:'offline-only'};
     }
     if(op==='attach'){
       assert.deepEqual(data,{id:'a'.repeat(24)});
@@ -41,6 +53,16 @@ async function run(browser,android){
     if(op==='chat'&&delayChat){
       delayChat=false;
       return new Promise(resolve=>{releaseChat=()=>resolve(respond({op,request,...data}))});
+    }
+    if(op==='chat'&&restoreSaved){
+      const inputs=[
+        {tag:'@Image-5',name:'gallery.png',source:{savedId,size:1234}},
+        {tag:'@Image-8',name:image.name,source:{libraryId:image.id,size:image.size}}
+      ];
+      return {thread:request.thread,threads:[],busy:false,hidden:false,tags:inputs.map(r=>r.tag),references:inputs,models:[],
+        messages:[{role:'user',turn:'updated-turn',text:'Follow the last two references'},
+          {role:'assistant',turn:'updated-turn',text:'Pan from @Image-5 to @Image-8',
+            draft:{kind:'video',mode:'frames',model:'hyperflow',inputs}}]};
     }
     if(op==='chat')return {thread:request.thread,hidden:!!request.hidden,
       ...(request.thread==='one'?{error:priorFailure}:{}),
@@ -145,7 +167,7 @@ async function run(browser,android){
     assert.deepEqual(await page.evaluate(()=>window.alertKinds),['success','failure','chat']);
   }
   await tab('create');await fit();await capture('phone-create-workspace');
-  const sheet=page.locator('dialog.sr-sheet');
+  const sheet=page.locator('dialog.sr-sheet:not([data-chat])');
   const choose=name=>sheet.getByRole('button',{name,exact:true}).click();
   await page.locator('[data-choice=mode]').click();
   await choose('Edit image');
@@ -175,7 +197,28 @@ async function run(browser,android){
   const remove=sr('chat').getByRole('button',{name:'Remove autumn.png'});
   await remove.waitFor();
   assert.equal(await sr('chat').locator('img').count(),0);
-  await remove.click();
+  const chat=id=>sr('chat').locator('[data-chat="'+id+'"]');
+  const manual=async(id,value)=>{
+    await chat(id).evaluate((select,value)=>{
+      select.value=value;select.dispatchEvent(new Event('change',{bubbles:true}));
+    },value);
+  };
+  await chat('draft').click();
+  assert.equal(await chat('destination').inputValue(),'image:edit');
+  await chat('draft-text').fill('From this frame @Image1 make a video, 10s');
+  assert.equal(await chat('destination').inputValue(),'video:frames');
+  await manual('destination','video:omni');
+  await chat('draft-text').fill('From this frame @Image1 make a video, 15s');
+  assert.equal(await chat('destination').inputValue(),'video:omni');
+  await chat('apply-draft').click();
+  await sr('tags').getByText('autumn.png').waitFor();
+  assert.equal(await sr('mode').inputValue(),'omni');
+  assert.equal(await sr('seconds').inputValue(),'15');
+  assert.equal(await sr('prompt').inputValue(),'From this frame @Image-1 make a video, 15s');
+  assert.equal(await sr('tags').locator('img').count(),0);
+  await sr('tags').getByRole('button',{name:/Remove/}).click();
+  await sr('prompt').fill('');
+  await tab('chat');await remove.click();
   await attach.click();await choose('PC Library');
   await choose('Alpine-lake_00001_.png');
   await capture('phone-pc-picker');
@@ -328,8 +371,34 @@ async function run(browser,android){
   assert.equal(await field('status').isVisible(),true);
   assert.equal(await field('prompt').inputValue(),'Compare @Audio-2');
   assert.equal(await field('files').getByText(clip.name).count(),1);
+  await tab('create');await sr('prompt').fill('');
+  restoreSaved=true;
+  await tab('chat');
+  await field('messages').getByRole('button',{name:'Draft',exact:true}).click();
+  assert.equal(await field('destination').inputValue(),'video:frames');
+  await field('apply-draft').click();
+  await sr('tags').getByText('First · gallery.png').waitFor();
+  await sr('tags').getByText('Last · '+image.name).waitFor();
+  assert.equal(await sr('prompt').inputValue(),'Pan from @Image-1 to @Image-2');
+  assert.equal(await sr('tags').locator('img').count(),0);
+  assert.equal(calls.some(c=>['submit','attach','attachSaved'].includes(c.op)),false);
+  assert.equal(await sr('prompt').getAttribute('aria-invalid'),'false');
+  const start=calls.length;
+  await sr('send').click();
+  await page.locator('[data-tab=jobs][aria-pressed=true]').waitFor();
+  assert.deepEqual(calls.slice(start).filter(c=>['attachSaved','attach','submit'].includes(c.op)).map(c=>c.op),
+    ['attachSaved','attach','submit']);
+  assert.equal(JSON.stringify(calls.find(c=>c.op==='submit')).includes(savedId),false);
+  await tab('create');
+  await sr('send').click();
+  await sr('notice').filter({hasText:'Reattach the unavailable saved file.'}).waitFor();
+  assert.equal(restoreAttempts,2);
+  assert.equal(calls.filter(c=>c.op==='submit').length,1);
+  assert.equal(await sr('tags').locator('.sr-ref').count(),2);
+  restoreSaved=false;
   await tab('library');await transfer(image);
   await changeAccess(false);
+  assert.equal(await sr('tags').locator('.sr-ref').count(),0);
   assert.equal(await sheet.isVisible(),false);
   assert.equal(await field('files').textContent(),'');
   assert.deepEqual(errors,[]);

@@ -2,8 +2,10 @@ import {test} from 'node:test';
 import {strict as assert} from 'node:assert';
 import {detectIntent} from '../local_generation_studio/web/chat-intent.mjs';
 import {renderIntent} from '../local_generation_studio/web/chat-render-intent.mjs';
-import {namedModel,planRender} from '../local_generation_studio/web/chat-render-settings.mjs';
+import {namedModel,planRender,followupBrief,videoComparison} from '../local_generation_studio/web/chat-render-settings.mjs';
 import {chatFiles,chatFileLimit,checkChatFiles} from '../local_generation_studio/web/chat-media.mjs';
+import {resolvedBrief} from '../local_generation_studio/web/chat-format.mjs';
+import {activeHistory} from '../local_generation_studio/web/chat-history.mjs';
 import {autoTitle} from '../local_generation_studio/web/chat-titles.mjs';
 
 const video={kind:'video',modes:['text','omni','frames'],first:true,last:true,
@@ -16,6 +18,85 @@ const models=[mini,{...video,id:'pika',name:'Pika H3 Flex'},hyperflow,{...ming,i
 const draft=(question,options={})=>planRender({models,question,preferredModel:'h3',kind:'video',...options});
 const files=n=>Array.from({length:n},(_,i)=>({file:{name:i+'.png',size:24}}));
 const refs=chatFiles(files(9));
+
+test('speed and quality comparisons preserve timing and offer compatible installed video models only',()=>{
+  const q='Generate a 15s video using the high quality and fast video model available';
+  const {options,seconds}=videoComparison(q,[],models);
+  assert.equal(seconds,15);
+  assert.deepEqual(options.map(o=>o.id),['hyperflow','pika','h3']);
+  assert.ok(options.every(o=>o.description));
+  assert.deepEqual(videoComparison(q,[{type:'video'}],models).options.map(o=>o.id),['pika','h3']);
+  assert.equal(videoComparison(q,[],[mini]),undefined);
+  assert.equal(videoComparison(q+' using Pika H3 Flex',[],models),undefined);
+  assert.equal(videoComparison('Generate a 15s video',[],models),undefined);
+  const revision='Use the high quality and fast video model available';
+  assert.ok(!renderIntent(revision));
+  const brief=followupBrief(revision,'Draft a 15s video of waves using Pika H3','video',models);
+  assert.equal(videoComparison(brief,[],models).seconds,15);
+});
+
+test('unnamed video requests choose a balanced compatible model before the editor default',()=>{
+  const question='Generate a 15s video';
+  assert.equal(draft(question).model,'hyperflow');
+  assert.equal(draft(question,{models:models.slice(0,2)}).model,'pika');
+  assert.equal(draft(question,{models:[mini]}).model,'h3');
+  assert.equal(draft(question,{modelOverride:'pika'}).model,'pika');
+  assert.equal(draft(question+' using MiniMax H3').model,'h3');
+  assert.equal(draft(question+' using the highest quality model').model,'h3');
+  const fast=draft(question+' using the high quality and fast video model available');
+  assert.equal(fast.model,'hyperflow');
+  assert.equal(fast.flashSteps,6);
+  assert.equal(draft('Generate a 4s video',{models:[...models,{...mini,seconds:[4]}]}).model,'h3');
+  assert.equal(draft(question,{models:[mini,{...hyperflow,seconds:[5]}]}).model,'h3');
+  assert.equal(draft(question+' in Omni',{items:[{type:'video'}]}).model,'pika');
+});
+
+test('saved follow-ups keep timing across edits, ignore scene cues and track the active branch',()=>{
+  const history=[];
+  const add=(content,brief=content,kind='video')=>history.push({role:'user',content},
+    {role:'assistant',mode:'prompt',kind,brief,content:'A bright doorway. The first 5s show the morning light.'});
+  const current=()=>{
+    const branch=activeHistory(history);
+    return draft(resolvedBrief(branch,branch.at(-1),models));
+  };
+  add('Draft a 15s video of a hallway using Pika H3','Draft a 5s video using Pika H3');
+  add('Keep the hallway brighter','Keep the hallway brighter for 5s');
+  add('Add a light at 5s');
+  assert.deepEqual(current(),{kind:'video',mode:'text',model:'pika',seconds:15});
+  add('Make it 8s instead');
+  assert.equal(current().seconds,8);
+  add('Use HyperFlow H3 Flash instead');
+  history.at(-2).contextSkip=2;
+  assert.equal(current().seconds,15);
+  assert.equal(current().model,'hyperflow');
+  add('Generate it now','Generate it for 5s');
+  assert.equal(current().seconds,15);
+  add('Draft a new video of snow');
+  assert.equal(current().seconds,undefined);
+  add('Draft a 10 second voiceover','Draft a 10 second voiceover','audio');
+  add('Switch to video');
+  assert.equal(current().seconds,undefined);
+});
+
+test('explicit follow-up settings override only the requested fields',()=>{
+  const user={role:'user',content:'Draft a video of waves using Pika H3 for 15s in 16:9'};
+  const answer={role:'assistant',mode:'prompt',kind:'video',content:'The surf rolls in.'};
+  const history=[user,answer];
+  for(const q of ['Generate it. 8s','Generate it (8s)','Generate it again for 8s','Make it eight seconds',
+    'Generate the video with HyperFlow H3 Flash','Generate the video from this draft']){
+    assert.deepEqual(renderIntent(q,{history}),{kind:'video',reuse:false,followup:true},q);
+    const result=draft(followupBrief(q,user.content,'video',models));
+    assert.equal(result.seconds,/8s|eight/.test(q)?8:15,q);
+    assert.equal(result.model,q.includes('HyperFlow')?'hyperflow':'pika',q);
+    assert.equal(result.ratio,'16:9');
+  }
+  for(const q of ['15s please','duration: 15s','Keep the hallway brighter','It should be 15s']){
+    assert.equal(renderIntent(q,{history}),null,q);
+    assert.equal(detectIntent(q,{history}).kind,'video',q);
+  }
+  for(const q of ['Generate it for 15s but wait for approval','Draft a 15s prompt','Make it 15s but do not generate'])
+    assert.equal(renderIntent(q,{history}),null,q);
+});
 
 test('HyperFlow and Ming aliases override the open editor and H3 fallback',()=>{
   for(const [model,aliases] of [
@@ -97,7 +178,7 @@ test('HyperFlow uses images for Omni and requires a first frame in frames mode',
     const items=[{type}];
     assert.throws(()=>draft(q,{items}),/HyperFlow H3 Flash accepts image references only/);
     assert.throws(()=>draft('Generate video with Pika H3',{items,modelOverride:'hyperflow'}),/image references only/);
-    assert.equal(draft('Generate a video',{items:[refs[0],...items],preferredModel:'hyperflow'}).model,'h3');
+    assert.equal(draft('Generate a video',{items:[refs[0],...items],preferredModel:'hyperflow'}).model,'pika');
   }
   assert.throws(()=>draft(q,{items:[...refs,refs[0]]}),/up to 9/);
 });

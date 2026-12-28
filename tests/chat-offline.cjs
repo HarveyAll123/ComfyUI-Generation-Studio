@@ -136,25 +136,31 @@ async function main(){
     await dialog.getByLabel('Chat title').fill('Evening flight');
     await button('Save',dialog).click();
     await button('New chat').click();
+    await button('New chat').click();
+    assert.equal(await titles.count(),1);
+    assert.equal((await session()).threads.length,1);
+    assert.equal((await session()).unsent,undefined);
     await input.fill('Unsaved second chat');
+    await titles.first().click();
+    await button('New chat').click();
+    assert.equal(await input.inputValue(),'Unsaved second chat');
     await page.reload();await input.waitFor();
     assert.equal(await input.inputValue(),'Unsaved second chat');
     const named=rows.filter({hasText:'Evening flight'});
     await menu(named,'Delete');
     await button('Cancel',dialog).click();
-    assert.equal((await session()).threads.length,2);
+    assert.equal((await session()).threads.length,1);
     await menu(named,'Delete');
     await button('Delete',dialog).click();
     await page.reload();await input.waitFor();
     assert.equal(await input.inputValue(),'Unsaved second chat');
-    assert.equal(await titles.count(),1);
+    assert.equal(await titles.count(),0);
     assert.doesNotMatch(JSON.stringify(await session()),/Evening flight|cinematic room tone/);
-    await menu(rows.first(),'Delete');
-    await button('Delete',dialog).click();
+    assert.deepEqual((await session()).threads,[]);
+    await input.fill('');
     await page.reload();await input.waitFor();
-    assert.equal(await titles.count(),1);
     assert.equal(await input.inputValue(),'');
-    assert.equal((await session()).threads[0].messages.length,0);
+    assert.equal((await session()).unsent,undefined);
 
     // Exercise the real message renderer and Copy buttons with an in-page clipboard.
     await page.waitForFunction(()=>!document.querySelector('.as-new')?.disabled);
@@ -230,7 +236,7 @@ async function main(){
       assert.equal(await options.getAttribute('aria-expanded'),'false');
       assert.equal(await folder.count(),0);
       assert.doesNotMatch(await side.innerText(),/hidden conversations/i);
-      assert.doesNotMatch(await rows.first().locator('.as-more').getAttribute('title'),/hide|hidden/i);
+      if(await rows.count())assert.doesNotMatch(await rows.first().locator('.as-more').getAttribute('title'),/hide|hidden/i);
     };
     await discreet();
     await options.press('ArrowDown');
@@ -263,8 +269,8 @@ async function main(){
       assert.equal(await input.inputValue(),'');
       assert.equal(await content.isVisible(),false);
       const book=await session();
-      assert.equal(book.threads.length,1);
-      assert.equal(book.threads[0].messages.length,0);
+      assert.deepEqual(book.threads,[]);
+      assert.equal(book.selected,-1);
       assert.equal(book.hiddenThreads.length,1);
       assert.equal(book.hiddenThreads[0].messages.length,2);
       assert.equal(book.hiddenThreads[0].input,unsent);
@@ -304,6 +310,16 @@ async function main(){
     await send('What about a cozy kitchen?');
     await page.waitForFunction(()=>alerts.at(-1)===true);
     assert.equal(await input.inputValue(),'What about a cozy kitchen?');
+    await button('New chat').click();
+    const beforeFailure=await page.evaluate(()=>alerts.length);
+    replies.push(null);
+    await send('A first message with a failed response');
+    await page.waitForFunction(n=>alerts.length>n&&alerts.at(-1)===true,beforeFailure);
+    assert.equal(await titles.count(),1);
+    assert.equal((await session()).threads.length,1);
+    assert.equal((await session()).unsent.input,'A first message with a failed response');
+    await page.reload();await input.waitFor();
+    assert.equal(await input.inputValue(),'A first message with a failed response');
     assert.deepEqual(errors,[]);
     console.log('Offline chat passed. Model greetings, routing, draft review, titles, deletion, formatting, copy, sidebar and conversation privacy.');
   }finally{await browser.close()}

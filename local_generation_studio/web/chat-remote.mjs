@@ -1,6 +1,8 @@
+import {activeHistory,turnRequest,turnRefs} from './chat-history.mjs?v=9fd537eb3fa5';
+import {phoneDraftPlan} from './phone-draft.mjs?v=376103b2abe0';
 import {getType} from './reuse-media.mjs?v=83abf05ab2eb';
-import {cleanText} from './chat-format.mjs?v=6b8d10a9f40c';
-import {namedModel,planRender} from './chat-render-settings.mjs?v=e2093c9de3c6';
+import {cleanText,displayReply,resolvedBrief} from './chat-format.mjs?v=be702064e1e7';
+import {namedModel,planRender} from './chat-render-settings.mjs?v=1ef06aa3d42f';
 
 // A projection of one requested folder only. Never serialize a session, model
 // descriptor, composer, raw file, user profile or an internal runtime error.
@@ -15,23 +17,73 @@ export function remoteError(error){
   return text;
 }
 
+// A turn handle changes on every reply. Bind a validated phone handle to
+// the immutable attachment ID instead. Never persist a device, an input
+// handle or an original file in chat metadata.
+const phoneInputs=new Map();
+export function rememberPhoneInputs(items,handles,device){
+  if(!device||!Array.isArray(handles)||items.length!==handles.length)return;
+  items.forEach(({id,file},index)=>{
+    const handle=handles[index];
+    if(!id||!file?.size||!/^[0-9a-f]{24}$/.test(handle))return;
+    phoneInputs.set(id,{device,handle,size:file.size});
+    if(phoneInputs.size>512)phoneInputs.delete(phoneInputs.keys().next().value);
+  });
+}
+// Desktop-only, scoped to one paired device, project, folder and exact
+// attachment. Never hold a File here or send its persistent ID to the phone.
+export function savedPhoneInputs(){
+  const handles=new Map(),keys=new Map();
+  function source(project,thread,hidden,device,item){
+    const size=item?.file?.size;
+    if(!thread?.remoteId||!device||!item?.id||item.deleted||item.missing||!size||size>24*1024*1024)return;
+    const record={project,thread:thread.remoteId,hidden,device,id:item.id,tag:item.tag,type:item.type};
+    const key=JSON.stringify(record);
+    let savedId=keys.get(key);
+    if(!savedId){
+      savedId=Array.from(crypto.getRandomValues(new Uint8Array(12)),b=>b.toString(16).padStart(2,'0')).join('');
+      keys.set(key,savedId);
+    }
+    handles.delete(savedId);
+    handles.set(savedId,record);
+    if(handles.size>1024){
+      const first=handles.keys().next().value;
+      keys.delete(JSON.stringify(handles.get(first)));
+      handles.delete(first);
+    }
+    return {savedId,size};
+  }
+  return {source,lookup:(key,device)=>device&&handles.get(key)?.device===device?handles.get(key):null};
+}
+function phoneRef(item,device,savedSource){
+  const ref={tag:item.tag,name:label(item.name,140)};
+  const saved=phoneInputs.get(item.id);
+  if(!item.deleted&&!item.missing&&(!saved||saved.device===device)){
+    const source=savedSource?.(item);
+    if(saved)ref.source={inputId:saved.handle,size:saved.size,...source};
+    else if(source)ref.source=source;
+  }
+  return ref;
+}
+
 // Derive only from a sent turn. Unsent desktop proposals stay on the PC.
 // Never let a model-written prompt select a workflow or override its settings.
 function draftFor(msg,request,models,text){
   const kind=msg.kind;
   const question=msg.brief||request?.content||'Draft';
   const items=msg.refs||request?.refs||[];
-  const prompt=cleanText(msg.content);
+  const prompt=cleanText(msg.prompt||msg.content);
   const draft={kind};
   if(prompt!==text)draft.prompt=prompt;
   try{
-    const preferredModel=models.find(m=>m.kind===kind&&m.name===msg.job?.name)?.id;
+    const preferredModel=models.find(m=>m.kind===kind&&(m.name===msg.job?.name||m.id===msg.job?.model))?.id;
     const plan=planRender({question,kind,items,models,preferredModel,describedAudio:true});
     draft.mode=plan.mode;
     if(safeId(plan.model))draft.model=plan.model;
     if(plan.parts)draft.parts=plan.parts.length;
     draft.settings={...plan.settings,ratio:plan.ratio,seconds:plan.totalSeconds||plan.seconds,audio:plan.audio,flashSteps:plan.flashSteps};
   }catch{
+    draft.mode=phoneDraftPlan(question,items,models,{kind}).mode;
     // Keep the text usable when a model has since been removed. Require a
     // deliberate model choice instead of silently switching to another model.
     try{
@@ -41,14 +93,14 @@ function draftFor(msg,request,models,text){
   }
   return draft;
 }
-export function remoteChatState({threads,hidden,selected,titleOf,summary,jobId,settings,items,savedItems,pending,turns,models,model,error,busy,stage,mediaModels=[]}){
+export function remoteChatState({device,threads,hidden,selected,titleOf,summary,jobId,settings,items,savedItems,savedSource,pending,revisionIndex,turns,models,model,error,busy,stage,mediaModels=[]}){
   if(selected&&!threads.includes(selected))throw Error('Chat unavailable. Choose another conversation.');
   const id=selected?.remoteId||'';
   const list=threads.slice(0,60);
   if(selected&&!list.includes(selected))list.push(selected);
   const saved=(savedItems||selected?.savedFiles||[]).filter(r=>!r.missing&&validTag(r.tag)).slice(-256);
   const reserved=[...(selected?.savedFiles||[]),...(selected?.fileHistory||[]),...items].map(r=>r.tag);
-  const references=saved.map(r=>({tag:r.tag,name:label(r.name,140)}));
+  const references=saved.map(r=>phoneRef(r,device,savedSource));
   const available=(models||[]).filter(m=>!m.adapter&&safeId(m.id)&&m.locations?.length);
   const current=available.find(m=>m.id===model);
   const modelChoice=m=>({id:m.id,name:label(m.name),vision:!!m.vision,audio:!!m.audio,
@@ -64,18 +116,26 @@ export function remoteChatState({threads,hidden,selected,titleOf,summary,jobId,s
   };
   if(current&&!page.models.some(m=>m.id===model))page.models.push(modelChoice(current));
   if(error)page.error=remoteError(error);
-  if(busy&&stage)page.stage=remoteError(stage);
+  if(busy&&pending&&revisionIndex!=null){
+    page.revising=true;
+    page.stage='Generating reply…';
+  }else if(busy&&stage)page.stage=remoteError(stage);
   // Protect room for job status and output labels under the relay's 235 kB
   // envelope. Prefer complete recent turns over silently cutting an answer.
   if(size(references)>48000)page.references=references.slice(-64);
   let remaining=195000-size(page);
-  const messages=[...(selected?.messages||[])];
+  const messages=(selected?.messages||[]).slice(0,page.revising?revisionIndex:undefined);
+  const context=activeHistory(messages),active=new Set(context);
   if(pending)messages.push(pending);
   for(const msg of messages.reverse()){
     if(!['assistant','user'].includes(msg.role))continue;
-    const text=summary(msg);
+    const request=turns?.get(msg)?.request||turnRequest(selected,msg);
+    const display=displayReply(msg,request);
+    const text=summary(display);
     const record={role:msg.role,text:[text,msg.notice, msg.held&&remoteError(msg.held)].filter(Boolean).join('\n\n')};
     if(msg.incomplete)record.incomplete=true;
+    if(msg!==pending&&!active.has(msg))record.earlier=true;
+    else if(['edit','regenerate'].includes(msg.revisionKind))record.revisionKind=msg.revisionKind;
     if(msg.role==='assistant'&&['director','phone','queue','library'].includes(msg.target)){
       record.target=msg.target;
       if(msg.target==='director'&&['project','selected','preview','export'].includes(msg.review))record.review=msg.review;
@@ -84,8 +144,12 @@ export function remoteChatState({threads,hidden,selected,titleOf,summary,jobId,s
     if(turn)record.turn=turn;
     if(msg.files?.length)record.files=msg.files.slice(0,9).map(v=>label(v,140));
     if(msg.job)record.jobIds=(msg.job.parts||[msg.job]).map(jobId).filter(safeId).slice(0,64);
-    if(msg.role==='assistant'&&msg.mode==='prompt'&&!msg.incomplete&&['image','video','audio'].includes(msg.kind)){
-      record.draft=draftFor(msg,turns?.get(msg)?.request,mediaModels,record.text);
+    if(msg.role==='assistant'&&display.mode==='prompt'&&!msg.incomplete&&['image','video','audio'].includes(display.kind)){
+      const inputs=turnRefs(selected,msg).filter(r=>validTag(r.tag)).slice(0,9);
+      const branch=active.has(msg)?context:activeHistory(selected.messages,selected.messages.indexOf(msg));
+      const brief=resolvedBrief(branch,msg,mediaModels);
+      record.draft=draftFor({...display,brief,refs:inputs.map(({tag,type})=>({tag,type}))},request,mediaModels,record.text);
+      if(inputs.length)record.draft.inputs=inputs.map(item=>phoneRef(item,device,savedSource));
       if(size(record)+1>remaining)delete record.draft;
     }
     const cost=size(record)+1;

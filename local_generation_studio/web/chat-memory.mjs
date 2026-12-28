@@ -1,5 +1,6 @@
+import {activeHistory,turnRefs} from './chat-history.mjs?v=9fd537eb3fa5';
 import {chatFiles,chatTypes,checkChatFiles} from './chat-media.mjs?v=663cef651afd';
-import {mapMentions} from './graph.mjs?v=562bcdb91d61';
+import {mapMentions} from './graph.mjs?v=ac6b19c67ff2';
 import {saveFiles,loadFiles,deleteFiles} from './chat-storage.mjs?v=4b700c981777';
 import {btn,el} from './ui.mjs?v=f87a5839c03a';
 
@@ -39,8 +40,9 @@ export function chatMemory({current,save,paint,toast,busy}){
   }
   function forMessage(msg,t=current()){
     const s=state(t);
-    if(!msg?.refs)return msg?.files?.length?[]:refs(t);
-    return msg.refs.map(r=>s.all.get(r.id)||s.items.find(x=>x.id===r.id)||{...r,missing:true});
+    const inputs=msg?.role&&t.messages.includes(msg)?turnRefs(t,msg):msg?.refs||[];
+    return inputs.map(r=>r.deleted||r.missing?{...r,missing:true}:
+      s.all.get(r.id)||s.items.find(x=>x.id===r.id)||{...r,missing:true});
   }
   function prepare(files,t=current()){
     const s=state(t);
@@ -69,9 +71,19 @@ export function chatMemory({current,save,paint,toast,busy}){
   function target(items){
     return items.every(f=>f.type==='image')?'image':items.every(f=>f.type==='audio')?'audio':'video';
   }
-  function select(question,prior,includePrior=false,s=state()){
+  function select(question,prior,includePrior=false,s=state(),history=activeHistory(current().messages)){
     const selected=[...s.items],tags=new Set();
     mapMentions(question,tag=>{tags.add(tag);return tag});
+    if(!tags.size&&s.all&&history.some(m=>m.revisionKind)){
+      // A reference still exists in Saved files after a revision. Explicit
+      // @tags may select it, but “the previous image” must follow this version.
+      const visible=new Map();
+      for(const m of history)for(const ref of m.refs||[]){
+        if(!ref.deleted&&s.all.has(ref.id))visible.set(ref.tag,s.all.get(ref.id));
+      }
+      for(const ref of prior?.refs||[])if(!ref.deleted&&s.all.has(ref.id))visible.set(ref.tag,s.all.get(ref.id));
+      s={...s,saved:[...visible.values()]};
+    }
     if(!tags.size){
       // Select just the requested medium when a previous turn mixed media.
       const ordinal=['first','second','third','fourth','fifth','sixth','seventh','eighth','ninth'];

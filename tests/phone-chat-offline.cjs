@@ -1,21 +1,25 @@
 // Isolated companion UI test. No access to Studio, device storage or inference.
-const {chromium}=require('playwright-core');
+const {chromium,webkit}=require('playwright-core');
 const assert=require('node:assert/strict');
 const path=require('node:path');
 const dir=path.resolve(__dirname,'../local_generation_studio/web');
 
 async function main(){
-  const browser=await chromium.launch({headless:true,args:['--disable-gpu','--disable-background-networking','--disable-sync']});
+  const safari=process.env.STUDIO_WEBKIT==='1';
+  const browser=safari?await webkit.launch({headless:true}):
+    await chromium.launch({headless:true,args:['--disable-gpu','--disable-background-networking','--disable-sync']});
   try{
-    const context=await browser.newContext({offline:true,serviceWorkers:'block',hasTouch:true,isMobile:true,viewport:{width:320,height:700}});
+    const context=await browser.newContext({offline:!safari,serviceWorkers:'block',hasTouch:true,isMobile:true,viewport:{width:320,height:700}});
     const unexpected=[],errors=[];
     await context.route('**/*',route=>{
-      const {host,pathname}=new URL(route.request().url());
+      const {host,pathname,protocol,origin}=new URL(route.request().url());
+      // WebKit also intercepts object URLs created by the offline fixture.
+      if(protocol==='blob:'&&origin==='https://offline.invalid')return route.continue();
       if(host==='offline.invalid'){
         if(pathname==='/')return route.fulfill({contentType:'text/html',body:
           '<meta name=viewport content="width=device-width"><link rel=stylesheet href="/remote.css">'+
           '<body class="sr-mobile"><main class="sr-shell"><section data-page="chat"></section></main></body>'});
-        if(pathname==='/phone-controls.mjs'||pathname==='/phone-chat.mjs'||pathname==='/remote.css')return route.fulfill({
+        if(pathname==='/phone-controls.mjs'||pathname==='/phone-chat.mjs'||pathname==='/chat-markdown.mjs'||pathname==='/remote.css')return route.fulfill({
           path:path.join(dir,pathname),contentType:pathname.endsWith('mjs')?'text/javascript':'text/css'});
         if(pathname==='/favicon.ico')return route.abort();
       }
@@ -29,6 +33,7 @@ async function main(){
       const {mountPhoneChat}=await import('/phone-chat.mjs');
       window.calls=[];window.uploads=[];window.privacy=true;
       const chats=[{id:'other',title:'Sound sketch'},{id:'existing',title:'Desktop conversation'}];
+      window.desktopReply=()=>chats.reverse();
       let model='one',busy=false;
       const threads={existing:[{role:'assistant',text:'**Hello** <img src="https://outside.invalid">',files:['portrait.png'],jobIds:['j']}]};
       window.unrelatedReply=()=>threads.existing.push({role:'assistant',text:'A separate topic.'});
@@ -50,6 +55,20 @@ async function main(){
           calls.push(data);
           let thread=data.thread;
           const hidden=data.hidden===true;
+          if(window.video){
+            if(['send','edit'].includes(data.action)){
+              if(!data.model&&!data.text.includes(' using ')){
+                return {videoChoice:{seconds:15,mode:'omni',token:'choice-one',options:[
+                  {id:'hyperflow',name:'HyperFlow H3 Flash',description:'Fast with high detail.'},
+                  {id:'pika',name:'Pika H3 Flex',description:'More control over motion.'}
+                ]}};
+              }
+              video.jobs.push(data);
+              video.messages=[{role:'user',text:data.text,turn:'video-one'},{role:'assistant',text:'Queued',turn:'video-one'}];
+            }
+            return {thread:video.messages.length?'clip':'',threads:[{id:'clip',title:'Sunlight'}],busy:false,
+              messages:video.messages,hidden:false,tags:[],model:'one',models:[]};
+          }
           const target=chats.find(t=>t.id===thread&&!!t.hidden===hidden);
           if(thread&&!target)throw Error('Chat unavailable');
           if(window.delayFolder&&data.action==='state'&&hidden&&!thread)
@@ -89,6 +108,7 @@ async function main(){
           return result;
         },
         notify(value){window.notice=value},library(){window.opened=true},privacy:()=>window.privacy,
+        videoDescription:(id,mode)=>id==='pika'&&mode==='omni'?'Good for varied camera motion.':'',
         models:()=>[{kind:'video',id:'pika',name:'Pika H3 Flex',modes:['omni','text']}],
         currentDraft:()=>({kind:'image',prompt:'Unrelated Create draft'}),
         draftPlan:(text,refs)=>{window.planned={text,count:refs.length};return {kind:'video',mode:'text',model:'pika'}},
@@ -140,7 +160,10 @@ async function main(){
     assert.ok((await field('prompt').inputValue()).trim().length>0);
     assert.equal(await page.evaluate(()=>calls.some(c=>c.action==='send')),false);
     await field('prompt').fill('My unsent draft');
+    await page.evaluate(()=>window.desktopReply());
     await history();
+    await page.waitForFunction(()=>document.querySelector('.sr-chat-row button span')?.textContent==='Desktop conversation');
+    assert.deepEqual(await page.evaluate(()=>calls.at(-1)),{action:'state',thread:'',hidden:false});
     await fit();
     await titleButton('Sound sketch').waitFor();
     await field('search').fill('CONVER');
@@ -206,6 +229,7 @@ async function main(){
     await page.getByText('Done!',{exact:true}).waitFor();
     await field('draft').click();
     assert.equal(await field('draft-text').inputValue(),'Pan from @Image-3 toward @Video-1');
+    assert.equal(await field('video-advice').innerText(),'Good for varied camera motion.');
     assert.equal(await field('draft-ink').locator('.sr-chat-tag').count(),2);
     assert.equal(await field('review').locator('img,video,audio').count(),0);
     await field('apply-draft').click();
@@ -221,6 +245,7 @@ async function main(){
     await field('prompt').fill('My current video using Pika');
     await field('draft').click();
     assert.equal(await field('draft-text').inputValue(),'My current video using Pika');
+    assert.equal(await field('video-advice').isVisible(),false);
     assert.equal(await field('draft-model').inputValue(),'pika');
     assert.deepEqual(await page.evaluate(()=>window.planned),{text:'My current video using Pika',count:0});
     await field('close-draft').click();
@@ -323,13 +348,68 @@ async function main(){
     assert.equal(await field('files').locator('img').count(),0);
     await page.evaluate(()=>chat.refresh());
     assert.equal(await field('files').locator('img').count(),1);
+    const choice=field('video-choice'),cancelChoice=choice.locator('[data-video-cancel]');
+    const jobs=()=>page.evaluate(()=>video.jobs);
+    const command='Generate a 15s video';
+    const uploadsBefore=await page.evaluate(()=>uploads.length);
+    await page.evaluate(()=>{window.video={jobs:[],messages:[]}});
+    await field('prompt').fill(command);
+    await field('send').click();
+    await choice.waitFor();
+    assert.equal(await choice.getByRole('heading').textContent(),'Choose a video model');
+    assert.match(await choice.innerText(),/15s/);
+    const first=choice.locator('[data-video-model=hyperflow]');
+    assert.match(await first.innerText(),/Recommended/i);
+    assert.match(await first.innerText(),/Fast with high detail/);
+    assert.match(await first.innerText(),/Generate/);
+    assert.equal(await field('send').isEnabled(),false);
+    await fit();await preview('video-choice');
+    await cancelChoice.click();
+    await choice.waitFor({state:'hidden'});
+    assert.equal(await field('prompt').inputValue(),command);
+    assert.equal(await field('files').locator('.sr-ref').count(),1);
+    assert.deepEqual(await jobs(),[]);
+    await field('send').click();
+    await choice.waitFor();
+    await page.evaluate(()=>chat.cover());
+    await choice.waitFor({state:'hidden'});
+    await page.evaluate(()=>chat.refresh());
+    assert.deepEqual(await jobs(),[]);
+    assert.equal(await field('prompt').inputValue(),command);
+    await field('send').click();
+    await choice.waitFor();
+    await choice.locator('[data-video-model=pika]').evaluate(b=>{b.click();b.click()});
+    await field('messages').getByText('Queued').waitFor();
+    assert.equal(await page.evaluate(()=>uploads.length),uploadsBefore+1);
+    assert.deepEqual(await jobs(),[{action:'send',text:command,thread:'',refs:['ref'+(uploadsBefore+1)],model:'video:choice-one:pika'}]);
+    const edited='Make a 15s video of afternoon sunlight';
+    await field('prompt').fill('Unrelated unsent draft');
+    await field('messages').locator('[data-revise=edit]').click();
+    await field('revision-text').fill(edited);
+    await field('confirm-revision').click();
+    await choice.waitFor();
+    assert.match(await field('messages').textContent(),/Queued/);
+    await page.keyboard.press('Escape');
+    await field('revise').waitFor();
+    assert.equal(await field('revision-text').inputValue(),edited);
+    assert.equal((await jobs()).length,1);
+    await field('confirm-revision').click();
+    await first.click();
+    await field('messages').getByText(edited+' using HyperFlow H3 Flash').waitFor();
+    assert.equal(await field('prompt').inputValue(),'Unrelated unsent draft');
+    assert.deepEqual((await jobs())[1],{action:'edit',text:edited+' using HyperFlow H3 Flash',turn:'video-one',thread:'clip',hidden:false});
+    await field('prompt').fill(command);
+    await field('send').click();
+    await choice.waitFor();
     await page.evaluate(()=>chat.reset());
+    await choice.waitFor({state:'hidden'});
+    assert.equal((await jobs()).length,2);
     assert.equal(await page.locator('img').count(),0);
     assert.equal(await field('prompt').inputValue(),'');
     assert.equal(await field('messages').textContent(),'');
     assert.deepEqual(errors,[]);
     assert.deepEqual(unexpected,[]);
-    console.log('Phone Chat offline OK: history, model picker, rename, automatic title, hide, hidden polling, restore, confirmed deletion, drafts, privacy, uploads, tags, Library, reset.');
+    console.log(browser.browserType().name()+' Phone Chat offline OK: history, model picker, rename, automatic title, hide, hidden polling, restore, confirmed deletion, drafts, privacy, uploads, tags, Library, video choice, reset.');
   }finally{await browser.close()}
 }
 main().catch(e=>{console.error(e);process.exitCode=1});

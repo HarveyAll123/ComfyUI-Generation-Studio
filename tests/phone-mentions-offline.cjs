@@ -16,7 +16,7 @@ async function test(){
         if(url.pathname==='/')return route.fulfill({contentType:'text/html; charset=utf-8',body:
           '<meta name="viewport" content="width=device-width,initial-scale=1"><link rel=stylesheet href="/remote.css">'+
           '<body class="sr-mobile"><main class="sr-shell sr-chat-mode sr-short"><section data-page="chat"></section></main></body>'});
-        if(['/phone-chat.mjs','/phone-controls.mjs','/remote.css'].includes(url.pathname))return route.fulfill({
+        if(['/phone-chat.mjs','/chat-markdown.mjs','/phone-controls.mjs','/remote.css'].includes(url.pathname))return route.fulfill({
           path:path.join(web,url.pathname),contentType:url.pathname.endsWith('.css')?'text/css':'text/javascript'});
         if(url.pathname==='/favicon.ico')return route.abort();
       }
@@ -46,9 +46,17 @@ async function test(){
           if(window.branch&&req.action==='preview'&&req.turn==='turn-one')return {tag:req.tag,poster};
           if(window.branch){
             const next=window.branch;
-            if(next.fail&&req.action!=='state')throw Error('The conversation changed.');
-            if(req.action==='edit')next.messages[0].text=req.text;
-            if(req.action==='edit'||req.action==='regenerate')next.busy=true;
+            if(req.action==='edit'||req.action==='regenerate'){
+              // Hold the first response for a simulated slow mobile network.
+              await new Promise(resolve=>{window.releaseRevision=resolve});
+              if(next.fail)throw Error('The conversation changed.');
+              window.beforeRevision=structuredClone(next);
+              const index=next.messages.findIndex(m=>m.role==='user'&&m.turn===req.turn);
+              next.messages.splice(index+1);
+              if(req.action==='edit')next.messages[index].text=req.text;
+              next.messages[index].revisionKind=req.action;
+              Object.assign(next,{busy:true,revising:true,stage:'Generating reply…',error:''});
+            }
             return structuredClone(next);
           }
           if(req.action==='preview'){
@@ -137,7 +145,8 @@ async function test(){
     await page.evaluate(async()=>{
       window.branch={thread:'t',threads:[{id:'t',title:'Dawn'}],busy:false,
         tags:['@Image-1'],reservedTags:['@Image-1'],references:[{tag:'@Image-1',name:'new.jpg'}],
-        messages:[{role:'user',turn:'turn-one',text:'Describe @Image-1',files:['@Image-1 · dawn.jpg']},
+        messages:[{role:'user',text:'Keep this earlier message.'},
+          {role:'user',turn:'turn-one',text:'Describe @Image-1',files:['@Image-1 · dawn.jpg']},
           {role:'assistant',turn:'turn-one',text:'A station at dawn.'},
           {role:'user',text:'Later message without an editable turn'}]};
       window.calls=[];window.privacy=false;await chat.refresh();window.attach();
@@ -146,7 +155,7 @@ async function test(){
     await input.fill(draft);
     const dialog=page.locator('dialog[data-chat=revise]');
     const edit=log.getByRole('button',{name:'Edit',exact:true});
-    const regenerate=log.getByRole('button',{name:'Regenerate',exact:true});
+    const regenerate=log.getByRole('button',{name:'Regenerate reply',exact:true});
     const sendEdit=dialog.getByRole('button',{name:'Send edit'});
     const change=dialog.getByRole('textbox'),skip=dialog.getByRole('checkbox');
     const cancel=dialog.getByRole('button',{name:'Cancel'});
@@ -161,7 +170,12 @@ async function test(){
     assert.equal(await change.inputValue(),'Describe @Image-1');
     assert.match(await dialog.textContent(),/dawn.jpg/);
     assert.doesNotMatch(await dialog.textContent(),/new.jpg/);
-    assert.match(await dialog.textContent(),/AI memory/);
+    assert.match(await dialog.textContent(),/later messages will disappear/);
+    assert.match(await dialog.textContent(),/If it fails, they’ll return/);
+    assert.match(await dialog.textContent(),/Don’t show again/);
+    const hint=dialog.locator('[data-chat=revision-hint]');
+    assert.match(await hint.innerText(),/reuse the original attachments.*can queue a job/);
+    assert.doesNotMatch(await dialog.innerText(),/No media will be generated/);
     assert.equal(await dialog.locator('mark.sr-chat-tag').count(),1);
     await capture('edit');
     await change.evaluate(el=>{el.setSelectionRange(11,11);el.dispatchEvent(new Event('select'))});
@@ -173,6 +187,8 @@ async function test(){
     await regenerate.click();await dialog.waitFor();
     assert.equal(await skip.isChecked(),false);
     assert.equal(await change.isVisible(),false);
+    assert.match(await hint.innerText(),/rewrite the reply.*No media will be generated/);
+    assert(await dialog.getByRole('button',{name:'Regenerate',exact:true}).isVisible());
     await capture('regenerate');
     await cancel.click();assert.deepEqual(await calls(),[]);
     await edit.click();await change.fill('Missing @Image-2');
@@ -185,23 +201,69 @@ async function test(){
     await capture('edit-short');
     const rectConfirm=await sendEdit.boundingBox();
     assert(rectConfirm.y+rectConfirm.height<=346&&rectConfirm.x+rectConfirm.width<=320);
+    const pending=log.locator('.sr-reply-pending');
+    const pendingView=async()=>{
+      assert.equal(await pending.innerText(),'Generating reply…');
+      assert.equal(await log.locator('[data-revise]').count(),0);
+      const transcript=await log.innerText();
+      assert.match(transcript,/Keep this earlier message/);
+      assert.match(transcript,/Redo @Image-1/);
+      assert.match(transcript,/dawn.jpg/);
+      assert.doesNotMatch(transcript,/Describe @Image-1|A station|Later message|Revised scene/);
+      assert(await page.locator('[data-chat=send]').isDisabled());
+      await intact();
+    };
+    const release=async()=>{
+      await page.evaluate(()=>{window.releaseRevision();delete window.releaseRevision});
+      await page.waitForFunction(()=>!document.querySelector('[data-chat=composer]').disabled);
+    };
     await sendEdit.click();await dialog.waitFor({state:'hidden'});
-    await page.waitForFunction(()=>!document.querySelector('[data-revise]'));
+    await pendingView();
     assert.deepEqual(await calls(),[{action:'edit',turn:'turn-one',thread:'t',hidden:false,text:'Redo @Image-1'}]);
-    await intact();
-    await page.evaluate(async()=>{branch.busy=false;await chat.refresh()});
+    await release();await pendingView();
+    await page.evaluate(async()=>{
+      Object.assign(branch,{busy:false,revising:false});
+      branch.messages.push({role:'assistant',turn:'turn-one',text:'A station at sunset.'},
+        {role:'user',text:'Later message to remove on regenerate'});
+      await chat.refresh();
+    });
+    assert.equal(await pending.count(),0);
+    assert.match(await log.innerText(),/A station at sunset/);
+    assert.doesNotMatch(await log.innerText(),/A station at dawn|Later message without/);
     await edit.click();await dialog.waitFor();
     assert.equal(await skip.isVisible(),false);
+    assert.equal(await hint.isVisible(),true);
+    assert.match(await hint.innerText(),/can queue a job/);
+    const hintBox=await hint.boundingBox();
+    assert(hintBox.y>=0&&hintBox.y+hintBox.height<=346);
     assert.equal(await change.inputValue(),'Redo @Image-1');
     await cancel.click();
     await regenerate.click();
-    await page.waitForFunction(()=>!document.querySelector('[data-revise]'));
+    await pendingView();
     assert.equal(await dialog.isVisible(),false);
     assert.deepEqual((await calls()).at(-1),{action:'regenerate',thread:'t',hidden:false,turn:'turn-one'});
+    await release();await pendingView();
+    await page.evaluate(async()=>{
+      window.branch={...beforeRevision,error:'Reply failed.'};await chat.refresh();
+    });
+    assert.equal(await pending.count(),0);
+    assert.match(await log.innerText(),/A station at sunset/);
+    assert.match(await log.innerText(),/Later message to remove on regenerate/);
+    assert.match(await page.locator('[data-chat=status]').innerText(),/Reply failed/);
+    await regenerate.click();await pendingView();await release();await pendingView();
+    await page.evaluate(async()=>{
+      Object.assign(branch,{busy:false,revising:false,fail:true});
+      branch.messages.at(-1).turn='turn-two';
+      branch.messages.push({role:'assistant',text:'Revised scene.',turn:'turn-two'});
+      await chat.refresh();
+    });
+    assert.deepEqual(await log.locator('.sr-turn-version').allTextContents(),['Regenerated']);
+    assert.doesNotMatch(await log.innerText(),/A station|Later message/);
     await intact();
-    await page.evaluate(async()=>{branch.busy=false;branch.fail=true;await chat.refresh()});
-    await regenerate.click();
+    await regenerate.click();await pendingView();await release();
     await page.locator('[data-chat=status]').getByText('The conversation changed.').waitFor();
+    assert.equal(await pending.count(),0);
+    assert.match(await log.innerText(),/Revised scene/);
     await intact();
     assert.deepEqual(errors,[]);
     console.log(browser.browserType().name()+' phone tags, privacy, long replies, edit, regenerate, cancellation, busy state and draft preservation passed.');

@@ -1,6 +1,6 @@
 // Read older Studio prompts without running or reusing any nodes from history.
 // Only known settings and references reachable from the exact saved output survive.
-import {dimensions,displayTags,frameCount,limits,ratios,tags} from './graph.mjs?v=562bcdb91d61';
+import {dimensions,displayTags,frameCount,limits,ratios,tags} from './graph.mjs?v=ac6b19c67ff2';
 
 import {mingCanvas} from './edit-size.mjs?v=a4e79d0a022d';
 

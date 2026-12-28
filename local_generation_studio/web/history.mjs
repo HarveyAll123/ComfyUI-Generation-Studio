@@ -1,8 +1,8 @@
 import {bindMedia} from './media-clipboard.mjs?v=9db712bfc336';
 import {libraryFolder} from './library-folder.mjs?v=bb64133208bc';
 import {$,el,btn,icon,ideas,toast} from './ui.mjs?v=f87a5839c03a';
-import {names} from './graph.mjs?v=562bcdb91d61';
-import {view,recentFiles,storage} from './queue.mjs?v=2b5e2371130f';
+import {names} from './graph.mjs?v=ac6b19c67ff2';
+import {view,recentFiles,storage} from './queue.mjs?v=ed51ab36b607';
 import {libraryPage,stamp} from './order.mjs?v=157c7eb5716f';
 
 const key=f=>f.subfolder+'/'+f.filename;

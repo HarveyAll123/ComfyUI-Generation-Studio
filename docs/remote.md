@@ -34,7 +34,7 @@ New phones start with **Basic access**. They can use **Create** and **My jobs**.
 
 | Tab | What becomes available |
 | --- | --- |
-| Chat | Open Main or Hidden, create conversations, rename, hide, restore or delete a chat, select the desktop language model, attach references and insert @ tags. Ask for a draft to plan first. A request to generate can start a real job on your computer. |
+| Chat | Open Main or Hidden, create conversations, rename, hide, restore or delete a chat, select the desktop language model, attach references and insert @ tags. Ask for a draft to plan first. When several video models fit your request for both speed and quality, compare them on the phone and tap **Generate** beside one. **Cancel** keeps your prompt and attachments. Other generation requests can start a job immediately on your computer. |
 | Director | Create or edit projects and shots, add references, review plans, run shots, build a preview and export MP4 on the computer. Changes affect the desktop project. |
 | Library | Search and sort supported media in the Studio output folder, filter by **All**, **Videos**, **Images** or **Audio**, and download originals. When a prompt is available, use **Prompt → Copy prompt** or **Use as draft**. Reattach any required files. The draft waits for **Generate**. |
 | Jobs | See the computer's active queue. **My jobs** retains the controls for this phone's own Create requests. |
@@ -55,7 +55,9 @@ Tap **Draft** in the Chat header to review the current message or latest prompt.
 
 To start a job directly, say “Generate a video of the sunrise” or “Make an image of a forest”. You can also send “generate” or “make it” right after a complete media draft. The PC handles language processing, releases the language model, then runs the selected media workflow. A finished draft can go straight to the queue. Chat shows progress while you wait. Ask for a prompt or say “draft only” to review first.
 
-Beside **Copy**, tap **Edit** on your message or **Regenerate** on the reply. Both use the original attachments. A successful replacement removes later messages from the conversation and the AI’s context. It leaves Library files in place and starts no media jobs. **Don’t show again** remembers your choice on this device. See [Chat controls](assistant.md#creative-assistant).
+Beside **Copy**, tap **Edit** on your message or **Regenerate reply** on the answer. Both reuse the original attachments. **Send edit** can start an image, video or audio job when the edited message requests one. **Regenerate reply** rewrites the text only. After you confirm, **Generating reply…** immediately replaces the old reply and all later messages. A successful reply removes those messages from the conversation and the AI’s context. If the reply fails or stops early, they return. Library files stay in place. **Don’t show again** skips the warning on this device.
+
+Recent conversations move to the top of their current list on both devices. Hidden chats stay in the hidden list. To start a render from a finished proposal, send “Generate the image. Skip the draft.” See [Chat controls](assistant.md#creative-assistant).
 
 ## Attach from your phone or PC
 

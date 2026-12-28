@@ -1,4 +1,4 @@
-import {highlightChat} from './chat-highlight.mjs?v=18cb0f201854';
+import {highlightChat} from './chat-highlight.mjs?v=3d61f7eae821';
 
 // The warning preference is local to this desktop. Never store the dialog's
 // draft or change the active composer while editing an earlier message.
@@ -24,9 +24,9 @@ function symbol(edit){
   return svg;
 }
 
-export function revisionButton({root,btn,msg,request,disabled,apply,setupEdit}){
+export function revisionButton({root,btn,msg,request,disabled,apply,setupEdit,chooseVideo}){
   const edit=msg.role==='user';
-  const button=btn(edit?'Edit':'Regenerate',open,'as-revise-action');
+  const button=btn(edit?'Edit':'Regenerate reply',open,'as-revise-action');
   button.prepend(symbol(edit));
   button.disabled=!!disabled||!request?.content?.trim();
   button.title=edit?'Edit this message and get a new reply':'Retry the reply without generating media';
@@ -35,7 +35,7 @@ export function revisionButton({root,btn,msg,request,disabled,apply,setupEdit}){
   function open(){
     if(button.disabled||root.querySelector('dialog[open]'))return;
     const warn=!skipWarning();
-    if(!edit&&!warn)return apply(request.content);
+    if(!edit&&!warn)return apply();
     const dialog=element('dialog','as-chat-dialog as-revise');
     const title=element('h2','',edit?'Edit message':'Regenerate reply?');
     title.id='as-revise-title';
@@ -43,9 +43,9 @@ export function revisionButton({root,btn,msg,request,disabled,apply,setupEdit}){
     marker.append(symbol(edit));
     title.prepend(marker);
     dialog.setAttribute('aria-labelledby',title.id);
-    const note=element('p','as-note',request.files?.length?
-      'Studio will use the original attachments to write a new reply. No media will be generated.':
-      'Studio will write a new reply. No media will be generated.');
+    const note=element('p','as-note',(request.files?.length?'Studio will reuse the original attachments. ':'')+
+      (edit?'If you ask Studio to generate an image, video or audio, Send edit queues the job. Say “draft only” to review it first.':
+        'Studio will rewrite the reply. No media will be generated.'));
     note.id='as-revise-note';
     dialog.append(title,note);
     let input,skip;
@@ -65,8 +65,8 @@ export function revisionButton({root,btn,msg,request,disabled,apply,setupEdit}){
     if(warn){
       const warning=element('div','as-revise-warning');
       warning.id='as-revise-warning';
-      warning.append(element('strong','','This replaces the reply and removes all later messages from this chat and the AI’s memory.'),
-        element('p','','Your files stay in the Library.'));
+      warning.append(element('strong','','Replace this reply and all later messages?'),
+        element('p','','They’ll disappear while Studio writes a new reply. If it succeeds, they’ll be removed from this chat and the AI’s context. If it fails, they’ll return.'));
       dialog.append(warning);
     }
     dialog.setAttribute('aria-describedby',note.id+(warn?' as-revise-warning':''));
@@ -80,14 +80,16 @@ export function revisionButton({root,btn,msg,request,disabled,apply,setupEdit}){
     }
     const cancel=btn('Cancel',()=>dialog.close());
     cancel.autofocus=!edit;
-    const confirm=btn(edit?'Send edit':'Regenerate',()=>{
+    const confirm=btn(edit?'Send edit':'Regenerate',async()=>{
       const value=edit?input.value.trim():request.content;
       if(!dialog.open||!value)return;
+      const video=edit&&chooseVideo?await chooseVideo(value):undefined;
+      if(video===null||!dialog.open)return;
       if(skip?.checked){
         try{localStorage.setItem(warningKey,'true')}catch{/* Keep warning if storage is unavailable. */}
       }
       dialog.close();
-      return apply(value);
+      return apply(edit?value:undefined,video);
     },'as-primary');
     if(edit){
       const refs=(request.refs||[]).filter(r=>!r.deleted);

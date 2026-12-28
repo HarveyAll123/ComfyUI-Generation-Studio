@@ -252,6 +252,10 @@ def _mobile_script():
     for module, name in (("phone-chat", "mountPhoneChat"), ("phone-director", "mountPhoneDirector"),
                          ("phone-controls", "mountPhoneControls")):
         source = (STATIC / (module + ".mjs")).read_text(encoding="utf8")
+        if module == "phone-chat":
+            markup = (STATIC / "chat-markdown.mjs").read_text(encoding="utf8")
+            source = re.sub(r"^import \{markdownBody,copyText\} from '\./chat-markdown\.mjs[^']*';",
+                            lambda _: re.sub(r"^export ", "", markup, flags=re.M), source, count=1)
         parts.append(f"function {name}(root,api){{\n" +
                      source.replace("export function " + name, "function " + name) +
                      f"\nreturn {name}(root,api);\n}}")
@@ -570,6 +574,7 @@ class Remote:
         self.models = []
         self.queue = {}
         self.refs = {}
+        self.saved_refs = {}
         self.shared = {}
         self.library_refs = {}
         self.events = {}
@@ -618,6 +623,7 @@ class Remote:
     def clear_workspace(self, identity):
         self._wake_phones()
         self.shared.pop(identity, None)
+        self.saved_refs.pop(identity, None)
         self.events.pop(identity, None)
         self.event_cursors.pop(identity, None)
         # Basic uploads remain available, but PC Library selections require a grant.
@@ -657,7 +663,29 @@ class Remote:
         return key
 
     def chat_results(self, device, reply):
+        def check_inputs(inputs):
+            for ref in inputs:
+                source = ref.get("source")
+                if not source:
+                    continue
+                handle = source.get("inputId")
+                if handle in self.shared.get(device, {}):
+                    ref["source"] = dict(libraryId=handle, size=source["size"])
+                elif handle in self.refs.get(device, {}):
+                    ref["source"] = dict(inputId=handle, size=source["size"])
+                elif "savedId" in source:
+                    key, size = source.get("savedId"), source.get("size")
+                    if (isinstance(key, str) and re.fullmatch("[0-9a-f]{24}", key)
+                            and type(size) is int and 0 < size <= 24 * 1024 * 1024):
+                        ref["source"] = dict(savedId=key, size=size)
+                    else:
+                        ref.pop("source")
+                else:
+                    ref.pop("source")
+        check_inputs(reply.get("references", []))
         for message in reply.get("messages", []):
+            if message.get("draft"):
+                check_inputs(message["draft"].get("inputs", []))
             for item in message.get("outputs", []):
                 name = item.pop("filename", None)
                 if item.get("status") != "completed" or not name:
@@ -715,10 +743,18 @@ class Remote:
             record = self.shared.get(owner, {}).get(key) if isinstance(key, str) else None
             _require(record, web.HTTPNotFound)
             spec = dict(kind=record["kind"], file=record["file"], modified=record["time"])
+        elif area == "attachSaved":
+            _require(set(body) == {"op", "id"} and isinstance(body["id"], str)
+                     and re.fullmatch("[0-9a-f]{24}", body["id"]))
+            spec = dict(id=body["id"])
         elif area == "queue":
             spec = dict(action="state")
         else:
             spec = _workspace_request(area, body.get("request"), self.refs.get(owner, {}), self.shared.get(owner))
+            if area == "chat" and spec.get("refs"):
+                # These handles have just been resolved for this owner. Preserve
+                # their order so Studio can bind each one to the saved chat file.
+                spec["phoneInputs"] = list(body["request"]["refs"])
         _require(sum(device == owner for device, _, _ in self.requests.values()) < 4, web.HTTPTooManyRequests)
         ticket = secrets.token_hex(12)
         future = asyncio.get_running_loop().create_future()
@@ -729,6 +765,16 @@ class Remote:
             reply = await asyncio.wait_for(future, timeout=12)
             self.workspace(owner, revision)
             _require(reply is not None, web.HTTPConflict)
+            if area == "attachSaved":
+                # The file stays in desktop Chat. Only an opaque reference may
+                # pass through the phone, scoped to this workspace grant.
+                _require(reply.get("type") in ("image", "video", "audio"), web.HTTPNotFound)
+                refs = self.saved_refs.setdefault(owner, {})
+                token = secrets.token_hex(12)
+                refs[token] = dict(type=reply["type"], savedId=spec["id"], revision=revision)
+                while len(refs) > 64:
+                    refs.pop(next(iter(refs)))
+                return _json(dict(id=token))
             if area == "chat":
                 self.chat_results(owner, reply)
             # The relay validates display labels. Advertise this only when the
@@ -807,9 +853,13 @@ class Remote:
                      (type(seconds) is int and seconds in settings.get("seconds", [])))
         options = _phone_options(body, settings, kind, mode)
         ref_ids = body.get("refs", [])
+        allowed = {**self.refs.get(owner, {}), **self.saved_refs.get(owner, {})}
         _require(isinstance(ref_ids, list) and len(ref_ids) <= (16 if mode == "edit" else 12) and
-                 all(isinstance(k, str) and k in self.refs.get(owner, {}) for k in ref_ids))
-        refs = [self.refs[owner][k] for k in ref_ids]
+                 all(isinstance(k, str) and k in allowed for k in ref_ids))
+        refs = [allowed[k] for k in ref_ids]
+        revision = next((r["revision"] for r in refs if "savedId" in r), None)
+        if revision is not None:
+            self.workspace(owner, revision)
         _require((mode == "text" and not refs) or (mode in ("edit","omni","frames") and refs))
         if mode == "omni":
             _require(len(refs) <= (settings.get("maxRefs") or 12))
@@ -837,6 +887,8 @@ class Remote:
         spec = dict(kind=kind, model=model, mode=mode, prompt=prompt, refs=refs, ratio=ratio, options=options,
                     seconds=seconds if kind != "image" else 5, audio=bool(kind == "video" and settings.get("audio") and body.get("audio") is True))
         jobs[ticket] = dict(kind=kind, model=settings["name"], status="sending", time=int(time.time()*1000))
+        if revision is not None:
+            jobs[ticket]["workspaceRevision"] = revision
         self.queue[ticket] = dict(owner=owner, task="submit", spec=spec)
         self._wake_phones()
         self.signal.set()
@@ -990,6 +1042,7 @@ class Remote:
         for device in self.devices:
             self.clear_workspace(device)
         self.refs.clear()
+        self.saved_refs.clear()
         runner, self.runner = self.runner, None
         if runner:
             await runner.cleanup()
@@ -1159,7 +1212,7 @@ class Remote:
             return await self.library(key, body)
         if op == "attach":
             return await self.attach(key, body)
-        if op in ("chat", "director", "recipe", "queue"):
+        if op in ("chat", "director", "recipe", "queue", "attachSaved"):
             return await self.relay(key, op, body)
         if op == "submit":
             return _json({"id": self.submit(key, body)})
@@ -1286,6 +1339,8 @@ class Remote:
             device = self.devices.get(body.get("device"))
             job = device and device["jobs"].get(body.get("ticket"))
             _require(job and job.get("issued") and job["status"] == "sending", web.HTTPForbidden)
+            if "workspaceRevision" in job:
+                self.workspace(body["device"], job["workspaceRevision"])
             return {"valid": True}
         if op == "sync":
             _require(self.runner and self.owner == owner, web.HTTPConflict)

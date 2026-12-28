@@ -1,4 +1,4 @@
-import {promptSeconds} from './prompt-time.mjs?v=e80ba8feb02e';
+import {promptSeconds} from './prompt-time.mjs?v=1cee71302fbf';
 import {limits,referenceAlias,mapMentions,normalizeMentions} from './reference-tags.mjs?v=9840d662627f';
 export {limits,referenceAlias,mapMentions,normalizeMentions};
 import {ratios,promptRatio,editSize,imagePresets,requestedResolution,supportedResolution,videoDraft} from './edit-size.mjs?v=a4e79d0a022d';

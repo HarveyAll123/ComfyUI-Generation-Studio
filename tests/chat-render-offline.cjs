@@ -152,6 +152,12 @@ async function main(){
           const id=p.split('/').at(-1);
           return json(history.has(id)?{[id]:history.get(id)}:{});
         }
+        if(p==='/remote.mjs'){
+          // Expose the actual workspace consumer to this isolated mock only.
+          const src=require('node:fs').readFileSync(path.join(web,'remote.mjs'),'utf8');
+          return route.fulfill({contentType:'text/javascript',body:src.replace('function mountRemote(root,api){',
+            'function mountRemote(root,api){window.testWorkspace=api;')});
+        }
         if(p.startsWith('/fonts/')||p==='/favicon.ico')return route.fulfill({status:204,body:''});
         assert.match(p,/^\/(?:[\w-]+\.(?:mjs|html|css|svg)|art\/[\w-]+\.svg|graphs\/[\w-]+\.json)$/);
         return route.fulfill({path:path.join(web,p.slice(1)),...(p.endsWith('.mjs')?{contentType:'text/javascript'}:{})});
@@ -708,6 +714,7 @@ async function main(){
       if(!entry||entry[0].startsWith('audio/'))return route.fallback();
       return route.fulfill({contentType:entry[0],body:entry[1]});
     });
+    if(await page.locator('.dismissReady').isVisible())await page.click('.dismissReady');
     if(await page.getAttribute('#toggleShelf','aria-expanded')==='false')await page.click('#toggleShelf');
     if(!await page.locator('#gallery').isVisible())await page.click('#recent');
     await page.click('#gallery');
@@ -727,8 +734,9 @@ async function main(){
     await page.click('[data-filter=image]');
     await page.locator('#galleryGrid .creation[title*="qwen-edit_00002_"]').click();
     await page.click('#actions .sendToChat');
-    // New audio chat, draft-only chat, then the two-image edit conversation.
-    await page.locator('#libraryChat .pickChat').nth(2).click();
+    // An unsent Library attachment stays in the composer outside history.
+    assert.equal(await page.locator('#libraryChat .pickChat').filter({hasText:'New chat'}).count(),0);
+    await page.locator('#libraryChat .pickChat').nth(1).click();
     await chat.getByText(libraryImage,{exact:true}).first().waitFor();
     assert.equal(jobs.length,9);
     const unchanged=await page.inputValue('#prompt');
@@ -739,7 +747,334 @@ async function main(){
     assert.equal(transferred.settings.seconds,15);
     assert.equal(transferred.settings.ratio,'16:9');
     assert.equal(uploads.at(-1),libraryImage);
-    console.log('Offline generation passed. Pika Omni, playback, privacy, restored results, drafts, failures, advice, Phone, Director, clipboard, 31s video continuation and 170s audio.');
+    await click('New chat');
+    // The earlier, unsent audio attachment is restored to this composer.
+    await chat.getByText(libraryClip,{exact:true}).first().waitFor();
+    await chat.locator('.as-composer').getByRole('button',{name:'Clear',exact:true}).click();
+    await chat.locator('.as-composer input[type=file]').setInputFiles(
+      sourceNames.map(name=>({name,buffer:sources.get(name),mimeType:'image/png'})));
+    if(await page.locator('.dismissReady').isVisible())await page.click('.dismissReady');
+    await composer.fill('Use @Image-1 as the first frame for a video with Pika H3');
+    await click('Draft');
+    const destination=chat.getByLabel('Draft destination',{exact:true});
+    assert.equal(await destination.inputValue(),'video-frames');
+    assert.equal(await chat.getByLabel('Draft model',{exact:true}).inputValue(),'pika');
+    await chat.locator('.as-draft').fill('Edit @Image-1 using MiniMax H3 Image');
+    assert.equal(await destination.inputValue(),'image');
+    assert.match(await chat.locator('.as-draft-files').innerText(),/@Image-1.*\n@Image-2/);
+    await click('Open draft');
+    await page.locator('header [data-kind=image][aria-pressed=true]').waitFor();
+    assert.equal(await page.inputValue('#model'),'h3');
+    assert.equal(jobs.length,10);
+    assert.deepEqual(errors,[]);
+    // A saved phone-style turn can predate per-message IDs. With an empty
+    // composer, restore the two labelled files in order, even if the response
+    // only describes the scene and the last active editor was Image.
+    await page.click('[data-space=assistant]');
+    const legacy='A balloon drifts across the mountains.';
+    await send('Draft a 12s video with Pika H3 using these as first and last frames.',legacy);
+    await chat.getByText(legacy,{exact:true}).first().waitFor();
+    await page.evaluate(legacy=>{
+      const key=Object.keys(localStorage).find(k=>k.startsWith('studio.assistant.v1.project.')&&
+        JSON.parse(localStorage[k]).threads.some(t=>t.messages.at(-1)?.content===legacy));
+      const book=JSON.parse(localStorage[key]),thread=book.threads[book.selected];
+      const [request,response]=thread.messages.slice(-2);
+      if(request.files.length!==2)throw Error('Expected two saved image labels.');
+      delete request.refs;delete response.refs;delete response.brief;delete thread.draftTags;
+      localStorage[key]=JSON.stringify(book);
+    },legacy);
+    await page.reload();await ready();await page.click('[data-space=assistant]');
+    await chat.locator('.as-new:enabled').waitFor();
+    assert.equal(await chat.locator('.as-upload').count(),0);
+    await click('Draft');
+    await chat.getByRole('button',{name:'Open draft',exact:true}).and(chat.locator('button:enabled')).waitFor();
+    assert.equal(await destination.inputValue(),'video-frames');
+    assert.equal(await chat.getByLabel('Draft model',{exact:true}).inputValue(),'pika');
+    assert.match(await chat.locator('.as-draft-files').innerText(),/@Image-1.*front.png\n@Image-2.*detail.png/);
+    await click('Open draft');
+    await page.locator('header [data-kind=video][aria-pressed=true]').waitFor();
+    assert.deepEqual(await page.locator('#media .attachment-name').allTextContents(),sourceNames);
+    assert.equal(await page.inputValue('#model'),'pika');
+    assert.equal(await page.inputValue('#duration'),'12');
+    assert.equal(await page.inputValue('#prompt'),legacy);
+    assert.equal(jobs.length,10,'draft restoration cannot submit a job');
+    const originalCount=uploads.length;
+    const prepared=await page.evaluate(async()=>{
+      const api=window.testWorkspace;
+      const phone='test-phone',verify=async()=>{};
+      const chat=await api.phoneCommand('chat',{action:'state'},verify,phone);
+      const draft=chat.messages.at(-1).draft;
+      if(!draft.inputs.every(r=>r.source?.savedId))throw Error('Reloaded Chat sources unavailable.');
+      const refs=[];
+      for(const {source} of draft.inputs){
+        const {type}=await api.phoneCommand('attachSaved',{id:source.savedId},verify,phone);
+        refs.push({type,savedId:source.savedId});
+      }
+      await api.submit({kind:draft.kind,model:draft.model,mode:draft.mode,prompt:draft.prompt||chat.messages.at(-1).text,
+        refs,ratio:'auto',seconds:12},'phone:legacy',verify,phone);
+      return {kind:draft.kind,model:draft.model,mode:draft.mode};
+    });
+    assert.deepEqual(prepared,{kind:'video',model:'pika',mode:'frames'});
+    assert.deepEqual(uploads.slice(originalCount),sourceNames);
+    for(let i=0;i<80&&jobs.length===10;i++)await page.waitForTimeout(50);
+    assert.equal(jobs.length,11,'one mocked phone submission should reach the ComfyUI graph');
+    const loads=Object.values(jobs.at(-1)).filter(n=>n.class_type==='LoadImage').map(n=>n.inputs.image);
+    assert.deepEqual(loads,sourceNames.map(name=>folder+'/'+name));
+    await page.waitForFunction(()=>JSON.parse(localStorage.getItem('studio1:results')||'[]').length>=11);
+    // Simulate a historic image proposal following a video in this thread.
+    // Exercise the Send button and actual desktop compiler, with no real jobs.
+    await page.evaluate(()=>{
+      const key=Object.keys(localStorage).find(k=>k.startsWith('studio.assistant.v1.project.')&&
+        JSON.parse(localStorage[k]).threads.some(t=>t.savedFiles?.length));
+      const book=JSON.parse(localStorage[key]),t=book.threads[book.selected];
+      const refs=t.savedFiles;
+      if(refs.length!==2)throw Error('Expected two saved gallery files.');
+      t.messages.push({role:'user',content:'Could this be a still image?',refs,files:refs.map(x=>x.tag+' · '+x.name)},
+        {role:'assistant',mode:'chat',content:'[[studio:image]] A blue kite from @Image-1 over the field in @Image-2.',refs});
+      localStorage[key]=JSON.stringify(book);
+    });
+    await page.reload();await ready();await page.click('[data-space=assistant]');
+    await chat.locator('.as-new:enabled').waitFor();
+    await chat.getByRole('button',{name:'Review image prompt',exact:true}).last().waitFor();
+    const callsAtRelease=calls.length;
+    const skipDraft='Ok generate the image please dont ask me to open the draft just generate it';
+    await composer.fill(skipDraft);
+    await chat.locator('.as-will-render').waitFor();
+    await composer.press('Enter');
+    for(let i=0;i<110&&jobs.length===11;i++)await page.waitForTimeout(50);
+    assert.equal(calls.length,callsAtRelease,'a finished image prompt can be released directly');
+    assert.equal(jobs.length,12,'one render for a repeated command in the same message');
+    assert(jobs.at(-1)[9],'the new job saves an image, not another video');
+    assert.deepEqual(uploads.slice(-2),sourceNames);
+    const afterJob=count=>page.waitForFunction(count=>JSON.parse(localStorage.getItem('studio1:results')||'[]').length>=count,count);
+    await afterJob(12);
+    // An old thread can have several image proposals, a previous video
+    // and dozens of ordinary messages. Release just the latest matching
+    // proposal with its own files from the phone, even after a reload.
+    const photo='A bright yellow kite from @Image-1.';
+    await page.evaluate(photo=>{
+      const key=Object.keys(localStorage).find(k=>k.startsWith('studio.assistant.v1.project.')&&
+        JSON.parse(localStorage[k]).threads.some(t=>t.savedFiles?.length));
+      const book=JSON.parse(localStorage[key]),t=book.threads[book.selected];
+      const refs=t.savedFiles.slice(0,1);
+      t.messages.push({role:'user',content:'Draft a still image with MiniMax H3 Image and @Image-1.',refs},
+        {role:'assistant',mode:'prompt',kind:'image',content:photo,refs});
+      for(let i=0;i<10;i++)t.messages.push({role:'user',content:'How did you light it?'},
+        {role:'assistant',mode:'chat',content:'With indirect sunlight.'});
+      t.messages.push({role:'user',content:'How can I see that?'},
+        {role:'assistant',mode:'chat',content:'Open Draft at the top of Chat.'});
+      localStorage[key]=JSON.stringify(book);
+    },photo);
+    await page.reload();await ready();await page.click('[data-space=assistant]');
+    await chat.locator('.as-new:enabled').waitFor();
+    const uploadCount=uploads.length;
+    await page.evaluate(async text=>{
+      const cmd=body=>window.testWorkspace.phoneCommand('chat',body,async()=>{},'test-phone');
+      const {thread}=await cmd({action:'state'});
+      await cmd({action:'send',thread,text});
+    },skipDraft);
+    await afterJob(13);
+    assert.equal(calls.length,callsAtRelease);
+    assert.equal(jobs.length,13);
+    assert(jobs.at(-1)[9]);
+    assert.deepEqual(uploads.slice(uploadCount),sourceNames.slice(0,1));
+    assert.equal(await page.evaluate(()=>JSON.parse(localStorage['studio1:results'])[0].recipe.prompt),photo);
+    // A legacy conversation with no reusable draft needs fresh planning
+    // followed by one submission. It must not send the navigation advice.
+    await click('New chat');
+    await send('Where do I find Draft?','Open Draft at the top of the conversation.');
+    await chat.getByText('Open Draft at the top of the conversation.',{exact:true}).first().waitFor();
+    reply='A sunset above a quiet lake.';
+    await composer.fill(skipDraft);
+    await chat.locator('.as-will-render').waitFor();
+    await composer.press('Enter');
+    await afterJob(14);
+    assert.equal(calls.length,callsAtRelease+2);
+    assert.equal(calls.at(-1).openEnded,true);
+    assert.equal(jobs.length,14);
+    assert.equal(jobs.at(-1)[32].inputs.prompt,reply);
+    // An edit authorizes only the new request. Retrying its text response
+    // cannot launch a second media job or remove a file from the Library.
+    const dialog=chat.locator('dialog.as-revise[open]');
+    await chat.getByRole('button',{name:'Edit',exact:true}).last().click();
+    await dialog.getByRole('textbox',{name:'Edit message'}).fill('Generate an image of a mountain trail.');
+    reply='A mountain trail at sunrise.';
+    await dialog.getByRole('button',{name:'Send edit',exact:true}).click();
+    await afterJob(15);
+    assert.equal(jobs.length,15);
+    assert.equal(jobs.at(-1)[32].inputs.prompt,reply);
+    await chat.getByText(reply,{exact:true}).first().waitFor();
+    await chat.getByRole('button',{name:'Regenerate reply',exact:true}).last().click();
+    reply='An alpine path at dawn.';
+    await dialog.getByRole('button',{name:'Regenerate',exact:true}).click();
+    await chat.getByText(reply,{exact:true}).first().waitFor();
+    assert.equal(calls.length,callsAtRelease+4);
+    assert.equal(jobs.length,15,'a text-only retry cannot replay a media job');
+    assert.equal(await page.evaluate(()=>JSON.parse(localStorage['studio1:results']).length),15);
+    // The latest matching brief can be many turns outside the LLM's
+    // context window and have an untyped reply giving navigation advice.
+    await page.evaluate(()=>{
+      const key=Object.keys(localStorage).find(k=>k.startsWith('studio.assistant.v1.project.')&&
+        JSON.parse(localStorage[k]).threads.some(t=>t.savedFiles?.length));
+      const book=JSON.parse(localStorage[key]),t=book.threads[book.selected];
+      t.messages.push({role:'user',content:'Draft an image prompt of a cherry tree using MiniMax H3 Image.'},
+        {role:'assistant',mode:'chat',content:'Open Draft to see the suggestion.'});
+      for(let i=0;i<8;i++)t.messages.push({role:'user',content:'What is a gobo?'},
+        {role:'assistant',mode:'chat',content:'It shapes light.'});
+      localStorage[key]=JSON.stringify(book);
+    });
+    await page.reload();await ready();await page.click('[data-space=assistant]');
+    await chat.locator('.as-new:enabled').waitFor();
+    await send(skipDraft,'A cherry tree in blossom.');
+    await afterJob(16);
+    assert.equal(calls.length,callsAtRelease+5);
+    assert.match(JSON.stringify(calls.at(-1).messages),/cherry tree/);
+    assert.equal(jobs.length,16);
+    assert.equal(jobs.at(-1)[32].inputs.prompt,'A cherry tree in blossom.');
+    // Exercise the full queue path. A model can describe a short beat
+    // without changing the requested clip length or latent frame count.
+    const verifyVideo=async(count,model,seconds,frames)=>{
+      await afterJob(count);
+      assert.equal(jobs.length,count);
+      const graph=jobs.at(-1);
+      const recipe=await page.evaluate(()=>JSON.parse(localStorage['studio1:results'])[0].recipe);
+      assert.equal(recipe.settings.seconds,seconds);
+      assert.equal(graph[136].inputs.length,frames);
+      assert.equal(recipe.model,model);
+      assert.equal(graph[92].inputs.filename_prefix,'H3_Studio/'+model+'-text');
+      if(model==='hyperflow'){
+        assert.equal(graph[127].class_type,'HyperFlowLoader');
+        assert.equal(graph[124].class_type,'HyperFlowSigmas');
+        assert.equal(graph[124].inputs.steps,6);
+      }
+    };
+    await click('New chat');
+    // With no Flash weights available, Studio should pick the compatible
+    // fast Pika model for this request and keep it through the follow-up.
+    await send('Generate a video of a corridor for 5s.','Lights flicker in an empty corridor.');
+    await verifyVideo(17,'pika',5,124);
+    await send('Make it 15s','The camera glides down the corridor. At 5s the lights flicker.');
+    await verifyVideo(18,'pika',15,362);
+
+    // A legacy reply may have copied its brief from a previous 5s request.
+    // Releasing it on the phone should respect the original 15s request.
+    const projectKey=await page.evaluate(()=>Object.keys(localStorage).find(k=>
+      k.startsWith('studio.assistant.v1.project.')&&JSON.parse(localStorage[k]).threads.some(t=>t.savedFiles?.length)));
+    const phoneChat=data=>page.evaluate(data=>
+      window.testWorkspace.phoneCommand('chat',data,async()=>{},'test-phone'),data);
+    const phoneState=()=>phoneChat({action:'state'});
+    const reloadChat=async()=>{
+      await page.reload();await ready();await page.click('[data-space=assistant]');
+      await chat.locator('.as-new:enabled').waitFor();
+    };
+    await page.evaluate(key=>{
+      const book=JSON.parse(localStorage[key]),t=book.threads[book.selected];
+      t.messages.push({role:'user',content:'Draft a 15s video of a hallway using Pika H3 Flex.'},
+        {role:'assistant',mode:'prompt',kind:'video',brief:'Draft a 5s video of a hallway using Pika H3 Flex.',
+          content:'A lamp slowly lights up at the end of a painted hallway.'});
+      localStorage[key]=JSON.stringify(book);
+    },projectKey);
+    // Add a simulated Flash installation to the inventory for this reload.
+    inventory.diffusion_models.push('minimax_h3_fl2va_hyperflow_flash_14b-int8_convrot');
+    nodes.HyperFlowLoader=node({unet_name:[files('diffusion_models')]});
+    nodes.HyperFlowSigmas={};
+    await reloadChat();
+    const older=await phoneState(),phoneDraft=older.messages.at(-1).draft;
+    await phoneChat({action:'send',thread:older.thread,text:'Generate it now.'});
+    await verifyVideo(19,'pika',15,362);
+    assert.equal(phoneDraft.settings.seconds,15);
+    assert.equal(phoneDraft.model,'pika');
+    await click('New chat');
+    const corridor='The first 5 seconds show the corridor. A lamp glows in the distance.';
+    await send('Generate a video 15s','[[Corridor Scene Video]]\n'+corridor);
+    await verifyVideo(20,'hyperflow',15,362);
+    assert.equal(jobs.at(-1)[136].inputs.prompt,corridor);
+    assert.doesNotMatch(await chat.locator('.as-feed').innerText(),/\[\[Corridor Scene Video\]\]/);
+    await send('Generate a video of a river using MiniMax H3 - 15s. At 5s a boat appears.',
+      'A paper boat drifts with the current.');
+    await verifyVideo(21,'h3',15,362);
+    // Refining the subject doesn't shorten the requested shot. The model's
+    // rewritten description does not mention any duration or model.
+    await click('New chat');
+    const darkHall='A long hallway leads to a dark oak door.';
+    const brightHall='Soft sunlight fills the hallway and falls across the oak door.';
+    await send('Draft a 15s video of a corridor.',darkHall);
+    await chat.getByText(darkHall,{exact:true}).waitFor();
+    await send('Keep the hallway brighter',brightHall);
+    await chat.getByText(brightHall,{exact:true}).waitFor();
+    assert.equal(jobs.length,21,'draft-only refinements cannot queue the video');
+    assert.equal((await phoneState()).messages.at(-1).draft.settings.seconds,15,'the revised draft should retain 15s on mobile');
+    await send('Generate it',brightHall);
+    await verifyVideo(22,'hyperflow',15,362);
+    assert.equal(jobs.at(-1)[136].inputs.prompt,brightHall);
+
+    // Older clients saved the refinement with no duration. Reload a copy
+    // without the later job so only the initial user request can supply it.
+    await page.evaluate(key=>{
+      const book=JSON.parse(localStorage[key]),t=book.threads[book.selected];
+      t.messages=t.messages.slice(0,4);
+      t.messages[3].brief=t.messages[2].content;
+      delete t.brief;
+      localStorage[key]=JSON.stringify(book);
+    },projectKey);
+    await reloadChat();
+    const recovered=await phoneState();
+    assert.equal(recovered.messages.at(-1).draft.settings.seconds,15,'the old draft should recover its first request');
+    await phoneChat({action:'send',thread:recovered.thread,text:'Generate it'});
+    await verifyVideo(23,'hyperflow',15,362);
+    assert.equal(jobs.at(-1)[136].inputs.prompt,brightHall);
+
+    // A request to choose for speed and quality should compare compatible
+    // models first, before any model call, submission or new conversation.
+    await click('New chat');
+    const compare='Generate a 15s video using the high quality and fast video model available';
+    const choice=page.locator('dialog.as-video-choice[open]');
+    const beforeChoice=calls.length,priorChats=(await phoneState()).threads.length;
+    await send(compare,'Light sweeps through a glass gallery.');
+    await choice.waitFor();
+    assert.match(await choice.innerText(),/Pika H3 Flex/);
+    assert.match(await choice.innerText(),/HyperFlow H3 Flash/);
+    assert.equal(calls.length,beforeChoice);
+    assert.equal(jobs.length,23);
+    await choice.locator('[data-video-cancel]').click();
+    await choice.waitFor({state:'hidden'});
+    assert.equal(await composer.inputValue(),compare);
+    assert.equal((await phoneState()).threads.length,priorChats);
+    assert.equal(calls.length,beforeChoice);
+    assert.equal(jobs.length,23);
+    await click('Send');
+    await choice.locator('[data-video-model=pika]').click();
+    await verifyVideo(24,'pika',15,362);
+    assert.equal(calls.length,beforeChoice+1);
+    assert.equal(jobs.at(-1)[136].inputs.prompt,reply);
+
+    // The remote receives the same decision without opening a desktop
+    // dialog. The selection is scoped to this one pending send.
+    const phoneRequest={action:'send',thread:'',text:compare};
+    reply='The sun rises over a row of glasshouses.';
+    const {videoChoice}=await phoneChat(phoneRequest);
+    assert(videoChoice?.token);
+    for(const id of ['hyperflow','pika']){
+      const option=videoChoice.options.find(x=>x.id===id);
+      assert(option?.name?.trim()&&option?.description?.trim(),'each model needs a label and a comparison');
+    }
+    assert.equal(await choice.count(),0);
+    assert.equal((await phoneState()).threads.length,priorChats+1);
+    assert.equal(calls.length,beforeChoice+1);
+    assert.equal(jobs.length,24);
+    const selectedVideo={...phoneRequest,model:'video:'+videoChoice.token+':hyperflow'};
+    const accepted=await phoneChat(selectedVideo);
+    assert(!accepted.videoChoice&&!accepted.error);
+    await verifyVideo(25,'hyperflow',15,362);
+    assert.equal(jobs.at(-1)[136].inputs.prompt,reply);
+    assert.equal(calls.length,beforeChoice+2);
+    const repeated=await phoneChat(selectedVideo).catch(e=>({error:e.message}));
+    assert(repeated.error||repeated.videoChoice,'a used selection must not submit another job');
+    assert.equal((await phoneState()).threads.length,priorChats+2);
+    assert.equal(calls.length,beforeChoice+2);
+    assert.equal(jobs.length,25);
+    assert.deepEqual(errors,[]);
+    console.log('Offline generation passed. Pika Omni, playback, privacy, restored results, drafts, failures, advice, Phone, Director, clipboard, 31s video continuation, 170s audio, 15s follow-ups and desktop/remote video model choices.');
   }finally{await browser.close()}
 }
 main().catch(e=>{console.error(e);process.exitCode=1});

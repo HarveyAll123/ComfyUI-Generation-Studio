@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {phoneDraftPlan} from '../local_generation_studio/web/phone-draft.mjs';
-import {remoteChatState} from '../local_generation_studio/web/chat-remote.mjs';
+import {remoteChatState,rememberPhoneInputs} from '../local_generation_studio/web/chat-remote.mjs';
 
 const mediaModels=[
   {id:'h3',kind:'video',name:'MiniMax H3',modes:['text','frames','omni'],seconds:[5,10,15]},
@@ -80,4 +80,37 @@ test('mobile composer draft uses the same settings and media routing as PC Chat'
   assert.equal(phoneDraftPlan('Draft a 40s audio prompt for Stable Audio 3',[],models).settings.seconds,40);
   assert.equal(phoneDraftPlan('Generate an image using model Unknown',[],models).chooseModel,true);
   assert.deepEqual(phoneDraftPlan('Hi',[],models),{});
+});
+
+test('short mobile briefs route by output, including saved tags and missing frame slots',()=>{
+  const saved=[{tag:'@Image-3',name:'phone.jpg'}];
+  for(const [text,expected] of [
+    ['Pika H3 15s','video:omni'],['@Image-3 animate it','video:omni'],
+    ['Slow push-in for 10s','video:omni'],['from this frame make 15s','video:frames'],
+    ['Audio 20s ambient sound','audio:text'],['Edit @Image3','image:edit']
+  ]){
+    const result=phoneDraftPlan(text,saved,models);
+    assert.equal(result.kind+':'+result.mode,expected,text);
+  }
+  assert.equal(phoneDraftPlan('From this frame @Image-3 15s',saved,models).mode,'frames');
+  assert.equal(phoneDraftPlan('Pan the camera over @Image-3 for 15s',saved,models).mode,'omni');
+  assert.equal(phoneDraftPlan('Generate a video from this frame',[],models).mode,'frames');
+  assert.equal(phoneDraftPlan('Edit this image',[],models).mode,'edit');
+});
+
+test('phone draft handles follow attachment identity and only the sending phone',()=>{
+  const source={tag:'@Image-1',type:'image',id:'private-file',name:'phone.png'};
+  const handle='f'.repeat(24);
+  rememberPhoneInputs([{...source,file:{size:41}}],[handle],'my-phone');
+  const savedItems=[source];
+  const read=(device,ref=source)=>page('Use the same file',{kind:'image',refs:[ref]},{device,savedItems});
+  const own=read('my-phone'),other=read('another-phone');
+  const draft=data=>data.messages.at(-1).draft.inputs[0];
+  assert.deepEqual(draft(own).source,{inputId:handle,size:41});
+  assert.deepEqual(own.references[0],draft(own));
+  assert.equal(draft(other).source,undefined);
+  assert.equal(other.references[0].source,undefined);
+  assert.equal(draft(read('my-phone',{...source,deleted:true})).source,undefined);
+  assert.equal(draft(read('my-phone',{...source,id:'new-file'})).source,undefined);
+  assert.doesNotMatch(JSON.stringify(own),/private-file/);
 });

@@ -335,6 +335,110 @@ class TestRemote(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(remote.web.HTTPForbidden):
             await s.desktop(check)
 
+    async def test_chat_draft_handles_are_per_phone_and_expire(self):
+        s = self.remote
+        _, device = self.approve()
+        s.grant(device, True)
+        upload, library, expired = "a" * 24, "b" * 24, "c" * 24
+        s.refs[device] = {upload: {"type": "image", "name": "phone.png"}}
+        s.shared[device] = {library: {"size": 128}}
+        body = dict(request=dict(action="send", text="Edit this image", refs=[upload]))
+        request = asyncio.create_task(s.relay(device, "chat", body))
+        await asyncio.sleep(0)
+        cmd, = s.sync({})
+        self.assertEqual(cmd["spec"]["phoneInputs"], [upload])
+        self.assertNotIn("phoneInputs", body["request"])
+        refs = [dict(source=dict(inputId=h, size=128)) for h in (upload, library, expired)]
+        s.requests[cmd["ticket"]][1].set_result(dict(threads=[], references=refs,
+            messages=[dict(draft=dict(inputs=[dict(source=dict(inputId=expired, size=128))]))]))
+        page = json.loads((await request).text)
+        self.assertEqual(page["references"][0]["source"]["inputId"], upload)
+        self.assertEqual(page["references"][1]["source"]["libraryId"], library)
+        self.assertNotIn(expired, json.dumps(page))
+        with self.assertRaises(remote.web.HTTPBadRequest):
+            remote._workspace_request("chat", dict(body["request"], phoneInputs=[expired]), s.refs[device])
+
+    def test_saved_chat_sources_survive_upload_expiry(self):
+        service = self.remote
+        _, device = self.approve()
+        service.grant(device, True)
+        source = dict(savedId="f" * 24, size=100)
+        refs = [dict(tag="@Image-3", source=dict(source, name="private.png"))]
+        for invalid in (dict(source, savedId="G" * 24), dict(source, size=0),
+                        dict(source, size=24 * 1024 * 1024 + 1), dict(source, size=True)):
+            refs.append(dict(source=invalid))
+        reply = dict(references=refs,
+                     messages=[dict(draft=dict(inputs=[dict(tag="@Image-3", source=source.copy())]))])
+        service.chat_results(device, reply)
+        self.assertEqual(reply["references"][0]["source"], source)
+        self.assertEqual(reply["messages"][0]["draft"]["inputs"][0]["source"], source)
+        self.assertTrue(all("source" not in ref for ref in reply["references"][1:]))
+        self.assertNotIn(source["savedId"], service.refs.get(device, {}))
+        # When Remote alone restarts, a running desktop may still remember
+        # the expired upload. Prefer the live handle only while valid.
+        upload = "a" * 24
+        service.refs.setdefault(device, {})[upload] = dict(type="image")
+        for live in (True, False):
+            if not live:
+                service.refs[device].clear()
+            ref = dict(source=dict(source, inputId=upload))
+            service.chat_results(device, dict(references=[ref], messages=[]))
+            self.assertEqual(ref["source"], dict(inputId=upload, size=100) if live else source)
+
+    async def test_recover_saved_input_only_for_requesting_workspace(self):
+        service = self.remote
+        _, device = self.approve()
+        _, other = self.approve("Second")
+        service.grant(device, True)
+        service.grant(other, True)
+        body = dict(op="attachSaved", id="f" * 24)
+        for invalid in (dict(body, id="F" * 24), dict(body, id="short"), dict(body, name="private.png")):
+            with self.assertRaises(remote.web.HTTPBadRequest):
+                await service.relay(device, "attachSaved", invalid)
+        task = asyncio.create_task(service.relay(device, "attachSaved", body))
+        await asyncio.sleep(0)
+        command, = service.sync({"models": [IMAGE]})
+        self.assertEqual(command["owner"], device)
+        self.assertEqual(command["task"], "attachSaved")
+        self.assertEqual(command["spec"], {"id": body["id"]})
+        service.requests[command["ticket"]][1].set_result(dict(type="image"))
+        reply = json.loads((await task).text)
+        self.assertEqual(set(reply), {"id"})
+        key = reply["id"]
+        self.assertNotEqual(key, body["id"])
+        draft = dict(DRAFT, mode="edit", refs=[key])
+        with self.assertRaises(remote.web.HTTPBadRequest):
+            service.submit(other, draft)
+        with self.assertRaises(remote.web.HTTPBadRequest):
+            service.submit(device, dict(draft, refs=[body["id"]]))
+        with self.assertRaises(remote.web.HTTPBadRequest):
+            service.submit(device, dict(draft, mode="text"))
+        ticket = service.submit(device, draft)
+        self.assertEqual(service.queue[ticket]["spec"]["refs"][0]["type"], "image")
+        service.runner = True
+        service.owner = "desktop-connection"
+        service.sync({"models": [IMAGE]})
+        verify = dict(op="verify", client=service.owner, ticket=ticket, device=device)
+        self.assertTrue((await service.desktop(verify))["valid"])
+
+        # Withdrawing workspace access also invalidates an in-flight recovery.
+        lookup = asyncio.create_task(service.relay(device, "attachSaved", body))
+        await asyncio.sleep(0)
+        service.grant(device, False)
+        with self.assertRaises(remote.web.HTTPForbidden):
+            await lookup
+        with self.assertRaises(remote.web.HTTPForbidden):
+            await service.desktop(verify)
+        with self.assertRaises(remote.web.HTTPForbidden):
+            await service.relay(device, "attachSaved", body)
+        with self.assertRaises(remote.web.HTTPBadRequest):
+            service.submit(device, draft)
+        service.grant(device, True)
+        with self.assertRaises(remote.web.HTTPForbidden):
+            await service.desktop(verify)
+        with self.assertRaises(remote.web.HTTPBadRequest):
+            service.submit(device, draft)
+
     def test_uploads(self):
         _, owner = self.approve()
         _, other = self.approve()

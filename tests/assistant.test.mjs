@@ -67,3 +67,65 @@ test('formatting and malformed model headers never turn a clarification into a j
   for(const body of ['**Which image?**','_Which image?_','[[title:Broken] A city','[[studio:other]] Scene'])
     assert.equal(readReply(body,intent).mode,'chat');
 });
+
+test('response controls stay out of visible text and never override the requested medium',async()=>{
+  const {displayReply}=await import('../local_generation_studio/web/chat-format.mjs');
+  const raw='Here is the result.\n**[[studio:video]]** [[studio:image]] A blue lighthouse.';
+  const intent={mode:'prompt',kind:'image',render:true};
+  const reply=readReply(raw,intent);
+  assert.equal(reply.content,'A blue lighthouse.');
+  assert.equal(reply.kind,'image');
+  assert.equal(reply.mode,'prompt');
+  const old={role:'assistant',mode:'chat',content:'Ready.\n[[Studio: Image]] A yellow umbrella.'};
+  const visible=displayReply(old);
+  assert.equal(visible.content,'Ready.\nA yellow umbrella.');
+  assert.equal(visible.prompt,'A yellow umbrella.');
+  assert.equal(visible.kind,'image');
+  assert.equal(displayReply({...old,role:'user'}).content,old.content);
+  assert.equal(readReply(raw,intent,true).mode,'chat');
+  assert.equal(readReply('[[studio:video]]\n\x60\x60\x60markdown\nA green valley.\n\x60\x60\x60',intent).content,'A green valley.');
+  for(const uncertain of ['I cannot do that.\n[[studio:video]] Rain.', '[[studio:image]] What time?',
+    '\x60\x60\x60markdown\n**Which one?**\n\x60\x60\x60','\x60\x60\x60js\nexample()\n\x60\x60\x60'])
+    assert.equal(readReply(uncertain,intent).mode,'chat');
+});
+
+test('legacy drafts recover prior user files but never borrow future or deleted tags',async()=>{
+  const {turnRefs}=await import('../local_generation_studio/web/chat-history.mjs');
+  const ref={id:'original',tag:'@Image-1',name:'gallery.png',type:'image'};
+  const changed={...ref,id:'later'};
+  const older={role:'user',refs:[ref],content:'Look at this.'};
+  const request={role:'user',content:'Make a draft with @image1.',refs:[],files:[]};
+  const answer={role:'assistant',mode:'prompt',kind:'image',content:'@image_1 in a blue field.'};
+  const future={role:'user',refs:[changed],content:'Another file.'};
+  const t={messages:[older,{role:'assistant',content:'OK'},request,answer,future],savedFiles:[changed],fileHistory:[ref]};
+  assert.equal(turnRefs(t,answer)[0].id,ref.id);
+  request.content='Draft an image.';
+  assert.equal(turnRefs(t,request)[0].id,ref.id);
+  older.refs=[{...ref,deleted:true}];
+  assert.equal(turnRefs(t,answer)[0].missing,true);
+  t.messages.splice(0,2);t.fileHistory=[];
+  assert.equal(turnRefs(t,answer)[0].missing,true);
+  request.content='Make a draft with @image1.';
+  assert.equal(turnRefs(t,answer)[0].missing,true);
+});
+
+test('new and historical replies keep bare title metadata out of conversation and draft text',async()=>{
+  const {displayReply,replyParts}=await import('../local_generation_studio/web/chat-format.mjs');
+  const title='[[Corridor Scene Video]]',prompt='Follow @Image-1 through a sunlit corridor.';
+  const intent={mode:'prompt',kind:'video',render:true};
+  for(const content of [title+'\n'+prompt,title+'\n[[studio:video]] '+prompt,'[[studio:video]]\n'+title+'\n'+prompt]){
+    const msg={role:'assistant',mode:'prompt',kind:'video',content,prompt:title+'\n'+prompt};
+    const visible=displayReply(msg);
+    assert.equal(visible.content,prompt);
+    assert.equal(visible.prompt,prompt);
+    assert.equal(msg.content,content);
+    assert.equal(replyParts(content).prompt,prompt);
+    assert.equal(readReply(content,intent).content,prompt);
+    assert.equal(conversationContext([msg])[0].content,prompt);
+    assert.equal(displayReply({...msg,role:'user'}).content,content);
+  }
+  assert.equal(readReply(title,{mode:'chat'}).content,'Corridor Scene Video');
+  assert.equal(readReply(title+'\nWhich source image?',intent).mode,'chat');
+  assert.equal(displayReply({role:'assistant',mode:'chat',content:title+'\nA short note.'}).mode,'chat');
+  assert.equal(readReply(title+'\n[{"prompt":"A sunny day"}]',{mode:'plan'}).scenes[0].prompt,'A sunny day');
+});

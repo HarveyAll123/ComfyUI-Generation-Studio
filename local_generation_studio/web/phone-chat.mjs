@@ -1,3 +1,4 @@
+import {markdownBody,copyText} from './chat-markdown.mjs?v=875d5d299ab1';
 // The companion only submits explicit user messages. The desktop owns the
 // conversation, model selection, local inference, and all rendering decisions.
 export function mountPhoneChat(root,api){
@@ -95,8 +96,9 @@ export function mountPhoneChat(root,api){
         <div data-chat="draft-files"></div>
         <div class="sr-draft-settings">
           <label>Open in<select data-chat="destination"></select></label>
-          <label>Model<select data-chat="draft-model"></select></label>
+          <label>Model<select data-chat="draft-model" aria-describedby="sr-video-advice"></select></label>
         </div>
+        <p data-chat="video-advice" id="sr-video-advice" class="sr-fine" hidden></p>
         <p data-chat="draft-note" role="status"></p>
       </div>
       <div class="sr-chat-pair"><button data-chat="copy-draft">${icon('copy')}Copy</button><button data-chat="apply-draft" class="sr-main">Open in Create</button></div>
@@ -112,12 +114,19 @@ export function mountPhoneChat(root,api){
           <div data-chat="original-files"></div>
         </div>
         <div data-chat="revision-warning">
-          <p>This replaces the reply and removes later messages from Chat and AI memory. Studio reuses the original attachments. Your Library stays intact. No new media will be generated.</p>
+          <p>The reply and later messages will disappear while Studio generates a new reply. If it fails, they’ll return. If it succeeds, the AI will forget those messages.</p>
           <label class="sr-tick"><input type="checkbox" data-chat="skip-warning">Don’t show again</label>
         </div>
         <p data-chat="revision-status" role="status" hidden></p>
       </div>
-      <div class="sr-chat-pair"><button data-chat="cancel-revision">Cancel</button><button data-chat="confirm-revision" class="sr-main"></button></div>
+      <p data-chat="revision-hint" id="sr-revision-hint"></p>
+      <div class="sr-chat-pair"><button data-chat="cancel-revision">Cancel</button><button data-chat="confirm-revision" class="sr-main" aria-describedby="sr-revision-hint"></button></div>
+    </dialog>
+    <dialog data-chat="video-choice" class="sr-sheet" aria-labelledby="sr-video-heading" aria-describedby="sr-video-details">
+      <h2 id="sr-video-heading">Choose a video model</h2>
+      <p id="sr-video-details" class="sr-fine" data-chat="video-details"></p>
+      <div class="sr-sheet-content sr-choices" data-chat="video-models"></div>
+      <button type="button" data-video-cancel autofocus>Cancel</button>
     </dialog>
     <dialog data-chat="settings" aria-label="Chat settings">
       <div class="sr-line"><h2>Language model</h2><button data-chat="close-settings" aria-label="Close settings" autofocus>${icon('close')}</button></div>
@@ -146,7 +155,9 @@ export function mountPhoneChat(root,api){
   const shown=()=>active&&!document.hidden&&root.isConnected&&!root.hidden;
   const history=get('drawer'),settings=get('settings'),latest=get('latest');
   const manage=get('manage'),folders=get('folders'),revise=get('revise'),review=get('review');
-  const modals=[manage,folders,history,settings,revise,review];
+  const videoChoice=get('video-choice');
+  let coverVersion=0;
+  const modals=[manage,folders,history,settings,revise,review,videoChoice];
   const dismiss=()=>{for(const modal of modals)if(modal.open)modal.close()};
   for(const modal of modals){
     modal.onclick=e=>{
@@ -256,6 +267,10 @@ export function mountPhoneChat(root,api){
     hiddenFolder=!!state?.hidden;rows=state?.threads||[];get('search').value='';
     say('folder-status');paintThreads();history.showModal();
     if(staleFolder)openFolder(hiddenFolder);
+    // A PC message can move another chat to the top while the phone is
+    // idle. Check the folder on open without loading any conversation or
+    // blocking taps. A later interaction supersedes the read-only request.
+    else if(!state?.busy)void run({action:'state',thread:'',hidden:hiddenFolder},[],true,true);
   };
   get('main').onclick=()=>openFolder(false);
   get('options').onclick=()=>folders.showModal();
@@ -343,11 +358,34 @@ export function mountPhoneChat(root,api){
   const mediaModels=()=>api.models?.()||[];
   const applyDraft=get('apply-draft'),draftNote=get('draft-note');
   let proposal,lastUpload;
+  // Save just enough for immediate previews. Already-uploaded inputs from
+  // earlier turns use the PC's session handles, never filenames or positions.
+  const localPreviews=new Map();
+  function savedReference(ref,turn){
+    const {source,name,tag}=ref;
+    const kind=tag.slice(1).split('-')[0];
+    const result={tag,name,kind,turn};
+    if(source?.libraryId)result.file={...source,name,kind:kind.toLowerCase()};
+    else if(source?.inputId||source?.savedId){
+      const local=source.inputId&&localPreviews.get(source.inputId);
+      result.file={name,...source,local,posterRequest:{action:'preview',thread,hidden:!!state.hidden,tag,turn}};
+    }
+    return result;
+  }
+  function composerRefs(text){
+    const refs=new Map(files.map(r=>[r.tag,r]));
+    mapTags(text,(tag,raw)=>{
+      const saved=state.references?.find(ref=>ref.tag===tag);
+      if(saved&&!refs.has(tag))refs.set(tag,savedReference(saved));
+      return raw;
+    });
+    return refs;
+  }
   const draftTags=api.mentions(review,draftText,{
     ink:get('draft-ink'),shown:()=>shown()&&review.open,privacy:api.privacy,
     resolve:tag=>{
       const ref=proposal?.refs.get(tag);
-      return ref?.file?{local:ref}:{saved:ref};
+      return ref?.file&&!ref.file.posterRequest?{local:ref}:{saved:ref};
     },
     poster:tag=>api.call({action:'preview',thread,hidden:!!state.hidden,tag,turn:proposal?.turn}),
     insert(tag){
@@ -363,10 +401,16 @@ export function mountPhoneChat(root,api){
   ];
   function draftRecipe(){
     const [kind,mode]=destination.value.split(':');
-    const model=draftModel.value,original=proposal.source;
-    const settings=kind===original.kind?{...original.settings}:{};
+    const model=draftModel.value;
     const target=mediaModels().find(m=>m.kind===kind&&m.id===model&&m.modes.includes(mode));
-    const refs=mode==='text'?[]:[...proposal.refs.values()].filter(r=>mode==='omni'||r.tag.startsWith('@Image-'));
+    const candidates=mode==='text'?[]:[...proposal.refs.values()].filter(r=>mode==='omni'||r.tag.startsWith('@Image-'));
+    const usable=r=>r.file?.size>0&&r.file.size<=24*1024*1024&&/\.(?:png|webp|jpe?g|mp4|wav)$/i.test(r.file.name);
+    // Never move the closing frame into the opening slot, or a guide into
+    // the source slot, if the required first file was removed or has expired.
+    const refs=(mode==='frames'||mode==='edit')&&candidates.length&&!usable(candidates[0])?[]:candidates.filter(usable);
+    const adjusted=proposal.manual&&proposal.composer&&api.draftPlan?.(draftText.value,refs,{kind,mode,model});
+    const original=adjusted||proposal.source;
+    const settings=kind===original.kind?{...original.settings}:{};
     const count={Image:0,Video:0,Audio:0},compact=new Map();
     for(const ref of refs){
       const type=ref.tag.slice(1).split('-')[0];
@@ -377,16 +421,16 @@ export function mountPhoneChat(root,api){
     const assigned=new Set(compact.values());
     const prompt=mapTags(draftText.value.trim(),(tag,raw)=>compact.get(tag)||
       (assigned.has(tag)?'[Missing '+tag.slice(1)+']':raw));
-    const needsFiles=mode!=='text'&&(!refs.length||refs.some(r=>!r.file||
-      r.file.size>24*1024*1024||!/\.(?:png|webp|jpe?g|mp4|wav)$/i.test(r.file.name)));
+    const needsFiles=mode!=='text'&&(!refs.length||refs.length<candidates.length);
     let detail='Review in Create before generating.';
-    if(needsFiles)detail='Attach compatible references in Create before generating. Each must be up to 24 MB.';
+    if(needsFiles)detail='Reattach missing references in Create. Use JPG, PNG, WebP, MP4 or WAV up to 24 MB each.';
     else if(mode==='text'&&proposal.refs.size)detail='Only the text goes to Create. Remove any reference tags before generating.';
     const supported=target&&(!settings.seconds||!original.parts&&target.seconds?.includes(settings.seconds));
     if(!supported&&target)detail=original.parts?
       'This '+settings.seconds+'s draft needs '+original.parts+' clips. Use Chat or Director for the full sequence.':
       'Choose a model that supports the requested duration.';
-    const compatible=target&&refs.length<=(mode==='frames'?(target.last===false?1:2):target.maxRefs??16)&&
+    const limit=mode==='frames'?(target?.last===false?1:2):mode==='omni'?Math.min(12,target?.maxRefs||12):target?.maxRefs||1;
+    const compatible=target&&refs.length<=limit&&!(mode==='omni'&&(count.Image>9||count.Video>3||count.Audio>3))&&
       !(count.Video&&target.videoRefs===false||count.Audio&&target.audioRefs===false);
     if(!compatible)detail=target?'Choose a model and input that support these references.':'Choose an available model for this draft.';
     if(!prompt)detail='Write a prompt here or tap Draft beside a previous prompt in Chat.';
@@ -398,7 +442,10 @@ export function mountPhoneChat(root,api){
     draftNote.textContent=[...summary,detail].join(' · ');
     applyDraft.disabled=!compatible||!supported||!prompt||prompt.length>4000;
     settings.audio=!!target?.audio&&(settings.audio??true);
-    return {kind,mode,model,settings,prompt,references:needsFiles,files:needsFiles?[]:refs.map(r=>r.file)};
+    const advice=get('video-advice');
+    advice.textContent=kind==='video'&&target?api.videoDescription?.(model,mode,settings)||'':'';
+    advice.hidden=!advice.textContent;
+    return {kind,mode,model,settings,prompt,references:needsFiles,files:refs.map(r=>r.file)};
   }
   function draftModels(initial){
     const [kind,mode]=destination.value.split(':');
@@ -412,13 +459,21 @@ export function mountPhoneChat(root,api){
     draftModelsChanged();
   }
   function draftModelsChanged(){draftRecipe();api.sync?.()}
-  destination.onchange=()=>draftModels(false);
-  draftModel.onchange=draftModelsChanged;
+  destination.onchange=()=>{proposal.manual=true;draftModels(false)};
+  draftModel.onchange=()=>{proposal.manual=true;draftModelsChanged()};
   draftText.oninput=e=>{
     if(!proposal)return;
-    draftTags.paint(proposal.refs);
+    // Only a user-authored brief may adjust the destination automatically.
+    // Preserve manual controls and never interpret an LLM scene as settings.
+    if(proposal.composer&&!e.isComposing){
+      proposal.refs=composerRefs(draftText.value);
+      if(!proposal.manual)proposal.source=api.draftPlan?.(draftText.value,[...proposal.refs.values()])||{};
+      paintDraft(!proposal.manual);
+    }else{
+      draftTags.paint(proposal.refs);
+      draftRecipe();
+    }
     if(!e.isComposing)draftTags.caretTip();
-    draftRecipe();
   };
   function openDraft(msg){
     if(!shown()||!state||blocked()||review.open)return;
@@ -428,22 +483,34 @@ export function mountPhoneChat(root,api){
     // Earlier drafts are available on their own message, never as a fallback.
     const latest=state.messages.at(-1);
     if(!msg&&!composer&&latest?.draft)msg=latest;
-    const source=msg?.draft||(composer&&api.draftPlan?.(prompt.value,files))||{};
-    const refs=msg?fileLabels(msg.turn&&state.messages.find(m=>m.role==='user'&&m.turn===msg.turn)||{}):
-      new Map(composer?files.map(r=>[r.tag,r]):[]);
-    if(msg?.turn&&lastUpload?.turn===msg.turn)for(const ref of lastUpload.files){
-      if(refs.get(ref.tag)?.name===ref.file.name)refs.set(ref.tag,ref);
+    const request=msg?.turn&&state.messages.find(m=>m.role==='user'&&m.turn===msg.turn);
+    const refs=msg?.draft?.inputs?new Map(msg.draft.inputs.map(r=>[r.tag,savedReference(r,msg.turn)])):
+      msg?fileLabels(request||{}):composerRefs(prompt.value);
+    // Compatibility with a host that only returned display labels.
+    if(!msg?.draft?.inputs&&msg?.turn&&lastUpload?.turn===msg.turn)for(const ref of lastUpload.files){
+      const saved=refs.get(ref.tag);
+      if(!saved?.file&&saved?.name===ref.file.name)refs.set(ref.tag,ref);
     }
-    proposal={source,refs,turn:msg?.turn};
+    const source=msg?.draft||api.draftPlan?.(prompt.value,[...refs.values()])||{};
+    proposal={source,refs,turn:msg?.turn,composer:!msg};
     draftText.value=source.prompt??msg?.text??prompt.value;
+    paintDraft(true);
+    review.showModal();review.querySelector('.sr-revision-body').scrollTop=0;
+    draftText.scrollTop=0;draftTags.syncInk();
+  }
+  function paintDraft(auto){
+    const {refs,source}=proposal;
     const tags=get('draft-files');tags.replaceChildren();
     for(const ref of refs.values()){
       const chip=draftTags.tagButton(ref.tag);
       chip.append(node('span',ref.file?.name||ref.name));tags.append(chip);
     }
+    draftTags.paint(refs);
+    if(!auto)return draftRecipe();
     const available=mediaModels();
-    const mixed=[...refs.keys()].some(tag=>!tag.startsWith('@Image-'));
-    const kind=source.kind||(mixed?'video':available.find(m=>m.kind==='image')?.kind||available[0]?.kind||'image');
+    const fallback=refs.size&&[...refs.keys()].every(tag=>tag.startsWith('@Audio-'))?'audio':
+      [...refs.keys()].some(tag=>!tag.startsWith('@Image-'))?'video':'image';
+    const kind=source.kind||available.find(m=>m.kind===fallback)?.kind||available[0]?.kind||'image';
     const mode=source.mode||(refs.size&&kind!=='audio'?kind==='video'?'omni':'edit':'text');
     const selected=kind+':'+mode;
     const options=destinations.filter(([id])=>{
@@ -452,9 +519,7 @@ export function mountPhoneChat(root,api){
     });
     destination.replaceChildren(...options.map(([id,label])=>new Option(label,id)));
     destination.value=selected;
-    draftModels(true);draftTags.paint(refs);
-    review.showModal();review.querySelector('.sr-revision-body').scrollTop=0;
-    draftText.scrollTop=0;draftTags.syncInk();
+    draftModels(true);
   }
   get('draft').onclick=()=>openDraft();
   get('close-draft').onclick=()=>review.close();
@@ -512,6 +577,9 @@ export function mountPhoneChat(root,api){
     revision={request,refs};
     get('revision-title').textContent=editing?'Edit message':'Regenerate reply?';
     confirmRevision.textContent=editing?'Send edit':'Regenerate';
+    get('revision-hint').textContent=editing?
+      'Edits reuse the original attachments. Asking to generate media can queue a job.':
+      'Studio will rewrite the reply using the original attachments. No media will be generated.';
     get('revision-editor').hidden=!editing;
     get('revision-warning').hidden=skip;
     if(editing){
@@ -690,20 +758,9 @@ export function mountPhoneChat(root,api){
     return new Set([...(state.tags||[]),...(submitted.get(thread)?.files||[]).map(ref=>ref.tag)]);
   }
   function messageBody(text){
-    const body=node('div',null,'sr-chat-body');
     const tags=sentTags();
-    const formats={'**':'strong','*':'em','__':'u','~~':'s','\x60':'code'};
-    const rich=text.replace(/^(?:#{1,6} +)(.+)$/gm,'**$1**').replace(/^[-*] +/gm,'• ');
-    let i=0;
-    for(const match of rich.matchAll(/(\*\*|__|~~|\x60|\*)([^\n]{1,900}?)\1/g)){
-      marked(body,rich.slice(i,match.index),tags);
-      const part=node(formats[match[1]]);
-      if(part.tagName==='CODE')part.textContent=match[2];
-      else marked(part,match[2],tags);
-      body.append(part);
-      i=match.index+match[0].length;
-    }
-    marked(body,rich.slice(i),tags);
+    const body=markdownBody(text,(part,segment)=>marked(part,segment,tags));
+    body.classList.add('sr-chat-body');
     return body;
   }
   const results=[];
@@ -729,6 +786,9 @@ export function mountPhoneChat(root,api){
       }
       const text=String(msg.text||'');
       article.setAttribute('aria-label',mine?'You':'Studio');
+      const version=msg.earlier?'Earlier version':msg.revisionKind==='edit'?'Edited':
+        msg.revisionKind==='regenerate'?'Regenerated':'';
+      if(version)article.append(node('span',version,'sr-turn-version'));
       article.append(messageBody(text));
       if(msg.files?.length){
         const names=node('p',null,'sr-fine');
@@ -738,15 +798,14 @@ export function mountPhoneChat(root,api){
       const actions=node('div',null,'sr-chat-tools');
       if(text){
         const copy=button('',async()=>{
-          try{await navigator.clipboard.writeText(text);api.notify('Message copied.')}
-          catch{api.notify('Touch and hold the message to copy it.')}
+          api.notify(await copyText(text)?'Message copied.':'Touch and hold the message to copy it.');
         });
         copy.setAttribute('aria-label','Copy message');
         actions.append(withIcon(copy,'copy'));
       }
       if(msg.turn&&!state.busy){
         const action=mine?'edit':'regenerate';
-        const control=withIcon(button(mine?'Edit':'Regenerate',()=>startRevision(msg,action)),mine?'new':'refresh');
+        const control=withIcon(button(mine?'Edit':'Regenerate reply',()=>startRevision(msg,action)),mine?'new':'refresh');
         control.dataset.revise=action;
         actions.append(control);
       }
@@ -766,6 +825,11 @@ export function mountPhoneChat(root,api){
           if(shown()&&!api.privacy())row.reveal();
         }else article.append(node('p',item.kind+' · '+item.status,'sr-fine'));
       }
+    }
+    if(state.busy&&state.revising){
+      const pending=node('div','Generating reply…','sr-reply-pending');
+      pending.setAttribute('role','status');
+      log.append(pending);
     }
     if(!state.messages?.length){log.scrollTop=0;latest.hidden=true}
     else if(atEnd){
@@ -824,7 +888,8 @@ export function mountPhoneChat(root,api){
     if(changed&&action!=='cover')coveredThread='';
     const sent=action==='send'&&!next.error;
     const switched=changed||sent;
-    const newMessages=switched||!!next.busy!==!!state?.busy||JSON.stringify(next.messages)!==JSON.stringify(state?.messages);
+    const newMessages=switched||!!next.busy!==!!state?.busy||!!next.revising!==!!state?.revising||
+      JSON.stringify(next.messages)!==JSON.stringify(state?.messages);
     const last=next.messages?.at(-1);
     const received=!switched&&newMessages&&last?.role==='assistant'&&last.text!==state?.messages?.at(-1)?.text;
     const repaint=switched||!state||JSON.stringify([next.tags,next.reservedTags,next.references])!==
@@ -842,9 +907,9 @@ export function mountPhoneChat(root,api){
     // Keep the unsent draft intact on an error without replacing new typing.
     const failed=!next.busy&&next.error&&submitted.get(next.thread);
     if(failed&&!prompt.value&&!files.length){prompt.value=failed.text;files=failed.files;show=false}
-    // Keep only the latest phone submission, bound to its exact turn. Earlier
-    // conversations have poster access, never a full local file download.
-    if(changed||sent||lastUpload&&!next.messages.some(m=>m.turn===lastUpload.turn))lastUpload=null;
+    // A legacy host can restore only the most recent submission. Current
+    // hosts identify each attachment using the source for this exact turn.
+    if(changed||sent||lastUpload&&!next.revising&&!next.messages.some(m=>m.turn===lastUpload.turn))lastUpload=null;
     const sentFiles=submitted.get(next.thread);
     if(!next.busy&&!failed&&sentFiles?.files.length&&last?.turn&&last.draft&&
         next.messages.at(-2)?.text===sentFiles.text.trim())lastUpload={turn:last.turn,files:sentFiles.files};
@@ -859,7 +924,7 @@ export function mountPhoneChat(root,api){
     if(repaint||failed||modelChanged){assignTags();paintFiles()}
     if(next.error!==dismissedErrors.get(thread)||['send','edit','regenerate'].includes(action))dismissedErrors.delete(thread);
     const error=dismissedErrors.has(thread)?'':next.error;
-    status.textContent=error||(next.busy?next.stage||'Studio is working…':'');
+    status.textContent=error||(next.busy&&!next.revising?next.stage||'Studio is working…':'');
     status.classList.toggle('sr-problem',!!error);
     status.hidden=!status.textContent;
   }
@@ -868,18 +933,59 @@ export function mountPhoneChat(root,api){
     const live=state?.messages?.some(m=>m.outputs?.some(o=>['queued','running'].includes(o.status)));
     if(shown()&&(state?.busy||live))poll=setTimeout(()=>run({action:'state',thread},[],true),state.busy?2800:5000);
   }
+  function chooseVideo({options,seconds,mode,token}){
+    if(!Array.isArray(options)||!options.length||!token||options.some(o=>!o?.id||!o.name))
+      throw Error('Video options changed. Try sending again.');
+    const list=get('video-models');
+    const source=({text:'Text to video',frames:'Frames',omni:'Omni'})[mode];
+    get('video-details').textContent=[source,Number(seconds)>0?Number(seconds)+'s':'','Runs on your PC'].filter(Boolean).join(' · ');
+    let selected=null;
+    list.replaceChildren();
+    for(const [i,option] of options.entries()){
+      const pick=button('',()=>{
+        if(!videoChoice.open||!shown())return;
+        selected=option;videoChoice.close();
+      },'sr-choice');
+      pick.dataset.videoModel=option.id;
+      const info=node('span');
+      if(i===0)info.append(node('span','Recommended','sr-video-best'));
+      info.append(node('strong',option.name),node('small',option.description));
+      pick.append(info,withIcon(node('span','Generate','sr-video-run'),'video'));
+      list.append(pick);
+    }
+    videoChoice.querySelector('[data-video-cancel]').onclick=()=>videoChoice.close();
+    return new Promise(resolve=>{
+      videoChoice.onclose=()=>{
+        list.replaceChildren();videoChoice.onclose=null;
+        resolve(selected);
+      };
+      videoChoice.showModal();list.scrollTop=0;
+    });
+  }
   async function run(data,attachments=[],background=false,folderOnly=false){
     if(blocked()||background&&waiting||!shown())return;
     const id=++ticket,revising=data.action==='edit'||data.action==='regenerate';
+    const original=revising?state:null,version=coverVersion;
+    let resumeEdit;
     if(data.hidden===undefined&&state?.hidden&&thread===data.thread)data.hidden=true;
     openingHidden=!!data.hidden;
     clearTimeout(poll);waiting=true;polling=background;lock();
     if(!background&&!folderOnly){
       status.classList.remove('sr-problem');
-      status.hidden=!revising&&data.action!=='send'&&!!state;
-      status.textContent=revising?'Updating reply…':data.action==='send'?'Sending…':'Opening chat…';
+      status.hidden=data.action!=='send'&&!!state;
+      status.textContent=data.action==='send'?'Sending…':'Opening chat…';
     }
     try{
+      if(revising){
+        // The round trip to the PC may take several seconds. Replace only this
+        // view until the PC acknowledges the revision. Leave saved drafts alone.
+        const index=original.messages.findIndex(m=>m.role==='user'&&m.turn===data.turn);
+        if(index<0)throw Error('The chat changed. Reopen the conversation.');
+        const request=original.messages[index];
+        const pending={...request,text:data.text??request.text,revisionKind:data.action};
+        state={...original,messages:[...original.messages.slice(0,index),pending],busy:true,revising:true,error:''};
+        paintLog(true);
+      }
       if(data.action==='send'){
         data.refs=[];
         if(state?.acceptsLabels&&attachments.length)data.labels=attachments.map(ref=>
@@ -890,28 +996,66 @@ export function mountPhoneChat(root,api){
           ref.uploadId=ref.uploadId||await api.upload(ref.file);
           if(id!==ticket)return;
           data.refs.push(ref.uploadId);
+          localPreviews.set(ref.uploadId,ref.file);
+          if(localPreviews.size>9)localPreviews.delete(localPreviews.keys().next().value);
         }
         status.textContent='Sending to Studio…';
       }
-      const next=await api.call(data);
+      let next=await api.call(data);
       if(id!==ticket)return;
+      if(next?.videoChoice&&(data.action==='send'||data.action==='edit')){
+        // A preflight reply is not a conversation snapshot. Keep the original
+        // transcript, composer and uploaded file handles until a model is chosen.
+        const pending=state,choice=next.videoChoice;
+        if(original){state=original;paintLog(true)}
+        status.hidden=true;status.textContent='';
+        if(!shown()||version!==coverVersion)return;
+        const option=await chooseVideo(choice);
+        if(id!==ticket||version!==coverVersion||!shown())return;
+        if(!option){
+          if(original)resumeEdit=original.messages.find(m=>m.role==='user'&&m.turn===data.turn);
+          return;
+        }
+        if(original){
+          const text=data.text+' using '+option.name;
+          if(text.length>editText.maxLength){
+            resumeEdit=original.messages.find(m=>m.role==='user'&&m.turn===data.turn);
+            throw Error('Shorten the message to fit the model name.');
+          }
+          state=pending;paintLog(true);
+          next=await api.call({...data,text});
+        }else{
+          status.hidden=false;status.textContent='Sending to Studio…';
+          next=await api.call({...data,model:'video:'+choice.token+':'+option.id});
+        }
+        if(id!==ticket)return;
+        if(next?.videoChoice)throw Error('Video options changed. Try sending again.');
+      }
       if(!Array.isArray(next?.threads)||typeof next.thread!=='string')throw Error(next?.error||'Chat is unavailable.');
       if(revising&&next.thread!==data.thread)throw Error(next.error||'The chat changed. Reopen the conversation.');
       if(!!next.hidden!==!!data.hidden)throw Error('Update Studio on your PC to manage hidden chats.');
-      if(folderOnly)applyFolder(next,data);
-      else apply(next,data.action);
+      if(revising&&!next.error)pinned=true;
+      if(folderOnly){
+        if(background&&(!history.open||manage.open||hiddenFolder!==!!next.hidden))return;
+        if(!background||JSON.stringify(rows)!==JSON.stringify(next.threads))applyFolder(next,data);
+      }else apply(next,data.action);
     }catch(error){
       if(id!==ticket)return;
       if(folderOnly){
         if(history.open)say(manage.open?'action-status':'folder-status',error.message||'Could not reach Chat.');
         return;
       }
+      if(original){state=original;paintLog(true)}
       dismiss();status.classList.add('sr-problem');
       status.hidden=false;
       status.textContent=(error.message||'Could not reach Chat.')+(data.action==='send'?' Refresh before sending again.':'');
     }finally{
       if(id===ticket){
         waiting=polling=openingHidden=false;lock();
+        if(resumeEdit&&version===coverVersion&&shown()){
+          startRevision({...resumeEdit,text:data.text},'edit');
+          if(!status.hidden)say('revision-status',status.textContent);
+        }
         followProgress();
       }
     }
@@ -933,6 +1077,7 @@ export function mountPhoneChat(root,api){
     if(!waiting)return run({action:'state',thread});
   }
   function cover(){
+    ++coverVersion;
     for(const row of results)row.cover();
     active=false;clearTimeout(poll);show=expanded=false;dismiss();
     if(openingHidden||state?.hidden){
@@ -951,7 +1096,7 @@ export function mountPhoneChat(root,api){
   function reset(){
     clearResults();
     picker.pendingSelection?.remove();delete picker.pendingSelection;
-    ++ticket;waiting=polling=staleFolder=false;state=null;lastUpload=null;thread=coveredThread='';files=[];drafts.clear();submitted.clear();
+    ++ticket;waiting=polling=staleFolder=false;state=null;lastUpload=null;localPreviews.clear();thread=coveredThread='';files=[];drafts.clear();submitted.clear();
     dismissedErrors.clear();
     prompt.value=picker.value=get('title').value='';cover();
     for(const key of ['messages','threads','model','mentions','suggestions'])get(key).replaceChildren();

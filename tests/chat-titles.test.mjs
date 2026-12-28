@@ -77,3 +77,24 @@ test('reject malformed and unsafe metadata without losing the actual answer',()=
     assert.deepEqual(extractTitle('[[title:'+invalid+']]\nKeep this.'),{title:'',reply:'Keep this.'});
   }
 });
+
+test('local models can send a bare title or just a title as their whole reply',()=>{
+  const title='Corridor Scene Video';
+  for(const heading of ['[[Corridor Scene Video]]','**[[Corridor Scene Video]]**',
+    '## [[Corridor Scene Video]]','[[title:Corridor Scene Video]]']){
+    const body='[[studio:video]] Follow a lantern into a corridor.';
+    assert.deepEqual(extractTitle(heading+'\r\n'+body),{title,reply:body});
+    assert.deepEqual(extractTitle(heading),{title,reply:title});
+  }
+  assert.deepEqual(extractTitle('[[Pemandangan di Lorong]]\nAngin sepoi-sepoi.'),
+    {title:'Pemandangan di Lorong',reply:'Angin sepoi-sepoi.'});
+});
+
+test('bare title detection preserves ordinary links, data, code and routing fields',()=>{
+  for(const reply of ['The title is [[Corridor Scene Video]].','[[Corridor Scene Video]] in this example.',
+    'Here is the example.\n[[Corridor Scene Video]]','\x60[[Corridor Scene Video]]\x60',
+    '\x60\x60\x60markdown\n[[Corridor Scene Video]]\n\x60\x60\x60','[[studio:video]]\nPrompt.',
+    '[[Image-1]]','[[1,2],[3,4]]','[["A title"]]','[[true]]','[[example.png]]\nText.',
+    '[[https://example.org/My Page]]\nText.'])
+    assert.deepEqual(extractTitle(reply),{title:'',reply});
+});
