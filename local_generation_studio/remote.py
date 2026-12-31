@@ -408,10 +408,10 @@ def _phone_options(body, model, kind, mode):
     if kind == "audio":
         allowed["format"] = lambda v: v in ("flac", "mp3", "opus") and v in model.get("formats", [])
     elif kind == "video":
-        if model["id"] in ("h3", "hyperflow", "pika"):
+        if model["id"] in ("h3", "hyperflow", "pika", "ltx-2.5"):
             allowed["draft"] = lambda v: type(v) is bool
         if model["id"] in ("h3", "hyperflow"):
-            allowed["steps"] = lambda v: type(v) is int and v in ((4, 6, 8) if model["id"] == "hyperflow" else (16, 25, 50))
+            allowed["steps"] = lambda v: type(v) is int and v in ((4, 6, 8) if model["id"] == "hyperflow" else (16, 20, 25, 50))
     else:
         allowed["pixels"] = lambda v: type(v) is int and v in model.get("editSizes" if mode == "edit" else "sizes", [])
     _require(all(k in allowed and allowed[k](v) for k, v in options.items()))

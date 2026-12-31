@@ -1,5 +1,5 @@
 import {editSize,mingCanvas} from './edit-size.mjs?v=a4e79d0a022d';
-// Recipes adapted from ComfyUI's local Ming Image, Z-Image, FLUX.1, FLUX.2 Klein and Wan 2.2 templates.
+// Recipes adapted from ComfyUI's local Ming Image, Z-Image, FLUX.1, FLUX.2 Klein, LTX-2.5 and Wan 2.2 templates.
 // Matching means "a recipe is available". Only an actual run can confirm the weights.
 function catalog(files, options) {
   const cuda = options.device === 'cuda';
@@ -166,6 +166,66 @@ function wanSize(s) {
   return [Math.sqrt(a/b),Math.sqrt(b/a)].map(r=>Math.max(32,Math.round((scale*r)/32)*32));
 }
 
+export function ltxSize(s) {
+  // Half-resolution first pass needs 32-pixel alignment in both dimensions.
+  const [a,b]=(s.ratio||'16:9').split(':').map(Number);
+  const scale=s.draft?Math.sqrt(832*448):Math.sqrt(1344*768);
+  return [Math.sqrt(a/b),Math.sqrt(b/a)].map(r=>Math.round(scale*r/64)*64);
+}
+
+// ComfyUI video_ltx2_5_t2v / i2v / flf2v. Use the user's prompt directly and
+// keep audio in the joint latent even when the final clip should be silent.
+function makeLtx(recipe,weights,s,seed) {
+  const {g,node,port,unet,clip,vae,text,load}=graphTools();
+  if(!recipe.seconds.includes(Number(s.seconds)))throw Error('Choose a supported LTX-2.5 duration.');
+  const [width,height]=recipe.size(s),length=recipe.frames(s),fps=recipe.fps;
+  const frames=s.mode==='frames',both=frames&&!!s.last;
+  const model=unet(weights.model),encoder=clip(weights.encoder,'ltxv');
+  const decoder=vae(weights.vae),audio_vae=vae(weights.audioVae);
+  const prep=file=>node('LTXVPreprocess',{img_compression:18,image:node('ImageScale',{
+    image:load(file),width,height,crop:'center',upscale_method:'lanczos'
+  })});
+  const first=frames?prep(s.first):null;
+  const condition=node('LTXVConditioning',{positive:text(encoder,s.prompt.trim()),
+    negative:text(encoder,'pc game, console game, video game, cartoon, childish, ugly'),frame_rate:fps});
+  let positive=condition,negative=port(condition,1);
+  let samples=node('EmptyLTXVLatentVideo',{width:both?width:width/2,height:both?height:height/2,length,batch_size:1});
+  const sound=node('LTXVEmptyLatentAudio',{audio_vae,frames_number:length,frame_rate:fps,batch_size:1});
+  const anchor=(latent,strength)=>node('LTXVImgToVideoInplace',{vae:decoder,image:first,latent,strength,bypass:false});
+  if(both){
+    // The official first/last recipe runs one full-size pass. Both guide
+    // latents travel with the conditioning and are removed before decode.
+    for(const [image,frame_idx] of [[first,0],[prep(s.last),-1]]){
+      const guide=node('LTXVAddGuide',{positive,negative,vae:decoder,latent:samples,image,frame_idx,strength:0.7});
+      positive=guide;negative=port(guide,1);samples=port(guide,2);
+    }
+  }else if(first)samples=anchor(samples,0.7);
+  const guider=node('LTXVDualCFGGuider',{model,positive,negative,video_cfg:1,audio_cfg:1});
+  const sampler=both?node('SamplerEulerAncestral',{eta:0,s_noise:1}):node('KSamplerSelect',{sampler_name:'euler_ancestral'});
+  function sample(video_latent,audio_latent,noise_seed,sigmas){
+    const latent_image=node('LTXVConcatAVLatent',{video_latent,audio_latent});
+    const out=node('SamplerCustomAdvanced',{noise:node('RandomNoise',{noise_seed}),
+      guider,sampler,sigmas:node('ManualSigmas',{sigmas}),latent_image});
+    return node('LTXVSeparateAVLatent',{av_latent:port(out,both?1:0)});
+  }
+  let av=sample(samples,sound,seed,'1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0');
+  if(both){
+    samples=port(node('LTXVCropGuides',{positive,negative,latent:av}),2);
+  }else{
+    const upscale_model=node('LatentUpscaleModelLoader',{model_name:weights.upscaler});
+    const enlarged=node('LTXVLatentUpsampler',{samples:av,upscale_model,vae:decoder});
+    av=sample(first?anchor(enlarged,1):enlarged,port(av,1),42,'0.85, 0.7250, 0.4219, 0.0');
+    samples=av;
+  }
+  const images=node('VAEDecodeTiled',{samples,vae:decoder,tile_size:512,overlap:64,temporal_size:64,temporal_overlap:16});
+  const videoInputs={images,fps,bit_depth:8,color_space:'sRGB',chroma_subsampling:'auto',codec:'none'};
+  if(recipe.audio&&s.audio!==false)videoInputs.audio=node('LTXVAudioVAEDecode',{samples:port(av,1),audio_vae});
+  const video=node('CreateVideo',videoInputs);
+  // Studio's metadata recovery accepts only letters, numbers, _ and - in a prefix.
+  node('SaveVideo',{video,format:'auto','format.codec':'auto',codec:'auto',filename_prefix:'H3_Studio/ltx25-'+s.mode});
+  return g;
+}
+
 function makeWan(recipe,weights,s,seed) {
   const {g,node,port,unet,clip,vae,text,decode,load}=graphTools();
   if (!recipe.seconds.includes(Number(s.seconds))) throw Error('Choose a supported Wan duration.');
@@ -208,7 +268,7 @@ export function extraModels(files={},options={}) {
   const {match,choose,prefer,qwen}=catalog(files,options);
   const recipes=[];
   const diffusion=labels=>match('diffusion_models',labels);
-  function add(config,candidates,w,needs) {
+  function add(config,candidates,w,needs,builder) {
     if (!candidates.length) return;
     const video=config.kind==='video';
     const recipe={
@@ -218,10 +278,10 @@ export function extraModels(files={},options={}) {
       missing:Object.entries(needs).filter(([k])=>!w[k]).map(([,description])=>description)
     };
     if (video) {
-      recipe.seconds=[1,2,3,4,5];
+      recipe.seconds=config.seconds??[1,2,3,4,5];
       recipe.frames=s=>Number(s.seconds)*recipe.fps+1;
     }
-    const make=video?makeWan:recipe.family==='ming'?makeMing:makeImage;
+    const make=builder??(video?makeWan:recipe.family==='ming'?makeMing:makeImage);
     const missingWeights=recipe.missing;
     recipe.build=(s,seed)=>{
       if (missingWeights.length) throw Error('Missing '+missingWeights.join(', '));
@@ -280,6 +340,22 @@ export function extraModels(files={},options={}) {
       found,{model:found[0],vae:fluxVae,encoder:b===4?q4:qwen(8)},
       {vae:'flux2-vae.safetensors',encoder:'qwen_3_'+b+'b.safetensors'});
   }
+  const ltx=diffusion(['ltx-2.5-22b-distilled-transformer-nvfp4']);
+  const ltxParts={
+    encoder:['text_encoders','gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot'],
+    vae:['vae','ltx-2.5-video-vae-bf16'],
+    audioVae:['vae','ltx-2.5-audio-vae-bf16'],
+    upscaler:['latent_upscale_models','ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0']
+  };
+  const ltxWeights={model:ltx[0]},ltxNeeds={};
+  for(const [key,[folder,name]] of Object.entries(ltxParts)){
+    ltxWeights[key]=choose(folder,[name]);
+    ltxNeeds[key]=folder+'/'+name+'.safetensors';
+  }
+  add({id:'ltx-2.5',name:'LTX-2.5 Distilled NVFP4',kind:'video',family:'ltx',modes:['text','frames'],
+    first:true,last:true,requiresFirst:true,audio:options.videoSound!==false,videoRefs:false,audioRefs:false,
+    fps:24,seconds:Array.from({length:20},(_,i)=>i+1),stepCount:11,size:ltxSize,nativeDefault:options.vram>=16*1024**3},
+    ltx,ltxWeights,ltxNeeds,makeLtx);
   const wanEncoder=choose('text_encoders',prefer(['umt5_xxl_fp16'],['umt5_xxl_fp8_e4m3fn_scaled']));
   const ti=diffusion(['wan2.2_ti2v_5B_fp16']);
   add({id:'wan22-ti2v-5b',name:'Wan 2.2 TI2V 5B',kind:'video',family:'wan',modes:['text','frames'],first:true,fps:24},

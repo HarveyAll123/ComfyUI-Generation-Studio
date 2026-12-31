@@ -7,7 +7,7 @@ from functools import lru_cache
 from importlib import metadata
 from pathlib import Path
 
-FOLDERS = ("diffusion_models","checkpoints","loras","text_encoders","vae","clip_vision")
+FOLDERS = ("diffusion_models","checkpoints","loras","text_encoders","vae","clip_vision","latent_upscale_models")
 
 def dependencies():
     import folder_paths

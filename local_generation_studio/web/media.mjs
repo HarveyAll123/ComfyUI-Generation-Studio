@@ -1,7 +1,7 @@
 import {bindMedia} from './media-clipboard.mjs?v=9db712bfc336';
-import {referenceMenu} from './mentions.mjs?v=e7497cfdf26c';
+import {referenceMenu} from './mentions.mjs?v=8e8f93b523a7';
 import {el,btn,$,icon,check,error,toast} from './ui.mjs?v=f87a5839c03a';
-import {maxFiles,frameCount,guideMode,issue,displayTags,resolveAuto,remapMentions,referencePlan,limits,types} from './graph.mjs?v=ac6b19c67ff2';
+import {maxFiles,frameCount,guideMode,issue,displayTags,resolveAuto,remapMentions,referencePlan,limits,types} from './graph.mjs?v=671692c1ecb6';
 import {accept,getType,inspect} from './reuse-media.mjs?v=83abf05ab2eb';
 export const groups=Object.values(accept).join(',');
 const attachmentKey='studio.hideAttachments';

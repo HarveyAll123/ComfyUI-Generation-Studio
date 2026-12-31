@@ -1,7 +1,7 @@
 import {editSize} from './edit-size.mjs?v=a4e79d0a022d';
-import {extraModels} from './extra.mjs?v=745ad7c58a5a';
+import {extraModels} from './extra.mjs?v=8fe88327ee2b';
 
-const folders=['diffusion_models','checkpoints','text_encoders','vae','loras','clip_vision'];
+const folders=['diffusion_models','checkpoints','text_encoders','vae','loras','clip_vision','latent_upscale_models'];
 const base=x=>x.split(/[\\/]/).pop().toLowerCase();
 const short=(x,n=39)=>x.length>n?x.slice(0,n-1)+'…':x;
 const uniq=a=>[...new Set(a.filter(Boolean))];
@@ -113,24 +113,31 @@ export function matchCatalog(source,nodeTypes,stats,details={},types){
     p.variants[mode]=bindings;
   };
   const common=['UNETLoader','CLIPLoader','VAELoader','VAEDecode'];
-  const image=create('image','h3','MiniMax H3 Image',['text','edit'],{stepCount:6,maxPixels:4096,maxRefs:16,tag:'picture'});
+  // The decoder can run in tiles while ComfyUI streams the larger encoders from RAM.
+  const tiledDecode=has('VAEDecodeTiled')&&hw.device==='cuda'&&hw.vram>0&&hw.vram<16*1024**3;
+  const photoQuality=tiledDecode&&hw.vram>=11*1024**3&&hw.ram>=48*1024**3;
+  const photoNodes=tiledDecode?['UNETLoader','CLIPLoader','VAELoader','VAEDecodeTiled']:common;
+  const image=create('image','h3','MiniMax H3 Image',['text','edit'],{stepCount:6,maxPixels:4096,maxRefs:16,tag:'picture',tiledDecode});
+  if(photoQuality&&hw.supportsFP4)image.defaultPixels=2048;
   const img=locate('diffusion_models',prefer(['minimax_h3_image_pruned_bf16'],['minimax_h3_image_pruned_int8_convrot',...(hw.supportsFP4?['minimax_h3_image_pruned_nvfp4']:[]),'minimax_h3_image_pruned_w4a8']));
   const imgvae=locate('vae',['minimax_h3_image_vae_fp16']);
   const he=['clip',h3encoder,'text_encoders/'+h3encLabel+'.safetensors'+encoderMessage];
   for(const mode of image.available){
     apply(image,mode,[he,['main',img,'diffusion_models/minimax_h3_image_pruned_'+(hw.supportsInt8?'int8_convrot':'bf16')+'.safetensors'],['vae',imgvae,'vae/minimax_h3_image_vae_fp16.safetensors']],
-      [...common,'SaveImage','ConditioningZeroOut','KSampler','MiniMaxH3ImageConditioning',...(mode==='edit'?['LoadImage']:[])]);
+      [...photoNodes,'SaveImage','ConditioningZeroOut','KSampler','MiniMaxH3ImageConditioning',...(mode==='edit'?['LoadImage']:[])]);
   }
   for(const turbo of [false,true]){
     const stem='qwen_image_2.1'+(turbo?'_turbo':'');
-    const main=locate('diffusion_models',[stem+'_bf16',stem+'_int8_convrot']);
+    const formats=tiledDecode&&hw.supportsInt8?['int8_convrot','bf16']:['bf16','int8_convrot'];
+    const main=locate('diffusion_models',formats.map(f=>stem+'_'+f));
     if(turbo&&!main)continue;
-    const q=create('image',turbo?'qwen-turbo':'qwen','Qwen Image 2.1'+(turbo?' Turbo':''),['text','edit'],{tag:'qwen',maxRefs:10,stepCount:turbo?8:40,maxPixels:2048});
-    const enc=locate('text_encoders',['qwen3vl_8b_bf16','qwen3vl_8b_int8_convrot','qwen3vl_8b_w4a8']);
+    const q=create('image',turbo?'qwen-turbo':'qwen','Qwen Image 2.1'+(turbo?' Turbo':''),['text','edit'],{tag:'qwen',maxRefs:10,stepCount:turbo?8:25,maxPixels:2048,tiledDecode});
+    if(photoQuality&&!turbo)q.defaultPixels=2048;
+    const enc=locate('text_encoders',[...formats,'w4a8'].map(f=>'qwen3vl_8b_'+f));
     const vae=locate('vae',['qwen_image_2.1_vae_bf16']);
     for(const mode of q.available){
-      apply(q,mode,[['main',main,'diffusion_models/'+stem+'_bf16.safetensors'],['clip',enc,'text_encoders/qwen3vl_8b_bf16.safetensors'],['vae',vae,'vae/qwen_image_2.1_vae_bf16.safetensors']],
-        [...common,'SaveImageAdvanced','TextEncodeQwenImage21','QwenImage21Cache',mode==='edit'?'LoadImage':'EmptyLatentImage',...(turbo?['SamplerCustomAdvanced','KSamplerSelect','CFGGuider','ManualSigmas','RandomNoise']:['KSampler'])]);
+      apply(q,mode,[['main',main,'diffusion_models/'+stem+'_'+formats[0]+'.safetensors'],['clip',enc,'text_encoders/qwen3vl_8b_'+formats[0]+'.safetensors'],['vae',vae,'vae/qwen_image_2.1_vae_bf16.safetensors']],
+        [...photoNodes,'SaveImageAdvanced','TextEncodeQwenImage21','QwenImage21Cache',mode==='edit'?'LoadImage':'EmptyLatentImage',...(turbo?['SamplerCustomAdvanced','KSamplerSelect','CFGGuider','ManualSigmas','RandomNoise']:['KSampler'])]);
     }
   }
   const vae=locate('vae',prefer(['minimax_h3_video_vae_fp16'],['minimax_h3_video_vae_int8_convrot']));
@@ -139,6 +146,7 @@ export function matchCatalog(source,nodeTypes,stats,details={},types){
     const audio=!!audioVae&&has('VAEDecodeAudio')&&details.videoSound!==false;
     const p=create('video',pika?'pika':'h3',pika?'Pika H3 Flex':'MiniMax H3',['text','frames','omni'],{
       audio,audioRefs:!!audioVae&&has('LoadAudio'),audioIssue:!audioVae?'vae/minimax_h3_audio_vae_fp32.safetensors':!has('VAEDecodeAudio')?'ComfyUI node VAEDecodeAudio':'audio support in ComfyUI CreateVideo',
+      nativeDefault:!pika&&hw.vram>=16*1024**3,
       maxRefs:12,guides:!pika&&has('MiniMaxH3AddGuide'),first:true,last:true,stepCount:pika?6:0,fps:24,seconds:Array.from({length:pika?11:12},(_,i)=>i+(pika?5:4))});
     for(const mode of p.available){
       const omni=mode==='omni',stem=omni?'ref2va':'fl2va',prefix='minimax_h3_'+stem+'_';
@@ -177,7 +185,7 @@ export function matchCatalog(source,nodeTypes,stats,details={},types){
         ...(mode==='frames'?['LoadImage','ImageScale']:[])]);
     }
   }
-  const extra=extraModels(files,{...hw,mingAttention:has('ModelAttentionBackend')&&
+  const extra=extraModels(files,{...hw,videoSound:details.videoSound!==false&&has('LTXVAudioVAEDecode'),mingAttention:has('ModelAttentionBackend')&&
     supportsChoice(inputFields(types,'ModelAttentionBackend')?.attention,'comfy kitchen attention')});
   for(const name of files.checkpoints){
     if(/(?:^|[\\/])stable[-_]audio[-_]/i.test(name)){taken.add(name);continue}

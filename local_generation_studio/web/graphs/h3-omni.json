@@ -60,7 +60,7 @@
     "class_type": "BasicScheduler",
     "inputs": {
       "scheduler": "simple",
-      "steps": 25,
+      "steps": 20,
       "denoise": 1.0,
       "model": [
         "151",

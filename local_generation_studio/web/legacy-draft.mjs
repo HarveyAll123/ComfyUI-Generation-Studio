@@ -1,8 +1,9 @@
 // Read older Studio prompts without running or reusing any nodes from history.
 // Only known settings and references reachable from the exact saved output survive.
-import {dimensions,displayTags,frameCount,limits,ratios,tags} from './graph.mjs?v=ac6b19c67ff2';
+import {dimensions,displayTags,frameCount,limits,ratios,tags} from './graph.mjs?v=671692c1ecb6';
 
 import {mingCanvas} from './edit-size.mjs?v=a4e79d0a022d';
+import {ltxSize} from './extra.mjs?v=8fe88327ee2b';
 
 const folder='H3_Studio';
 const inputTypes={image:/\.(png|jpe?g|webp)$/i,video:/\.(mp4|webm|mov|m4v)$/i,audio:/\.(mp3|wav|ogg|flac|m4a|aac)$/i};
@@ -215,6 +216,52 @@ function restoreWan(graph,save,draft){
   requireValue(settings.ratio);
   return readLink(graph,!small&&frames?canvas.positive:sampler.positive,'CLIPTextEncode').text;
 }
+function restoreLtx(graph,save,draft){
+  const {settings,mode}=draft;
+  requireValue(save.class_type==='SaveVideo'&&['text','frames'].includes(mode));
+  const read=(link,node,port=0)=>readLink(graph,link,node,port);
+  const picture=link=>inputFile(graph,read(read(link,'LTXVPreprocess').image,'ImageScale').image,'image');
+  const output=read(save.inputs.video,'CreateVideo');
+  requireValue(output.fps===24);
+  let latent=read(output.images,'VAEDecodeTiled').samples;
+  const both=graph[latent?.[0]]?.class_type==='LTXVCropGuides';
+  if(both)latent=read(latent,'LTXVCropGuides',2).latent;
+  const av=read(latent,'LTXVSeparateAVLatent');
+  if(output.audio)requireValue(read(read(output.audio,'LTXVAudioVAEDecode').samples,'LTXVSeparateAVLatent',1)===av);
+  let sampler=read(av.av_latent,'SamplerCustomAdvanced',both?1:0);
+  let conditioning=read(sampler.guider,'LTXVDualCFGGuider').positive;
+  latent=read(sampler.latent_image,'LTXVConcatAVLatent').video_latent;
+  if(both){
+    for(const [slot,index] of [['last',-1],['first',0]]){
+      const guide=read(latent,'LTXVAddGuide',2);
+      requireValue(guide.frame_idx===index&&read(conditioning,'LTXVAddGuide')===guide);
+      draft[slot]=picture(guide.image);
+      latent=guide.latent;conditioning=guide.positive;
+    }
+  }else{
+    if(mode==='frames')latent=read(latent,'LTXVImgToVideoInplace').latent;
+    const firstPass=read(read(latent,'LTXVLatentUpsampler').samples,'LTXVSeparateAVLatent');
+    sampler=read(firstPass.av_latent,'SamplerCustomAdvanced');
+    latent=read(sampler.latent_image,'LTXVConcatAVLatent').video_latent;
+    if(mode==='frames'){
+      const start=read(latent,'LTXVImgToVideoInplace');
+      draft.first=picture(start.image);
+      latent=start.latent;
+    }
+  }
+  requireValue((mode==='frames')===!!draft.first);
+  const canvas=read(latent,'EmptyLTXVLatentVideo'),factor=both?1:2;
+  const seconds=(canvas.length-1)/24;
+  requireValue(Number.isInteger(seconds)&&seconds>=1&&seconds<=20);
+  Object.assign(settings,{seconds,autoDuration:false,audio:!!output.audio});
+  seed(settings,read(sampler.noise,'RandomNoise').noise_seed);
+  for(const low of [false,true])for(const ratio of ratios){
+    const [w,h]=ltxSize({ratio,draft:low});
+    if(w===factor*canvas.width&&h===factor*canvas.height)Object.assign(settings,{draft:low,ratio,autoRatio:false});
+  }
+  requireValue(settings.ratio);
+  return read(read(conditioning,'LTXVConditioning').positive,'CLIPTextEncode').text;
+}
 function restoreOmni(graph,inputs,draft){
   requireValue(['match','max'].includes(inputs.ref_image_size));
   draft.settings.detail=inputs.ref_image_size==='max';
@@ -238,6 +285,7 @@ function restoreOmni(graph,inputs,draft){
 function restoreVideo(graph,save,draft){
   const {mode,model,settings,guides}=draft;
   if(model.startsWith('wan22-'))return restoreWan(graph,save,draft);
+  if(model==='ltx-2.5')return restoreLtx(graph,save,draft);
   const pika=model==='pika',flash=model==='hyperflow',omni=mode==='omni',frames=mode==='frames';
   requireValue((pika||flash||model==='h3')&&(mode==='text'||frames||omni)&&save.class_type==='SaveVideo');
   const output=readLink(graph,save.inputs.video,'CreateVideo');
@@ -264,7 +312,7 @@ function restoreVideo(graph,save,draft){
     readLink(graph,readLink(graph,guider.model,'ModelAttentionBackend').model,'LoraLoaderModelOnly');
   }else{
     const steps=readLink(graph,sampler.sigmas,'BasicScheduler').steps;
-    requireValue([16,25,50].includes(steps));
+    requireValue([16,20,25,50].includes(steps));
     settings.steps=steps;
   }
   sizeSettings(draft,inputs);
@@ -325,9 +373,9 @@ export function legacyDraft(historyEntry,record){
     requireValue(status?.completed!==false&&status?.status_str!=='error');
     const graph=prompt[2];
     const save=outputNode(historyEntry,record,graph);
-    const match=/^H3_Studio\/(h3|pika|hyperflow|ming|qwen(?:-turbo)?|wan22-(?:ti2v-5b|[it]2v-14b)|flux1-(?:schnell|dev)(?:-fp8)?|flux2-klein-(?:base-)?[49]b|z-image(?:-turbo)?|sd1|sdxl)-(text|edit|frames|omni)$/.exec(save.inputs.filename_prefix);
+    const match=/^H3_Studio\/(h3|pika|hyperflow|ming|ltx25|qwen(?:-turbo)?|wan22-(?:ti2v-5b|[it]2v-14b)|flux1-(?:schnell|dev)(?:-fp8)?|flux2-klein-(?:base-)?[49]b|z-image(?:-turbo)?|sd1|sdxl)-(text|edit|frames|omni)$/.exec(save.inputs.filename_prefix);
     requireValue(match);
-    const [,model,mode]=match,kind=save.class_type==='SaveVideo'?'video':'image';
+    const [,prefix,mode]=match,model=prefix==='ltx25'?'ltx-2.5':prefix,kind=save.class_type==='SaveVideo'?'video':'image';
     requireValue(outputTypes[kind].test(record.file.filename));
     requireValue((!record.kind||record.kind===kind)&&(!record.mode||record.mode===mode));
     const draft={kind,model,mode,prompt:'',settings:{},refs:[],first:null,last:null,guides:[]};

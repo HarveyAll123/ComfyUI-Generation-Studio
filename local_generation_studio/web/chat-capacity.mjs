@@ -24,7 +24,10 @@ export async function prepareAssistantMemory(bytes,device,context,check=()=>{},o
     // torch's unused allocator blocks still count as used for llama.cpp.
     const vram=accelerated&&Number.isFinite(gpu.vram_free)?
       Math.max(0,gpu.vram_free-(gpu.torch_vram_free||0)):Infinity;
-    return {ram,vram};
+    // Auto uses llama.cpp fitting. Count free accelerator memory only after
+    // reserving its 2 GiB target. Keep at least half of the estimate in RAM.
+    const offload=accelerated&&Number.isFinite(vram)?Math.min(needed/2,Math.max(0,vram-2*GiB)):0;
+    return {ram,vram,fits:ram+offload>=needed};
   }
   let free=await counters();
   if(free.ram<needed||free.vram<needed){
@@ -44,10 +47,10 @@ export async function prepareAssistantMemory(bytes,device,context,check=()=>{},o
       for(const ms of [100,200,350,600,900,1200]){
         await delay(ms);check();
         free=await counters();
-        if(free.ram>=needed&&(free.vram>=needed||free.vram>before.vram+GiB&&free.vram>=2*GiB))break;
+        if(free.fits&&(free.vram>=needed||free.vram>before.vram+GiB&&free.vram>=2*GiB))break;
       }
     }
   }
-  if(free.ram<needed)throw Error('Low RAM for this model and context. Choose a smaller local model or free memory.');
+  if(!free.fits)throw Error('Low RAM for this model and context. Choose a smaller local model or free memory.');
   if(free.vram<2*GiB)throw Error('Low VRAM. Choose CPU in Language models or wait for free memory.');
 }

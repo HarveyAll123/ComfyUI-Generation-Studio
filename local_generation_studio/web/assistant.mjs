@@ -1,22 +1,22 @@
 import {activeHistory,turnRequest,turnRefs} from './chat-history.mjs?v=9fd537eb3fa5';
-import {phoneDraftPlan} from './phone-draft.mjs?v=376103b2abe0';
+import {phoneDraftPlan} from './phone-draft.mjs?v=259d01c598d7';
 import {conversationPicker,libraryFile} from './library-chat.mjs?v=58d6f71070c8';
 import {bindMedia} from './media-clipboard.mjs?v=9db712bfc336';
-import {revisionButton} from './chat-revise.mjs?v=d2b705976235';
-import {savedPhoneInputs,remoteChatState,remoteError,phoneFiles,rememberPhoneInputs} from './chat-remote.mjs?v=f5a9bc87f9a6';
+import {revisionButton} from './chat-revise.mjs?v=6ad8802b5e23';
+import {savedPhoneInputs,remoteChatState,remoteError,phoneFiles,rememberPhoneInputs} from './chat-remote.mjs?v=fb1ee0005dea';
 import {workspaceAction} from './chat-actions.mjs?v=fc69c66f69e4';
 import {directorAction} from './chat-director.mjs?v=6deecd110ab0';
 import {clearPlayers,resultControls} from './chat-results.mjs?v=7d1f01f3443a';
-import {chatMemory} from './chat-memory.mjs?v=4e3c241e5914';
-import {installTagHover} from './chat-hover.mjs?v=83da42c1f350';
-import {planRender,namedModel,followupBrief,videoComparison,videoDescription} from './chat-render-settings.mjs?v=1ef06aa3d42f';
-import {mapMentions} from './graph.mjs?v=ac6b19c67ff2';
-import {referenceMenu} from './mentions.mjs?v=e7497cfdf26c';
-import {highlightChat,chatRanges} from './chat-highlight.mjs?v=3d61f7eae821';
-import {renderIntent,unclearReply,isOpenRenderRequest,holdsAction} from './chat-render-intent.mjs?v=b314111239e2';
-import {detectIntent,continuesDraft} from './chat-intent.mjs?v=6729bbb7580d';
-import {richText,cleanText,sceneList,sceneSummary,copyText,replyParts,displayReply,resolvedBrief} from './chat-format.mjs?v=be702064e1e7';
-import {autoTitle,wantsTitle,extractTitle} from './chat-titles.mjs?v=0ee3a7fc5bc1';
+import {chatMemory} from './chat-memory.mjs?v=18964c3e0a5d';
+import {installTagHover} from './chat-hover.mjs?v=cd3c8bc61373';
+import {planRender,namedModel,followupBrief,videoComparison,videoDescription} from './chat-render-settings.mjs?v=b9facbacb95e';
+import {mapMentions} from './graph.mjs?v=671692c1ecb6';
+import {referenceMenu} from './mentions.mjs?v=8e8f93b523a7';
+import {highlightChat,chatRanges} from './chat-highlight.mjs?v=f229c458a3bb';
+import {renderIntent,unclearReply,isOpenRenderRequest,holdsAction} from './chat-render-intent.mjs?v=5d28ecda9bc2';
+import {detectIntent,continuesDraft} from './chat-intent.mjs?v=22b1f71a996e';
+import {richText,cleanText,sceneList,sceneSummary,copyText,replyParts,displayReply,resolvedBrief} from './chat-format.mjs?v=05583fe5a86e';
+import {autoTitle,wantsTitle,extractTitle} from './chat-titles.mjs?v=07c28b3fb222';
 import {chatTypes,analyze,checkChatFiles,chatFileLimit,audioModes,automaticAnalysis,chatPoster} from './chat-media.mjs?v=663cef651afd';
 import {el, btn, icon} from './ui.mjs?v=f87a5839c03a';
 
@@ -235,6 +235,26 @@ export function mountAssistant(root,api) {
   const locked=()=>!!(running||remotePending);
   const navigationLocked=()=>scanning||!!running&&!remotePending;
   const prefs=read('preferences',{profiles:[],defaults:{}});
+  let connecting=false;
+  async function connectSharedModels(){
+    if(connecting||locked()||scanning||api.busy())return;
+    connecting=true;
+    try{
+      info??=await call('info');
+      if(!info.preferredCheckpoint||setup||locked()||api.busy())return;
+      prefs.roots??=Object.entries(info.folders).flatMap(([source,paths])=>
+        paths.map(path=>({source,path,enabled:['LM Studio','Bionic'].includes(source)})));
+      if(!catalog)await scan(true);
+      else usePreferredModel();
+    }catch{ /* Manual scan remains available when the local engine is starting. */ }
+    finally{connecting=false}
+  }
+  function usePreferredModel(){
+    if(!info?.preferredCheckpoint||!session||!catalog||setup||locked())return;
+    const matches=catalog.models.filter(m=>!m.adapter&&m.locations.some(l=>
+      ['LM Studio','Bionic','LM Studio / Bionic'].includes(l.source)&&l.name===info.preferredCheckpoint));
+    if(matches.length===1)selectModel(matches[0].id);
+  }
   prefs.device??='auto';
   const write=(name,value)=>{
     try {localStorage.setItem(key+name,JSON.stringify(value));return true}
@@ -467,15 +487,16 @@ export function mountAssistant(root,api) {
       reviewing=false;focusScenes=false;
       // Recheck only previously selected folders. This reads metadata, never model weights.
       if(setup&&!catalog&&prefs.roots?.length&&!api.busy()&&!scanning)void scan(true);
+      if(!setup&&(!prefs.roots||info?.preferredCheckpoint))void connectSharedModels();
     }
     if (!session) return;
     paint();
   }
   async function openModels() {
     reviewing=false;drawer=true;refresh();
-    if(!info) {
+    if(!info||!prefs.roots) {
       try {
-        info=await call('info');
+        info??=await call('info');
         prefs.roots??=Object.entries(info.folders).flatMap(([source,paths])=>paths.map(path=>({source,path,enabled:true})));
         if(drawer) paint();
       } catch (e) {api.toast(e.message);inspector.append(text(e.message,'as-warning'))}
@@ -524,7 +545,9 @@ export function mountAssistant(root,api) {
         const moved=catalog.models.find(m=>!m.adapter && m.locations.some(x=>x.uid===setup.model && x.path===setup.location));
         if (moved && moved.id!==setup.model && setup.profile==='base' && !setup.adapters.length)setup.model=moved.id;
       }
-      info.runtime=catalog.runtime; save();
+      info.runtime=catalog.runtime;
+      usePreferredModel();
+      save();
     } catch(e){api.toast(e.message)}
     finally {scanning=false;paint()}
   }
@@ -538,7 +561,7 @@ export function mountAssistant(root,api) {
   }
   function settingsPanel() {
     inspector.replaceChildren(row(text('Language models','as-title'),btn('Close',()=>{drawer=false;paint()})));
-    if (!info) {inspector.append(text('Checking local engine…'));return}
+    if (!info||!prefs.roots) {inspector.append(text('Checking local engine…'));return}
     if (!info.runtime) {
       const note=fold('Set up llama-server',true);
       note.append(text('Get a recent llama.cpp build for your computer. Extract all libraries together and add its bin folder to PATH, or set GENERATION_STUDIO_LLAMA_SERVER to the executable. Restart the ComfyUI engine when idle.'));
@@ -573,7 +596,7 @@ export function mountAssistant(root,api) {
       inspector.append(issues);
     }
     const models=catalog.models.filter(m=>!m.adapter);
-    if(!models.length){inspector.append(text('No compatible model found. Add a directory containing single-file GGUF weights.'));return}
+    if(!models.length){inspector.append(text('Add a folder containing a GGUF model or all numbered shards of a split model.'));return}
     inspector.append(field('Model',choose([['','Choose a checkpoint'],...models.map(m=>[m.id,modelLabel(m)])],setup?.model||'',selectModel)));
     const m=model(setup?.model);
     if(!m){inspector.append(text(issue()));return}

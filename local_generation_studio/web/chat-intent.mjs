@@ -22,6 +22,7 @@ const ideas=/^(?:(?:any|some|give me|i need|i want|share|give me some) )?(?:idea
 // handles supported lengths and splitting, independently of the reply format.
 const timed=/\b(?:\d+(?:\.\d+)?[- ]?(?:s|secs?|seconds?|detik|m|mins?|minutes?|menit)|\d+m\d+s|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)[ -](?:seconds?|minutes?))\b/;
 const pika=/\b(?:pika[ -]?(?:h3|flex)|h3 flex)\b/;
+export const ltxName=/\bltx[ _-]?2[._]5(?:[ _-]distilled)?(?:[ _-]nvfp4)?\b/;
 // Keep these aliases shared with model selection and title cleanup. “Flash”
 // alone is a lighting cue and “Ming” can be a person or historical period.
 export const hyperFlowName=/\b(?:hyper[ _-]?flow(?:[ _-]?h[ _-]?3)?(?:[ _-]?flash)?|h[ _-]?3[ _-]?flash)\b/;
@@ -35,7 +36,7 @@ export const creativeModelLabel=new RegExp('^(?:model *[:=] *)?(?:'+hyperFlowNam
 const mediaSuffix='\\.(?:png|jpe?g|webp|avif|gif|bmp|tiff?|webm|mp4|m4v|mov|mkv|avi|flac|wav|mp3|aac|ogg|opus|m4a)\\b';
 const mediaFile=new RegExp('(^|[\\s(\\[=:,·])(?:["“‘\\x60][^"“”‘’\\x60\\n]{1,260}'+mediaSuffix+'["”’\\x60]|'+
   "'[^'\\n]{1,260}"+mediaSuffix+"'|[^@\\s()\\[\\],;]{1,260}"+mediaSuffix+')','gi');
-const sourceModel=new RegExp('\\b(?:'+[hyperFlowName.source,mingImageName.source,'ming',
+const sourceModel=new RegExp('\\b(?:'+[hyperFlowName.source,ltxName.source,mingImageName.source,'ming',
   'pika(?:[ _-]?h[ _-]?3)?(?:[ _-]?flex)?','(?:mini[ _-]?max[ _-]?)?h[ _-]?3(?:[ _-](?:flex|flash|image))?','mini[ _-]?max',
   'qwen(?:[ _-]?image)?(?:[ _-]?2[._]1)?(?:[ _-]turbo)?','stable[ _-]?audio(?:[ _-]open(?:[ _-]1\\.0)?|[ _-]?3(?:[ _-]medium)?(?:[ _-]base)?)?',
   'z ?image(?: turbo)?'].join('|')+')\\b','gi');
@@ -86,7 +87,7 @@ export function requestedModelKind(text){
   const target=outputRequest(text).toLowerCase();
   if(/\b(?:qwen|mini[ _-]?max[ _-]?h[ _-]?3[ _-]image|z[ -]image|image model)\b/.test(target)||isMingRequest(target))return 'image';
   if(/\b(?:stable[ _-]?audio|audio model)\b/.test(target))return 'audio';
-  if(pika.test(target)||hyperFlowName.test(target)||/\b(?:video model|(?:using|with|via|pakai|dengan) (?:the )?pika)\b/.test(target))return 'video';
+  if(pika.test(target)||hyperFlowName.test(target)||ltxName.test(target)||/\b(?:video model|(?:using|with|via|pakai|dengan) (?:the )?pika)\b/.test(target))return 'video';
   return null;
 }
 const scene=/\b(?:shots?|scenes?|adegan)\b/;
@@ -122,7 +123,7 @@ function medium(text){
   // In a model-specific brief, a source like “from the attached image”
   // describes an input. An explicit output (“make an image”) still wins.
   if(first&&/\b(?:with|from|using|based on|use|dari|pakai|gunakan|dengan) (?:[\w-]+ ){0,4}$/.test(target.slice(0,target.search(kinds[first])))){
-    if(hyperFlowName.test(text)||pika.test(text))return 'video';
+    if(hyperFlowName.test(text)||pika.test(text)||ltxName.test(text))return 'video';
     if(isMingRequest(text))return 'image';
   }
   const timedScene=(timed.test(text)||pika.test(text)||hyperFlowName.test(text))&&scene.test(target);
@@ -130,7 +131,7 @@ function medium(text){
   if(first)return first;
   // A model prefix can disambiguate a draft after removing the prefix
   // from the command. Only use these hints when there is no explicit target.
-  if(hyperFlowName.test(text))return 'video';
+  if(hyperFlowName.test(text)||ltxName.test(text))return 'video';
   if(isMingRequest(text))return 'image';
   if(pika.test(text)&&(prompt.test(text)||timed.test(text)||/\b(?:with|using|via|pakai|gunakan|dengan) (?:the )?pika\b/.test(text)))return 'video';
   if(create.test(text)||prompt.test(text)||timed.test(text)){

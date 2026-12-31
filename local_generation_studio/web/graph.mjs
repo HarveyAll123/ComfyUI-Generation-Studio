@@ -13,7 +13,11 @@ export {ratios};
 export const maxFiles=s=>s.profile?.maxRefs??(s.mode==='omni'?12:s.model==='qwen'?10:16);
 export const frameCount=s=>s.profile?.frames?.(s)??Math.ceil((s.seconds*24-5)/17)*17+5;
 export const guideMode=s=>s.kind==='video'&&s.model==='h3'&&s.profile?.guides!==false&&['frames','omni'].includes(s.mode);
-export const steps=s=>s.model==='hyperflow'?([4,6,8].includes(s.flashSteps)?s.flashSteps:6):s.profile?.stepCount||(s.kind==='video'?s.model==='pika'?6:s.steps:s.model==='h3'?6:40);
+export function steps(s){
+  if(s.model==='hyperflow')return [4,6,8].includes(s.flashSteps)?s.flashSteps:6;
+  if(s.model==='ltx-2.5'&&s.mode==='frames'&&s.last)return 8;
+  return s.profile?.stepCount||(s.kind==='video'?s.model==='pika'?6:s.steps??20:s.model==='h3'?6:25);
+}
 export const template=s=>s.kind==='image'?s.model==='h3'?'h3-image':s.mode==='edit'?'qwen-edit':'qwen-image':(s.model==='hyperflow'?'h3':s.model)+(s.mode==='omni'?'-omni':'-text');
 export const soundOut=s=>s.kind==='video'&&s.profile?.audio!==false&&s.audio!==false;
 export function dimensions(s){
@@ -49,10 +53,10 @@ export function resolveAuto(s){
   }
   if(s.autoResolution&&s.profile?.canSetCanvas!==false){
     const request=requestedResolution(text);
-    if(video)result.draft=videoDraft(request)??!!s.compact;
+    if(video)result.draft=videoDraft(request)??(!!s.compact&&!s.profile?.nativeDefault);
     else{
       const sizes=imagePresets(s.model,s.profile?.maxPixels);
-      result.pixels=supportedResolution(request??(s.compact?1024:2048),sizes)??s.pixels;
+      result.pixels=supportedResolution(request??s.profile?.defaultPixels??(s.compact?1024:2048),sizes)??s.pixels;
     }
     result.resolutionSource=request?'Prompt':'Model default';
   }
@@ -325,13 +329,18 @@ export function createGraph(base,s,seed){
         sampler:add('KSamplerSelect',{sampler_name:'euler'}),
         sigmas:add('ManualSigmas',{sigmas:'1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0'}),latent_image}};
     }
+    if(s.profile?.tiledDecode){
+      const decode=g[q?457:42];
+      decode.class_type='VAEDecodeTiled';
+      Object.assign(decode.inputs,{tile_size:768,overlap:96,temporal_size:64,temporal_overlap:8});
+    }
     g[q?461:9].inputs.filename_prefix='H3_Studio/'+s.model+'-'+s.mode;
     return g;
   }
   const n=g[136].inputs;
   Object.assign(n,{prompt,width,height,length:frameCount(s)});
   g[129].inputs.noise_seed=seed;
-  if(s.model==='h3')g[124].inputs.steps=s.steps;
+  if(s.model==='h3')g[124].inputs.steps=steps(s);
   if(s.model==='hyperflow'){
     if(!weights?.main)throw Error('Select a complete HyperFlow model in Models.');
     // Reuse the H3 media and VAE wiring, with the publisher's own loader,

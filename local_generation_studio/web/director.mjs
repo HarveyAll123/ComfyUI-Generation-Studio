@@ -1,9 +1,9 @@
 import {bindMedia} from './media-clipboard.mjs?v=9db712bfc336';
-import {displayTags} from './graph.mjs?v=ac6b19c67ff2';
+import {displayTags} from './graph.mjs?v=671692c1ecb6';
 import {getType,uploadedName} from './reuse-media.mjs?v=83abf05ab2eb';
 import {chatPoster} from './chat-media.mjs?v=663cef651afd';
 import {el,btn,check} from './ui.mjs?v=f87a5839c03a';
-import {pieces,recipeFor,editList,runningTime,dependsOn,priorShot,needsFrame} from './storyboard.mjs?v=37f838cb1c4c';
+import {pieces,recipeFor,editList,runningTime,dependsOn,priorShot,needsFrame} from './storyboard.mjs?v=22eadd5abd11';
 
 const id=()=>crypto.randomUUID(),key='studio1:director-v1';
 const newProject=()=>({id:id(),title:'Untitled film',brief:'',continuity:'',scenes:[],ratio:'16:9'});

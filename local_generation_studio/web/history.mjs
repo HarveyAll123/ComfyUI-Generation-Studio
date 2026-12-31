@@ -1,8 +1,8 @@
 import {bindMedia} from './media-clipboard.mjs?v=9db712bfc336';
-import {libraryFolder} from './library-folder.mjs?v=bb64133208bc';
+import {libraryFolder} from './library-folder.mjs?v=f88d0f5bac57';
 import {$,el,btn,icon,ideas,toast} from './ui.mjs?v=f87a5839c03a';
-import {names} from './graph.mjs?v=ac6b19c67ff2';
-import {view,recentFiles,storage} from './queue.mjs?v=ed51ab36b607';
+import {names} from './graph.mjs?v=671692c1ecb6';
+import {view,recentFiles,storage} from './queue.mjs?v=6657fce4c1e3';
 import {libraryPage,stamp} from './order.mjs?v=157c7eb5716f';
 
 const key=f=>f.subfolder+'/'+f.filename;
@@ -12,7 +12,7 @@ const audioFile=/\.(flac|wav|mp3|aac|ogg|opus|m4a)$/i;
 const canShow=f=>f?.subfolder==='H3_Studio'&&typeof f.filename==='string'&&!/[\\/]/.test(f.filename)&&(audioFile.test(f.filename)||/\.(png|jpe?g|webp|avif|gif|bmp|tiff?|webm|mp4|m4v|mov|mkv|avi)$/i.test(f.filename));
 export function label(r){
   const id=r.model||r.file.filename.replace(/-(text|frames|edit|omni)[_.-].*$/i,'');
-  return r.modelName||names[r.kind]?.[id]||r.file.filename.replace(/\.[^.]+$/,'');
+  return r.modelName||names[r.kind]?.[id==='ltx25'?'ltx-2.5':id]||r.file.filename.replace(/\.[^.]+$/,'');
 }
 async function get(path){
   const r=await fetch('/api/'+path,{cache:'no-store',signal:AbortSignal.timeout(5500)});

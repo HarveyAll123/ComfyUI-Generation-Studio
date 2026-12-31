@@ -56,7 +56,7 @@ Wait for the queue to finish before an update. Close Studio and ComfyUI, install
 
 Studio uses the device selected by ComfyUI. See the [ComfyUI hardware requirements](https://docs.comfy.org/installation/system_requirements) for CUDA, ROCm, Intel XPU, Apple Metal and CPU support. An Arm64 app on a Snapdragon laptop still needs a working local ComfyUI backend. This release provides no Qualcomm NPU or Adreno acceleration.
 
-Profiles include MiniMax H3, HyperFlow H3 Flash, Pika H3 Flex, Ming Image 0.2 Design, Qwen Image 2.1, selected FLUX, Wan 2.2 and Z-Image variants, and compatible self-contained SD 1.x and SDXL checkpoints. Support depends on the files, node versions and hardware. New architectures require matching workflows. Model weights are distributed separately under their own terms.
+Profiles include MiniMax H3, LTX-2.5, HyperFlow H3 Flash, Pika H3 Flex, Ming Image 0.2 Design, Qwen Image 2.1, selected FLUX, Wan 2.2 and Z-Image variants, and compatible self-contained SD 1.x and SDXL checkpoints. Support depends on the files, node versions and hardware. New architectures require matching workflows. Model weights are distributed separately under their own terms.
 
 A single GPU handles one render at a time. Studio waits when the engine is busy or memory falls below its thresholds. A failed render pauses waiting jobs. Keep Studio open to dispatch the next job. Prepared work reopens paused. See [optional two-GPU setup](docs/parallel.md) for the conditions under which two jobs can overlap. These estimates cannot guarantee hardware stability.
 

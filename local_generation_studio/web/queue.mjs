@@ -1,11 +1,11 @@
-import {legacyDraft} from './legacy-draft.mjs?v=2b3ef696f91a';
-import {captureDraft,archiveDraft} from './drafts.mjs?v=817838b29b9d';
-import {bridge} from './library.mjs?v=bc781ce13eb0';
+import {legacyDraft} from './legacy-draft.mjs?v=2e17a55f8bb6';
+import {captureDraft,archiveDraft} from './drafts.mjs?v=cdc08b3468e5';
+import {bridge} from './library.mjs?v=4c99da826002';
 import {largeImage} from './edit-size.mjs?v=a4e79d0a022d';
-import {active,issue,createGraph,template,names,steps} from './graph.mjs?v=ac6b19c67ff2';
+import {active,issue,createGraph,template,names,steps} from './graph.mjs?v=671692c1ecb6';
 import {memory,pressure,parallel} from './capacity.mjs?v=b62927900a19';
 import {$,toast,error,el,btn,icon} from './ui.mjs?v=f87a5839c03a';
-import {deviceInfo} from './catalog.mjs?v=ec29a01bbffa';
+import {deviceInfo} from './catalog.mjs?v=3faa1826e285';
 const jsonPost=body=>({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
 const uuid=()=>crypto.randomUUID();
 const client=uuid();

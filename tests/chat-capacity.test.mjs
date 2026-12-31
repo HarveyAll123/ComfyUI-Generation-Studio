@@ -3,6 +3,12 @@ import assert from 'node:assert/strict';
 import {prepareAssistantMemory} from '../local_generation_studio/web/chat-capacity.mjs';
 
 const GiB=2**30;
+test('a split model may share RAM and free VRAM on auto while CPU mode still needs full RAM',async t=>{
+  fixture(t,{loaded:false,ram:30,gpu:12});
+  await prepareAssistantMemory(35*GiB,'auto',4096);
+  await assert.rejects(prepareAssistantMemory(35*GiB,'cpu',4096),/Low RAM/);
+  await assert.rejects(prepareAssistantMemory(38*GiB,'auto',4096),/Low RAM/);
+});
 function fixture(t,{loaded=true,active=false,ram=90,gpu=12,cached=0}={}){
   const requests=[];
   let freed=false;

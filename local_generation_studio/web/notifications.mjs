@@ -1,6 +1,6 @@
 import {playAlert} from './alert-sounds.mjs?v=107fc26b5256';
 import {el,btn,icon} from './ui.mjs?v=f87a5839c03a';
-import {bridge} from './library.mjs?v=bc781ce13eb0';
+import {bridge} from './library.mjs?v=4c99da826002';
 
 // Draw the frame already in the viewer. Never open another copy of the output.
 function thumbnail(media,signal){

@@ -70,6 +70,45 @@ class Fixtures(unittest.TestCase):
         self.root = Path(tmp.name)
         self.items = [dict(path=str(self.root), source='Folder')]
 
+    def test_shared_split_checkpoint_tracks_every_part_and_vision(self):
+        a = self.root / 'Model-00001-of-00002.gguf'
+        b = self.root / 'Model-00002-of-00002.gguf'
+        a.write_bytes(gguf(**{'test.embedding_length': 2048}))
+        b.write_bytes(gguf(**{'split.count': 2, 'split.no': 1}))
+        (self.root / 'mmproj.gguf').write_bytes(projector())
+        catalog = runtime.Catalog().scan([dict(path=str(self.root), source=s)
+                                          for s in ('LM Studio', 'Bionic')])
+        self.assertEqual(catalog.issues, [])
+        self.assertEqual(len(catalog.models), 1)
+        item = catalog.models[0]
+        self.assertEqual(item['size'], a.stat().st_size + b.stat().st_size)
+        self.assertEqual(item['disk'], item['size'])
+        self.assertEqual(len(item['locations']), 1)
+        self.assertTrue(item['vision'])
+        self.assertEqual(catalog.resolve(item['id'], str(a)), a)
+        b.write_bytes(b'incomplete')
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            catalog.resolve(item['id'], str(a))
+
+    def test_split_checkpoint_missing_or_misnumbered(self):
+        a = self.root / 'Model-00001-of-00002.gguf'
+        b = self.root / 'Model-00002-of-00002.gguf'
+        a.write_bytes(gguf(**{'split.count': 2}))
+        self.assertFalse(runtime.Catalog().scan(self.items).models)
+        b.write_bytes(gguf(**{'split.count': 3, 'split.no': 1}))
+        self.assertFalse(runtime.Catalog().scan(self.items).models)
+        b.write_bytes(gguf(**{'split.count': 2, 'split.no': 0}))
+        self.assertFalse(runtime.Catalog().scan(self.items).models)
+
+    def test_verification_hashes_subsequent_shards(self):
+        for name in ('A', 'B'):
+            (self.root / f'{name}-00001-of-00002.gguf').write_bytes(gguf())
+            (self.root / f'{name}-00002-of-00002.gguf').write_bytes(
+                gguf(name, **{'split.count': 2, 'split.no': 1}))
+        catalog = runtime.Catalog().scan(self.items, verify=True)
+        self.assertEqual(len(catalog.models), 2)
+        self.assertTrue(all(m['id'].startswith('sha256-') for m in catalog.models))
+
     def test_physical_identity_and_digest(self):
         name = self.root / 'one.gguf'
         name.write_bytes(gguf())

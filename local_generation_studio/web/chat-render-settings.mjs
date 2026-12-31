@@ -1,7 +1,7 @@
 import {timingRequest,promptSeconds,durationLimit} from './prompt-time.mjs?v=1cee71302fbf';
-import {limits,mapMentions,normalizeMentions} from './graph.mjs?v=ac6b19c67ff2';
+import {limits,mapMentions,normalizeMentions} from './graph.mjs?v=671692c1ecb6';
 import {promptRatio,ratios,requestedResolution,supportedResolution,videoDraft,imagePresets,editPresets} from './edit-size.mjs?v=a4e79d0a022d';
-import {hyperFlowName,isMingRequest,outputRequest,modelAlternatives} from './chat-intent.mjs?v=6729bbb7580d';
+import {hyperFlowName,ltxName,isMingRequest,outputRequest,modelAlternatives} from './chat-intent.mjs?v=22b1f71a996e';
 
 // Use only durations the selected workflow supports. Prefer the fewest
 // clips, filling earlier ones first while leaving a valid final clip.
@@ -44,6 +44,7 @@ function preferences(text){
   return {speed,detail};
 }
 export function videoDescription(id,mode,settings={}){
+  if(id==='ltx-2.5')return 'LTX-2.5 Distilled generates motion and sound from text or first and last frames.';
   if(id==='hyperflow')return (settings.flashSteps||6)+' steps. A compact H3 model for quick iterations with text or still images.';
   if(id==='pika')return mode==='omni'?'6 steps. An H3 adapter for combining visual references, including video.':
     '6 steps. An adapter that speeds up the standard H3 workflow.';
@@ -90,8 +91,8 @@ function preferredProfile(compatible,mode,preferredModel,preferences){
   if(!preferred||(!speed&&!detail))return preferred;
   const speedSteps=p=>{
     if(p.kind==='video'&&p.id==='hyperflow')return detail?6:4;
-    if(p.kind==='video'&&p.id==='h3')return detail?25:16;
-    return p.stepCount||({h3:6,pika:6,ming:12,qwen:40,'qwen-turbo':8,
+    if(p.kind==='video'&&p.id==='h3')return detail?20:16;
+    return p.stepCount||({h3:6,pika:6,ming:12,qwen:25,'qwen-turbo':8,
       'stable-audio-3':8,'stable-audio-3-base':50,'stable-audio-open':50})[p.id]||Infinity;
   };
   const size=p=>Math.max(0,...imageSizes(p,mode));
@@ -135,6 +136,7 @@ function requestedModel(text,models){
   if(/\bming ?image(?: *v?0\.2)? (?:base|turbo|pro)\b/.test(raw))throw unknown();
   const choices=[];
   if(hyperFlowName.test(words))choices.push('hyperflow');
+  if(ltxName.test(text.toLowerCase()))choices.push('ltx-2.5');
   if(isMingRequest(raw))choices.push('ming');
   if(/\bpika *(?:h *3(?: *flex)?|flex|model|video)\b|\b(?:mini ?max)?h *3 *flex\b|\b(?:use|using|with|via|on|in|for|model|pakai|gunakan|dengan)[:=]? *(?:the )?pika\b/.test(words)||
     /^pika\b|\bpika(?:\s+\d+|\s*$)/.test(words)&&!/\b(?:a|the) pika\b/.test(words))choices.push('pika');
@@ -304,6 +306,10 @@ export function planRender({question,kind,items=[],models=[],preferredModel,desc
     if(items.length===1&&modeOverride!=='omni'&&/\b(?:(?:last|end|closing)[ -]frames?|frame (?:akhir|terakhir))\b/i.test(question))
       throw Error('HyperFlow H3 Flash needs a first frame. Attach it before the last frame.');
   }
+  // Ordinary stills are frame inputs for LTX. Preserve an explicit Omni
+  // request so unsupported reference modes cannot be silently reinterpreted.
+  if(kind==='video'&&target==='ltx-2.5'&&!modeOverride&&!/\bomni\b/i.test(question)&&
+     items.length&&items.every(f=>f.type==='image'))modeOverride='frames';
   const mode=inputMode(kind,question,items,describedAudio,modeOverride);
   const {seconds,count}=kind==='image'?{}:timingRequest(question);
   const ratio=kind==='audio'?undefined:aspect(question);
@@ -356,7 +362,7 @@ export function planRender({question,kind,items=[],models=[],preferredModel,desc
   if(kind==='video'&&resolution)plan.settings={draft:videoDraft(resolution)};
   const {speed,detail}=preference;
   if(kind==='video'&&profile.id==='h3'&&(speed||detail))
-    plan.settings={...plan.settings,steps:speed?(detail?25:16):50};
+    plan.settings={...plan.settings,steps:detail?20:16};
   if(profile.id==='hyperflow'){
     // A sample budget refers to diffusion steps, not the clip duration.
     const specified=textSteps(question);

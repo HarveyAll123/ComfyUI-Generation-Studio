@@ -2,7 +2,7 @@
   "451": {
     "class_type": "UNETLoader",
     "inputs": {
-      "unet_name": "qwen_image_2.1_bf16.safetensors",
+      "unet_name": "qwen_image_2.1_int8_convrot.safetensors",
       "weight_dtype": "default"
     }
   },
@@ -21,7 +21,7 @@
   "453": {
     "class_type": "CLIPLoader",
     "inputs": {
-      "clip_name": "qwen3vl_8b_bf16.safetensors",
+      "clip_name": "qwen3vl_8b_int8_convrot.safetensors",
       "type": "qwen_image",
       "device": "default"
     }
@@ -57,7 +57,7 @@
     "class_type": "KSampler",
     "inputs": {
       "seed": 0,
-      "steps": 40,
+      "steps": 25,
       "cfg": 1,
       "sampler_name": "euler",
       "scheduler": "simple",

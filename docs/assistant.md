@@ -4,6 +4,12 @@ Open **Chat → Language models**, or **Models → Language models**. Local chat
 
 ## First use
 
+Studio reads single GGUF files and complete numbered sets such as `Demo-00001-of-00002.gguf` and `Demo-00002-of-00002.gguf`. Keep each set and its matching vision projector in the original folder. LM Studio and Bionic may share a single model store. The combined location appears once in the picker. The runtime reads all the parts directly without creating merged copies.
+
+On Windows, when no other runtime is configured, Studio can use the local LM Studio CUDA 12 llama.cpp package with its matching vendor libraries. Keep that package installed. Chat launches its own short-lived local process, so unload a running chat in the other app to make room. For Qwen4 exports missing a template, the local file `~/.generation-studio/templates/qwen4exp.jinja` can supply a matching Qwen4 template.
+
+For an optional initial selection, set `preferredCheckpoint` in `~/.generation-studio/assistant.json` to the filename of the first shard. On first use, this searches only the detected LM Studio and Bionic folders. Studio selects a unique match and preserves existing project choices.
+
 1. If the runtime is missing, download a [llama.cpp release](https://github.com/ggml-org/llama.cpp/releases/latest) built for the computer and operating system. Keep its shared libraries beside the executable. Studio checks the absolute executable path in `GENERATION_STUDIO_LLAMA_SERVER`, then a complete matching CUDA build under `~/.generation-studio/runtimes/llama-cuda/` for Auto on Windows or Linux, then `~/.generation-studio/runtimes/llama/llama-server` (add `.exe` on Windows), then the engine's PATH. Restart ComfyUI after changing its environment, once all jobs have finished.
 2. Review **Model folders**. Disable paths you do not want scanned. Use **Add folder** with an absolute models directory for custom locations. Select **Ollama** for a directory containing its local `manifests` and `blobs`. Select **LM Studio** or **Bionic** for local model folders and compatible JSON presets. The proposed Bionic path is a candidate. If that app uses shared LM Studio storage, add the actual folder.
 3. Press **Scan installed models** when idle. Select a checkpoint, its location and a profile. **Compare profiles** lists each available setup. Start with **Studio · Base model only** for a single checkpoint. **Locate file** opens its containing folder. Removing a folder and rescanning removes its link without deleting files.

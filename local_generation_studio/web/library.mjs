@@ -1,4 +1,4 @@
-import {scan,inspectFiles} from './catalog.mjs?v=ec29a01bbffa';
+import {scan,inspectFiles} from './catalog.mjs?v=3faa1826e285';
 import {el,btn,$,toast} from './ui.mjs?v=f87a5839c03a';
 
 const desktop=new URLSearchParams(location.search).has('desktop');
@@ -84,7 +84,7 @@ export function library(onInventory,choose,autoSelect){
       other.append(el('p','sub','New architectures need a compatible workflow. You can use them directly in ComfyUI while they are unsupported here.'));
     }
     const more=section('Automatic discovery');
-    more.append(el('p','sub','Studio checks ComfyUI model folders on launch, when you return, and while this window is active. It recognizes MiniMax H3, HyperFlow H3 Flash, Pika H3 Flex, Ming Image 0.2 Design, Qwen Image 2.1, Z-Image, FLUX.1, FLUX.2 Klein and Wan 2.2 profiles. Header checks also recognize compatible single-file SD 1.x and SDXL checkpoints. File detection does not test generation or available memory.'));
+    more.append(el('p','sub','Studio checks ComfyUI model folders on launch, when you return, and while this window is active. It recognizes MiniMax H3, LTX-2.5, HyperFlow H3 Flash, Pika H3 Flex, Ming Image 0.2 Design, Qwen Image 2.1, Z-Image, FLUX.1, FLUX.2 Klein and Wan 2.2 profiles. Header checks also recognize compatible single-file SD 1.x and SDXL checkpoints. File detection does not test generation or available memory.'));
     $('attention').hidden=!!ready.length&&!missing.length&&!old.length&&!invalid.length;
   }
   async function refresh(manual,files){

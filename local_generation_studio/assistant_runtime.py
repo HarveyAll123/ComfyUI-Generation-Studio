@@ -11,6 +11,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import socket
@@ -36,7 +37,7 @@ def _header(path):
     """Read only bounded metadata. Unknown GGUF extensions are left to the runtime."""
     formats = {0: 'B', 1: 'b', 2: 'H', 3: 'h', 4: 'I', 5: 'i', 6: 'f', 7: '?', 10: 'Q', 11: 'q', 12: 'd'}
     flags = {'clip.has_vision_encoder', 'clip.has_audio_encoder'}
-    numbers = {'split.count', 'general.file_type', 'clip.vision.projection_dim', 'clip.audio.projection_dim'}
+    numbers = {'split.count', 'split.no', 'general.file_type', 'clip.vision.projection_dim', 'clip.audio.projection_dim'}
     keys = flags | numbers | {'general.architecture', 'general.name', 'general.type',
                               'adapter.type', 'general.base_model.0.name', 'clip.projector_type'}
     with path.open('rb') as handle:
@@ -89,9 +90,36 @@ def _header(path):
                 if type(value) is not expected or (expected is str and not value):
                     raise ValueError('Malformed GGUF metadata.')
                 result[key] = value
-        if result.get('split.count', 1) != 1 or '-of-' in path.stem and path.stem[-5:].isdigit():
-            raise ValueError('Split GGUF files require a single-file checkpoint in this version.')
         return result
+
+
+_SPLIT = re.compile(r'(.+)-(\d{5})-of-(\d{5})(\.gguf)', re.IGNORECASE)
+
+
+def _checkpoint(path, inspect=False):
+    """Use the first shard as llama.cpp's entry point. Track the entire set."""
+    match = _SPLIT.fullmatch(path.name)
+    if not match:
+        uid, size = _stat(path)
+        return uid, size, (path,)
+    prefix, part, count, extension = match.groups()
+    if part != '00001' or not 1 <= int(count) <= 512:
+        raise ValueError('Invalid split GGUF numbering.')
+    paths = tuple(path.with_name(f'{prefix}-{i:05d}-of-{count}{extension}')
+                  for i in range(1, int(count) + 1))
+    stats = []
+    for i, piece in enumerate(paths):
+        if not piece.is_file() or piece.is_symlink():
+            raise ValueError(f'Missing or linked GGUF shard: {piece.name}')
+        if inspect:
+            # A large first-shard tokenizer can precede the split keys. The
+            # remaining shards carry a small metadata block with their index.
+            header = _header(piece)
+            if (header.get('split.count', len(paths) if i == 0 else None) != len(paths)
+                    or header.get('split.no', i) != i):
+                raise ValueError(f'Inconsistent GGUF shard: {piece.name}')
+        stats.append(_stat(piece))
+    return _id(tuple(stats)), sum(size for _, size in stats), paths
 
 
 def _record(path):
@@ -102,11 +130,52 @@ def _record(path):
 
 def folders():
     home = Path.home()
-    return {
+    roots = {
         'LM Studio': [str(home / '.lmstudio/models'), str(home / '.cache/lm-studio/models')],
         'Bionic': [str(home / '.bionic/models')],
         'Ollama': [os.environ.get('OLLAMA_MODELS') or str(home / '.ollama/models')],
     }
+    bionic = home / '.lmstudio/apps/bionic'
+    if bionic.is_dir():
+        presets = bionic / 'config-presets'
+        roots['Bionic'] = [str(p) for p in (home / '.bionic/models', bionic / 'models', presets)
+                           if p.is_dir()]
+        # Bionic uses LM Studio's shared model store when it has no private one.
+        shared = home / '.lmstudio/models'
+        if shared.is_dir() and not (bionic / 'models').is_dir():
+            roots['Bionic'].insert(0, str(shared))
+        roots['LM Studio'] = [s for s in roots['LM Studio'] if Path(s).is_dir()]
+    return roots
+
+
+def _preferred_checkpoint():
+    """Local opt-in for projects without a saved model selection."""
+    config = Path.home() / '.generation-studio' / 'assistant.json'
+    try:
+        name = _record(config).get('preferredCheckpoint')
+        if isinstance(name, str) and Path(name).name == name and name.lower().endswith('.gguf'):
+            return name
+    except (OSError, ValueError, AttributeError, RecursionError):
+        pass
+    return None
+
+
+def _lm_cuda_backend():
+    """Find an installed Windows LM Studio llama.cpp server with matching CUDA DLLs."""
+    if os.name != 'nt':
+        return None
+    root = Path.home() / '.lmstudio/extensions/backends'
+    vendor = root / 'vendor/win-llama-cuda12-vendor-v2'
+    if not (vendor / 'cublas64_12.dll').is_file():
+        return None
+    candidates = []
+    for folder in root.glob('llama.cpp-win-x86_64-nvidia-cuda12-avx2-*'):
+        version = re.fullmatch(r'llama\.cpp-win-x86_64-nvidia-cuda12-avx2-(\d+\.\d+\.\d+)', folder.name)
+        if version and all((folder / name).is_file() for name in
+                           ('llama-server.exe', 'ggml-cuda.dll', 'llama.dll', 'mtmd.dll')):
+            candidates.append((tuple(map(int, version[1].split('.'))), folder / 'llama-server.exe'))
+    if candidates:
+        return max(candidates)[1], vendor
 
 
 def runtime(device='auto'):
@@ -122,6 +191,8 @@ def runtime(device='auto'):
     if (device == 'auto' or not private.is_file()) and cuda.is_file() and backend.is_file():
         private = cuda
     executable = custom or (private if private.is_file() else shutil.which('llama-server', path=search))
+    if not executable and (installed := _lm_cuda_backend()):
+        executable = installed[0]
     if not executable:
         return None
     path = Path(executable)
@@ -203,9 +274,11 @@ class Catalog:
 
     def add(self, path, source, label, role=None):
         try:
-            uid, size = _stat(path)
+            uid, size, parts = _checkpoint(path, inspect=True)
             if uid not in self.files:
                 meta = _header(path)
+                if meta.get('split.count', len(parts)) != len(parts):
+                    raise ValueError('Split GGUF filenames must include the shard number and total count.')
                 arch = meta.get('general.architecture', '')
                 adapter = meta.get('general.type') == 'adapter' or meta.get('adapter.type') == 'lora'
                 if (arch == 'clip' or meta.get('general.type') in ('projector', 'mmproj')
@@ -228,7 +301,10 @@ class Catalog:
             if role == 'projector' or role and (role == 'adapter') != entry['adapter']:
                 raise ValueError('Manifest and file roles disagree.')
             loc = dict(source=source, name=label, path=str(path), uid=uid)
-            if loc not in entry['locations']:
+            existing = next((x for x in entry['locations'] if x['path'] == loc['path']), None)
+            if existing and {source, existing['source']} == {'LM Studio', 'Bionic'}:
+                existing['source'] = 'LM Studio / Bionic'
+            elif not existing or (source == 'Ollama' and loc not in entry['locations']):
                 entry['locations'].append(loc)
             return uid
         except (OSError, ValueError, struct.error) as exc:
@@ -320,7 +396,8 @@ class Catalog:
                 if root.name == 'config-presets':
                     self.presets_in(root, source)
                     continue
-                if root.name == 'models' and root.is_dir():
+                if root.name == 'models' and root.is_dir() and not (
+                        source == 'Bionic' and root.parent.name == '.lmstudio'):
                     self.presets_in(root.parent / 'config-presets', source)
             if not root.is_dir():
                 self.issue(root, 'Folder missing. Add your local models folder.')
@@ -341,6 +418,11 @@ class Catalog:
                         if source == 'Ollama' and manifests in path.parents:
                             self.manifest(root, path)
                         elif name.lower().endswith('.gguf'):
+                            shard = _SPLIT.fullmatch(name)
+                            if shard and shard[2] != '00001':
+                                if not path.with_name(f'{shard[1]}-00001-of-{shard[3]}{shard[4]}').is_file():
+                                    self.issue(name, 'Missing first GGUF shard.')
+                                continue
                             self.add(path, source, name)
                         elif name.endswith(('.gguf.part', '.gguf.incomplete')):
                             self.issue(name, 'Incomplete download.')
@@ -361,10 +443,11 @@ class Catalog:
             if verify and sizes[item['size']] > 1 and uid not in self.digests:
                 path = Path(item['locations'][0]['path'])
                 digest = hashlib.sha256()
-                with path.open('rb') as handle:
-                    for block in iter(lambda: handle.read(2 ** 20), b''):
-                        digest.update(block)
-                if _stat(path)[0] != uid:
+                for part in _checkpoint(path)[2]:
+                    with part.open('rb') as handle:
+                        for block in iter(lambda: handle.read(2 ** 20), b''):
+                            digest.update(block)
+                if _checkpoint(path)[0] != uid:
                     raise ValueError('File changed while verifying. Rescan.')
                 self.digests[uid] = digest.hexdigest()
             key = 'sha256-' + self.digests[uid] if uid in self.digests else uid
@@ -431,7 +514,7 @@ class Catalog:
         if not loc:
             raise ValueError('Location unavailable. Select a verified location.')
         path = Path(loc['path'])
-        if not path.is_file() or path.is_symlink() or _stat(path)[0] != loc['uid']:
+        if not path.is_file() or path.is_symlink() or _checkpoint(path)[0] != loc['uid']:
             raise ValueError('Model or adapter moved or changed. Rescan and review your setup.')
         return path
 
@@ -540,6 +623,13 @@ def prepare(catalog, data):
         if settings['template'] not in ('chatml', 'llama3', 'gemma', 'mistral-v3'):
             raise ValueError('Unsupported template. Choose the embedded template or a named template.')
         args += ['--chat-template', settings['template']]
+    elif catalog.by_id[model]['arch'] == 'qwen4exp':
+        # Some compatible exports omit their template. Use only a template
+        # explicitly installed for Studio, never one from a scanned model folder.
+        template = Path.home() / '.generation-studio/templates/qwen4exp.jinja'
+        if template.is_file():
+            args += ['--jinja', '--chat-template-file', str(template),
+                     '--chat-template-kwargs', '{"enable_thinking":false,"reasoning_effort":"off"}']
     adapters = data['adapters']
     if not isinstance(adapters, list) or len(adapters) > 8:
         raise ValueError('Choose up to eight adapters.')
@@ -924,6 +1014,9 @@ async def complete(executable, args, payload, *, open_ended=False):
     key = secrets.token_urlsafe(32)
     env = {k: v for k, v in os.environ.items() if not k.startswith(('LLAMA_', 'HF_'))}
     env.update(LLAMA_API_KEY=key, HF_HUB_OFFLINE='1')
+    installed = _lm_cuda_backend()
+    if installed and Path(executable) == installed[0].resolve():
+        env['PATH'] = str(installed[1]) + os.pathsep + env.get('PATH', '')
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
@@ -1002,7 +1095,8 @@ def register():
                 raise ValueError('Request too large. Shorten the conversation or folder list.')
             data = await request.json()
             if action == 'info':
-                return web.json_response(dict(folders=folders(), runtime=bool(runtime()), **_speech_info()))
+                    return web.json_response(dict(folders=folders(), runtime=bool(runtime()),
+                                                   preferredCheckpoint=_preferred_checkpoint(), **_speech_info()))
             if action == 'locate':
                 locate(catalog.resolve(data['model'], data['location']))
                 return web.json_response({})

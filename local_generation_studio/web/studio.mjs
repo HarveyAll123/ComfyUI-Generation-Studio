@@ -1,17 +1,17 @@
 import {bindMedia} from './media-clipboard.mjs?v=9db712bfc336';
-import {installEditorTagHover} from './chat-hover.mjs?v=83da42c1f350';
-import {mountSuite} from './suite.mjs?v=7788d5e0dc6a';
-import {resolveDraft,draftSettings} from './drafts.mjs?v=817838b29b9d';
+import {installEditorTagHover} from './chat-hover.mjs?v=cd3c8bc61373';
+import {mountSuite} from './suite.mjs?v=482fceab0cb8';
+import {resolveDraft,draftSettings} from './drafts.mjs?v=cdc08b3468e5';
 import {restoreMedia,getType} from './reuse-media.mjs?v=83abf05ab2eb';
-import {syncMentionHighlights} from './mentions.mjs?v=e7497cfdf26c';
+import {syncMentionHighlights} from './mentions.mjs?v=8e8f93b523a7';
 import {editSize,imagePresets,editPresets,editRatios,editCapabilities,largeImage} from './edit-size.mjs?v=a4e79d0a022d';
-import {models,names,modes,ratios,resolveAuto,frameCount,dimensions,steps,issue,guideMode,active,soundOut} from './graph.mjs?v=ac6b19c67ff2';
-import {library,bridge} from './library.mjs?v=bc781ce13eb0';
+import {models,names,modes,ratios,resolveAuto,frameCount,dimensions,steps,issue,guideMode,active,soundOut} from './graph.mjs?v=671692c1ecb6';
+import {library,bridge} from './library.mjs?v=4c99da826002';
 import {el,btn,$,icon,check,error,toast,select,badge,ideas} from './ui.mjs?v=f87a5839c03a';
-import {mediaTools} from './media.mjs?v=8df656046328';
-import {historyPanel,label} from './history.mjs?v=c0eb51c401fb';
-import {queue,view,storage,recentFiles} from './queue.mjs?v=ed51ab36b607';
-import {completionNotices} from './notifications.mjs?v=438fae7d2158';
+import {mediaTools} from './media.mjs?v=831606bccc98';
+import {historyPanel,label} from './history.mjs?v=89011283e736';
+import {queue,view,storage,recentFiles} from './queue.mjs?v=6657fce4c1e3';
+import {completionNotices} from './notifications.mjs?v=92b7bd46b5db';
 
 const embedded=window.parent!==window;
 const fullscreen=$('fullscreen');
@@ -76,7 +76,7 @@ function adopt(data,initial){
 function blankState(kind,mode,model){
   const hw=inventory.hw,compact=hw.device==='cpu'||!!hw.vram&&hw.vram<16*1073741824;
   return {kind,mode,model,compact,autoResolution:true,autoRatio:true,autoDuration:kind==='video',ratio:kind==='video'?'16:9':'1:1',seconds:5,draft:compact,
-    steps:mode==='omni'?25:50,pixels:compact?1024:2048,editResolution:0,random:true,seed:1,
+    steps:20,pixels:compact?1024:2048,editResolution:0,random:true,seed:1,
     refs:[],guides:[],first:null,last:null,detail:false,prompt:'',denoise:0.65};
 }
 function choose(kind,mode,model){
@@ -175,9 +175,9 @@ function settings(){
         s.autoDuration?'auto':s.seconds,v=>{s.autoDuration=v==='auto';if(!s.autoDuration)s.seconds=+v},s.autoDuration?'spark':'clock');
       $('duration').title='Auto uses the prompt, then the longest reference clip. Current suggestion from '+auto.durationSource.toLowerCase()+'.';
       setting('Resolution','res',[sizeOption,[0,'Native'],[1,'Draft']],s.autoResolution?'auto':+s.draft,
-        v=>{s.autoResolution=v==='auto';if(!s.autoResolution)s.draft=!!+v},s.autoResolution?'spark':'image',!h3&&!s.profile.stepOptions);
+        v=>{s.autoResolution=v==='auto';if(!s.autoResolution)s.draft=!!+v},s.autoResolution?'spark':'image',!h3&&s.model!=='ltx-2.5'&&!s.profile.stepOptions);
       if(s.model==='hyperflow')setting('Quality','quality',[[4,'Quick · 4'],[6,'Balanced · 6'],[8,'Fine · 8']],steps(s),v=>s.flashSteps=+v,'layers');
-      if(h3)setting('Quality','quality',[[16,'Quick · 16'],[25,'Balanced · 25'],[50,'Fine · 50']],s.steps,v=>s.steps=+v,'layers');
+      if(h3)setting('Quality','quality',[[16,'Quick · 16'],[20,'Standard · 20'],[25,'Balanced · 25'],[50,'Fine · 50']],s.steps,v=>s.steps=+v,'layers');
     }else{
       const sizes=imagePresets(s.model,s.profile.maxPixels);
       setting('Resolution','res',[sizeOption,...sizes.map(n=>[n,pixelLabel(n)])],s.autoResolution?'auto':s.pixels,

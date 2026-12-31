@@ -743,11 +743,11 @@ function mountPhone(root){
     const picker=get('files');
     const m=model(),video=m.kind==='video',h3=video&&['hyperflow','h3'].includes(m.id);
     const sizes=mode==='edit'?m.editSizes:m.sizes;
-    get('sizeLabel').hidden=video?!(h3||m.id==='pika'):!sizes?.length;
+    get('sizeLabel').hidden=video?!(h3||m.id==='pika'||m.id==='ltx-2.5'):!sizes?.length;
     choose(get('pixels'),video?[['','Auto'],['native','Native'],['draft','Draft']]:
       [['','Auto'],...(sizes||[]).map(v=>[v,v+' px'])],'');
     get('qualityLabel').hidden=!h3;
-    choose(get('steps'),[['','Model default'],...(m.id==='hyperflow'?[4,6,8]:[16,25,50]).map(v=>[v,v+' steps'])],'');
+    choose(get('steps'),[['','Model default'],...(m.id==='hyperflow'?[4,6,8]:[16,20,25,50]).map(v=>[v,v+' steps'])],'');
     get('formatLabel').hidden=m.kind!=='audio'||!m.formats?.length;
     choose(get('format'),(m.formats||[]).map(f=>[f,f.toUpperCase()]),m.formats?.[0]);
     picker.value='';
