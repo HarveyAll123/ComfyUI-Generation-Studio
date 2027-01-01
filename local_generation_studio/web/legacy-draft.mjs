@@ -1,9 +1,9 @@
 // Read older Studio prompts without running or reusing any nodes from history.
 // Only known settings and references reachable from the exact saved output survive.
-import {dimensions,displayTags,frameCount,limits,ratios,tags} from './graph.mjs?v=671692c1ecb6';
+import {dimensions,displayTags,frameCount,limits,ratios,tags} from './graph.mjs?v=b70cf29b3396';
 
-import {mingCanvas} from './edit-size.mjs?v=a4e79d0a022d';
-import {ltxSize} from './extra.mjs?v=8fe88327ee2b';
+import {mingCanvas} from './edit-size.mjs?v=5a853429a74b';
+import {ltxSize} from './extra.mjs?v=fca2d6147c57';
 
 const folder='H3_Studio';
 const inputTypes={image:/\.(png|jpe?g|webp)$/i,video:/\.(mp4|webm|mov|m4v)$/i,audio:/\.(mp3|wav|ogg|flac|m4a|aac)$/i};

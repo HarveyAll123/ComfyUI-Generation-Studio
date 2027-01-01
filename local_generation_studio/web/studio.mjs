@@ -1,17 +1,17 @@
 import {bindMedia} from './media-clipboard.mjs?v=9db712bfc336';
-import {installEditorTagHover} from './chat-hover.mjs?v=cd3c8bc61373';
-import {mountSuite} from './suite.mjs?v=482fceab0cb8';
-import {resolveDraft,draftSettings} from './drafts.mjs?v=cdc08b3468e5';
+import {installEditorTagHover} from './chat-hover.mjs?v=7d4611361fc8';
+import {mountSuite} from './suite.mjs?v=6b4ebf20512d';
+import {resolveDraft,draftSettings} from './drafts.mjs?v=97a096cb2852';
 import {restoreMedia,getType} from './reuse-media.mjs?v=83abf05ab2eb';
-import {syncMentionHighlights} from './mentions.mjs?v=8e8f93b523a7';
-import {editSize,imagePresets,editPresets,editRatios,editCapabilities,largeImage} from './edit-size.mjs?v=a4e79d0a022d';
-import {models,names,modes,ratios,resolveAuto,frameCount,dimensions,steps,issue,guideMode,active,soundOut} from './graph.mjs?v=671692c1ecb6';
-import {library,bridge} from './library.mjs?v=4c99da826002';
+import {syncMentionHighlights} from './mentions.mjs?v=c0d22b4286f6';
+import {editSize,imagePresets,editPresets,editRatios,editCapabilities,largeImage} from './edit-size.mjs?v=5a853429a74b';
+import {models,names,modes,ratios,resolveAuto,frameCount,dimensions,steps,issue,guideMode,active,soundOut} from './graph.mjs?v=b70cf29b3396';
+import {library,bridge} from './library.mjs?v=a4ea659029cd';
 import {el,btn,$,icon,check,error,toast,select,badge,ideas} from './ui.mjs?v=f87a5839c03a';
-import {mediaTools} from './media.mjs?v=831606bccc98';
-import {historyPanel,label} from './history.mjs?v=89011283e736';
-import {queue,view,storage,recentFiles} from './queue.mjs?v=6657fce4c1e3';
-import {completionNotices} from './notifications.mjs?v=92b7bd46b5db';
+import {mediaTools} from './media.mjs?v=778d22d3a398';
+import {historyPanel,label} from './history.mjs?v=65b83fcdc37a';
+import {queue,view,storage,recentFiles} from './queue.mjs?v=add1e16aca6a';
+import {completionNotices} from './notifications.mjs?v=5e427b6edcda';
 
 const embedded=window.parent!==window;
 const fullscreen=$('fullscreen');
@@ -98,7 +98,7 @@ function choose(kind,mode,model){
   if(kind==='image'){
     s.pixels=Math.min(s.pixels,p.maxPixels);
     if(s.pixels<1024&&p.maxPixels>=1024)s.pixels=1024;
-    if(s.pixels===1536&&model==='h3')s.pixels=2048;
+    if(s.pixels===1536&&model==='h3'&&p.family!=='h3-mlx')s.pixels=2048;
     if(mode==='edit'){
       const caps=editCapabilities(s);
       if(!caps.ratio){s.autoRatio=true;s.ratio='source'}
@@ -171,7 +171,7 @@ function settings(){
       v=>{s.autoRatio=v==='auto';if(!s.autoRatio)s.ratio=v},s.autoRatio?'spark':'aspect');
     $('ratio').title='Auto uses the prompt, then the first visual reference. Current suggestion from '+auto.ratioSource.toLowerCase()+'.';
     if(video){
-      setting('Duration','duration',[['auto','Auto · '+auto.seconds+' s'],...s.profile.seconds.map(n=>[n,n+' second'+(n===1?'':'s')])],
+      setting('Duration','duration',[['auto','Auto · '+auto.seconds+' s'],...s.profile.seconds.map(n=>[n,s.profile.family==='fastmetal'&&n===15?'15 s · 5 shots':n+' second'+(n===1?'':'s')])],
         s.autoDuration?'auto':s.seconds,v=>{s.autoDuration=v==='auto';if(!s.autoDuration)s.seconds=+v},s.autoDuration?'spark':'clock');
       $('duration').title='Auto uses the prompt, then the longest reference clip. Current suggestion from '+auto.durationSource.toLowerCase()+'.';
       setting('Resolution','res',[sizeOption,[0,'Native'],[1,'Draft']],s.autoResolution?'auto':+s.draft,
@@ -179,11 +179,14 @@ function settings(){
       if(s.model==='hyperflow')setting('Quality','quality',[[4,'Quick · 4'],[6,'Balanced · 6'],[8,'Fine · 8']],steps(s),v=>s.flashSteps=+v,'layers');
       if(h3)setting('Quality','quality',[[16,'Quick · 16'],[20,'Standard · 20'],[25,'Balanced · 25'],[50,'Fine · 50']],s.steps,v=>s.steps=+v,'layers');
     }else{
-      const sizes=imagePresets(s.model,s.profile.maxPixels);
+      const sizes=imagePresets(s.model,s.profile.maxPixels,s.profile);
       setting('Resolution','res',[sizeOption,...sizes.map(n=>[n,pixelLabel(n)])],s.autoResolution?'auto':s.pixels,
         v=>{s.autoResolution=v==='auto';if(!s.autoResolution)s.pixels=+v},s.autoResolution?'spark':'image');
     }
     $('res').title='Auto uses the requested resolution, limited to the available presets. Choose a preset to override the prompt.';
+    if(video&&s.profile.family==='fastmetal'&&s.seconds===15){
+      area.append(el('div','wide autoHint','Five 3-second shots with cuts. Use one prompt for all shots or separate five descriptions with --- on its own line.'));
+    }
     const foot=el('div','formfoot');
     foot.append(el('span','',dimensions(s).join(' × ')),el('span','',video?frameCount(s)+' frames · '+s.profile.fps+' fps · '+(frameCount(s)/s.profile.fps).toFixed(2)+' s':'PNG'));area.append(foot);
     if(s.autoRatio||s.autoDuration||s.autoResolution){
@@ -211,6 +214,21 @@ function settings(){
 function editSettings(area,setting){
   const size=editSize(s);
   s.editRequested=size.promptPixels;
+  if(s.profile?.referenceScale){
+    const modes=[['quick','Quick · 1K'],['full','Full input']];
+    if(s.profile.areaEdit)modes.push(['area','Edit one area']);
+    setting('Reference detail','referenceDetail',modes,size.area?'area':s.referenceDetail==='full'?'full':'quick',
+      v=>{s.referenceDetail=v},'image',true);
+    $('referenceDetail').title='Quick reduces large references in memory. Full input passes the source to H3. An area edit preserves the rest of the original.';
+    if(size.area){
+      const names=['Top left','Top center','Top right','Middle left','Center','Middle right','Bottom left','Bottom center','Bottom right'];
+      setting('Edit area','areaPosition',names.map((label,i)=>[String(i),label]),String(s.areaPosition??4),
+        v=>{s.areaPosition=Number(v)},'frame',true);
+      const label=size.warning||size.output.join(' × ')+' px output. H3 edits a 1024 × 1024 area at original scale. The rest of the image stays unchanged.';
+      area.append(el('div','wide autoHint',label));
+      return;
+    }
+  }
   const custom=size.custom;
   const suggestion=size.suggestion==='source'?'Source':editRatios.includes(size.suggestion)?size.suggestion:'Prompt';
   const ratioMenu=[['auto','Auto · '+suggestion],['source','Match source'],...editRatios.map(r=>[r,r])];
@@ -253,12 +271,13 @@ function editSettings(area,setting){
     else{
       if(custom)notes.push('Width and height round to the nearest 32 px.');
       if(plan.cropped)notes.push('The source will be center-cropped to fit.'+(s.refs.length>1?(s.model==='ming'?' Ming fits all references to this canvas.':' Other references keep their shape.'):''));
-      else if(!plan.native&&(custom||plan.ratio!=='source')&&!plan.scaleSource)notes.push('The model uses the full source image.');
-      else if(!custom&&plan.native)notes.push(s.autoRatio?'Auto follows the prompt, then the first image.':'The first image sets the shape and size.');
+      else if(!plan.native&&(custom||plan.ratio!=='source')&&!plan.scaleSource&&!s.profile?.referenceScale)notes.push('The model uses the full source image.');
+      else if(!custom&&plan.native&&!(s.profile?.referenceScale&&s.referenceDetail!=='full'))notes.push(s.autoRatio?'Auto follows the prompt, then the first image.':'The first image sets the shape and size.');
       else if(!custom&&plan.ratio==='source')notes.push('The first image sets the shape.');
       if(plan.requested&&!s.autoRatio)notes.push('Auto uses the pixel count from your prompt.');
       if(!plan.native&&!custom&&!plan.requested&&!s.editResolution)notes.push('Auto adjusts resolution to suit the source and model.');
     }
+    if(s.profile?.referenceScale&&s.referenceDetail!=='full')notes.push('Quick scales large references in memory. Auto targets up to 1.5K unless the prompt requests a size.');
     hint.hidden=!notes.length;
     hint.replaceChildren(icon(plan.cropped?'frame':custom?'sliders':'spark'),el('span','',notes.join(' ')));
   }

@@ -470,7 +470,7 @@ private struct StudioBrowser: UIViewRepresentable {
                 let auth = await center.notificationSettings()
                 let enabled = settings.bool(forKey: key) && auth.authorizationStatus == .authorized
                 if host.owns(webView?.url) {
-                    webView?.evaluateJavaScript("window.studioNotificationStatus?.(\(enabled))")
+                    _ = try? await webView?.evaluateJavaScript("window.studioNotificationStatus?.(\(enabled))")
                 }
                 return
             }

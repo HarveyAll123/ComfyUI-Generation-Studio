@@ -1,7 +1,7 @@
 import {mapMentions} from './reference-tags.mjs?v=9840d662627f';
 import {timingRequest} from './prompt-time.mjs?v=1cee71302fbf';
 import {detectIntent,outputRequest} from './chat-intent.mjs?v=22b1f71a996e';
-import {namedModel,planRender,videoDescription} from './chat-render-settings.mjs?v=b9facbacb95e';
+import {namedModel,planRender,videoDescription} from './chat-render-settings.mjs?v=4fe9ffda6eb0';
 
 // Tapping Draft already tells us the user wants a prompt. This includes
 // terse shot descriptions that would be ambiguous in ordinary conversation.

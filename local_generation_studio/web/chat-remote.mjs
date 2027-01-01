@@ -1,8 +1,8 @@
 import {activeHistory,turnRequest,turnRefs} from './chat-history.mjs?v=9fd537eb3fa5';
-import {phoneDraftPlan} from './phone-draft.mjs?v=259d01c598d7';
+import {phoneDraftPlan} from './phone-draft.mjs?v=c7b67391d0df';
 import {getType} from './reuse-media.mjs?v=83abf05ab2eb';
-import {cleanText,displayReply,resolvedBrief} from './chat-format.mjs?v=05583fe5a86e';
-import {namedModel,planRender} from './chat-render-settings.mjs?v=b9facbacb95e';
+import {cleanText,displayReply,resolvedBrief} from './chat-format.mjs?v=f4fe112bb675';
+import {namedModel,planRender} from './chat-render-settings.mjs?v=4fe9ffda6eb0';
 
 // A projection of one requested folder only. Never serialize a session, model
 // descriptor, composer, raw file, user profile or an internal runtime error.

@@ -1,21 +1,21 @@
 import {activeHistory,turnRequest,turnRefs} from './chat-history.mjs?v=9fd537eb3fa5';
-import {phoneDraftPlan} from './phone-draft.mjs?v=259d01c598d7';
+import {phoneDraftPlan} from './phone-draft.mjs?v=c7b67391d0df';
 import {conversationPicker,libraryFile} from './library-chat.mjs?v=58d6f71070c8';
 import {bindMedia} from './media-clipboard.mjs?v=9db712bfc336';
-import {revisionButton} from './chat-revise.mjs?v=6ad8802b5e23';
-import {savedPhoneInputs,remoteChatState,remoteError,phoneFiles,rememberPhoneInputs} from './chat-remote.mjs?v=fb1ee0005dea';
+import {revisionButton} from './chat-revise.mjs?v=0e3e68ce7911';
+import {savedPhoneInputs,remoteChatState,remoteError,phoneFiles,rememberPhoneInputs} from './chat-remote.mjs?v=bf1c9901a704';
 import {workspaceAction} from './chat-actions.mjs?v=fc69c66f69e4';
 import {directorAction} from './chat-director.mjs?v=6deecd110ab0';
 import {clearPlayers,resultControls} from './chat-results.mjs?v=7d1f01f3443a';
-import {chatMemory} from './chat-memory.mjs?v=18964c3e0a5d';
-import {installTagHover} from './chat-hover.mjs?v=cd3c8bc61373';
-import {planRender,namedModel,followupBrief,videoComparison,videoDescription} from './chat-render-settings.mjs?v=b9facbacb95e';
-import {mapMentions} from './graph.mjs?v=671692c1ecb6';
-import {referenceMenu} from './mentions.mjs?v=8e8f93b523a7';
-import {highlightChat,chatRanges} from './chat-highlight.mjs?v=f229c458a3bb';
+import {chatMemory} from './chat-memory.mjs?v=6b976fde0b6e';
+import {installTagHover} from './chat-hover.mjs?v=7d4611361fc8';
+import {planRender,namedModel,followupBrief,videoComparison,videoDescription} from './chat-render-settings.mjs?v=4fe9ffda6eb0';
+import {mapMentions} from './graph.mjs?v=b70cf29b3396';
+import {referenceMenu} from './mentions.mjs?v=c0d22b4286f6';
+import {highlightChat,chatRanges} from './chat-highlight.mjs?v=096a3f3ec18e';
 import {renderIntent,unclearReply,isOpenRenderRequest,holdsAction} from './chat-render-intent.mjs?v=5d28ecda9bc2';
 import {detectIntent,continuesDraft} from './chat-intent.mjs?v=22b1f71a996e';
-import {richText,cleanText,sceneList,sceneSummary,copyText,replyParts,displayReply,resolvedBrief} from './chat-format.mjs?v=05583fe5a86e';
+import {richText,cleanText,sceneList,sceneSummary,copyText,replyParts,displayReply,resolvedBrief} from './chat-format.mjs?v=f4fe112bb675';
 import {autoTitle,wantsTitle,extractTitle} from './chat-titles.mjs?v=07c28b3fb222';
 import {chatTypes,analyze,checkChatFiles,chatFileLimit,audioModes,automaticAnalysis,chatPoster} from './chat-media.mjs?v=663cef651afd';
 import {el, btn, icon} from './ui.mjs?v=f87a5839c03a';
@@ -227,6 +227,15 @@ function remember(thread){
   }
 }
 
+// Keep explicit Studio defaults first, then the local app's per-model settings.
+// Ambiguous, unassigned profiles still require an explicit choice.
+export function preferredChatProfile(model,choices,defaults) {
+  const allowed=choices.filter(p=>!p.model||p.model===model.id);
+  return allowed.find(p=>p.id===defaults[model.id])||
+    allowed.find(p=>p.id===model.defaultProfile)||
+    (allowed.length===1?allowed[0]:null);
+}
+
 export function mountAssistant(root,api) {
   let projectId, session, setup, thread, info, catalog, drawer=false, scanning=false, running='', verify=false;
   // A phone turn owns its thread even while the PC is reading another one.
@@ -241,7 +250,7 @@ export function mountAssistant(root,api) {
     connecting=true;
     try{
       info??=await call('info');
-      if(!info.preferredCheckpoint||setup||locked()||api.busy())return;
+      if((!info.preferredCheckpoint&&!info.lmStudio)||setup||locked()||api.busy())return;
       prefs.roots??=Object.entries(info.folders).flatMap(([source,paths])=>
         paths.map(path=>({source,path,enabled:['LM Studio','Bionic'].includes(source)})));
       if(!catalog)await scan(true);
@@ -250,7 +259,14 @@ export function mountAssistant(root,api) {
     finally{connecting=false}
   }
   function usePreferredModel(){
-    if(!info?.preferredCheckpoint||!session||!catalog||setup||locked())return;
+    if(!session||!catalog||setup||locked())return;
+    if(!info?.preferredCheckpoint){
+      const local=catalog.models.filter(m=>m.runtime==='lmstudio'&&!m.adapter);
+      const preferred=local.filter(m=>m.arch==='qwen4exp');
+      if(preferred.length===1)selectModel(preferred[0].id);
+      else if(local.length===1)selectModel(local[0].id);
+      return;
+    }
     const matches=catalog.models.filter(m=>!m.adapter&&m.locations.some(l=>
       ['LM Studio','Bionic','LM Studio / Bionic'].includes(l.source)&&l.name===info.preferredCheckpoint));
     if(matches.length===1)selectModel(matches[0].id);
@@ -487,7 +503,7 @@ export function mountAssistant(root,api) {
       reviewing=false;focusScenes=false;
       // Recheck only previously selected folders. This reads metadata, never model weights.
       if(setup&&!catalog&&prefs.roots?.length&&!api.busy()&&!scanning)void scan(true);
-      if(!setup&&(!prefs.roots||info?.preferredCheckpoint))void connectSharedModels();
+      if(!setup&&(!prefs.roots||info?.preferredCheckpoint||info?.lmStudio||prefs.roots.some(r=>r.enabled&&['LM Studio','Bionic'].includes(r.source))))void connectSharedModels();
     }
     if (!session) return;
     paint();
@@ -503,13 +519,15 @@ export function mountAssistant(root,api) {
     }
   }
   function issue() {
-    if (!catalog) return 'Scan installed models to connect a local GGUF.';
+    if (!catalog) return 'Scan installed models to connect a local language model.';
     if (!setup || !model(setup.model)) return setup?'Saved model changed or missing. Select a model again.':'Select a local language model.';
     if (!location(setup.model,setup.location)) return 'Choose another verified location.';
     if (!source()) return 'Choose a settings profile.';
     if (source().version!==setup.version) return 'Profile changed. Compare it with your saved setup before applying.';
     if (setup.adapters.some(a=>!location(a.id,a.location))) return 'Missing adapter. Relink it or explicitly remove it.';
-    if (!catalog.runtime) return 'Install llama-server to chat offline.';
+    if(model(setup.model).runtime==='lmstudio'){
+      if(setup.adapters.length||setup.settings?.template)return 'Choose the saved LM Studio profile to use the built-in chat template.';
+    }else if(!catalog.runtime)return 'This GGUF needs llama-server. Select an LM Studio model or install llama-server.';
     return '';
   }
   function pick(profile) {
@@ -524,8 +542,8 @@ export function mountAssistant(root,api) {
     if (!id)return;
     setup={model:id,location:model(id).locations[0].path,adapters:[]};
     const choices=profiles(id);
-    const preferred=choices.find(p=>p.id===prefs.defaults[id]);
-    if(preferred || choices.length===1) pick(preferred||choices[0]);
+    const preferred=preferredChatProfile(model(id),choices,prefs.defaults);
+    if(preferred)pick(preferred);
     else {save();paint()}
   }
   async function scan(reconnect=false) {
@@ -546,6 +564,7 @@ export function mountAssistant(root,api) {
         if (moved && moved.id!==setup.model && setup.profile==='base' && !setup.adapters.length)setup.model=moved.id;
       }
       info.runtime=catalog.runtime;
+      info.lmStudio=catalog.lmStudio;
       usePreferredModel();
       save();
     } catch(e){api.toast(e.message)}
@@ -553,6 +572,7 @@ export function mountAssistant(root,api) {
   }
   function modelLabel(m) {
     const loc=m.locations[0];
+    if(m.runtime==='lmstudio')return [m.name,m.format,m.quant,bytes(m.size)].filter(Boolean).join(' · ');
     const q={2:'Q4_0',3:'Q4_1',7:'Q8_0',14:'Q4_K_S',15:'Q4_K_M',16:'Q5_K_S',17:'Q5_K_M',18:'Q6_K'};
     return [m.name,m.arch,q[m.quant]||loc.name,bytes(m.size),m.id.slice(-6)].filter(Boolean).join(' · ');
   }
@@ -562,7 +582,7 @@ export function mountAssistant(root,api) {
   function settingsPanel() {
     inspector.replaceChildren(row(text('Language models','as-title'),btn('Close',()=>{drawer=false;paint()})));
     if (!info||!prefs.roots) {inspector.append(text('Checking local engine…'));return}
-    if (!info.runtime) {
+    if (!info.runtime&&!info.lmStudio) {
       const note=fold('Set up llama-server',true);
       note.append(text('Get a recent llama.cpp build for your computer. Extract all libraries together and add its bin folder to PATH, or set GENERATION_STUDIO_LLAMA_SERVER to the executable. Restart the ComfyUI engine when idle.'));
       const link=el('a','','Official llama.cpp releases ↗');link.href='https://github.com/ggml-org/llama.cpp/releases/latest';link.target='_blank';link.rel='noopener noreferrer';
@@ -577,7 +597,7 @@ export function mountAssistant(root,api) {
       remove.setAttribute('aria-label','Unlink '+r.path);remove.title='Unlink folder';
       sources.append(row(label,remove));
     }
-    sources.append(text('LM Studio and Bionic model folders include adjacent config-presets JSON files. Removing a folder only unlinks it after a rescan.'));
+    sources.append(text('Shared LM Studio and Bionic models appear once. Unlinking a folder leaves the model files in place.'));
     const folder=input('',()=>{});folder.placeholder='Absolute model folder';
     const type=choose(['Folder','LM Studio','Bionic','Ollama'].map(x=>[x,x]),'Folder',()=>{});
     sources.append(folder,row(type,btn('Add folder',()=>{
@@ -596,17 +616,19 @@ export function mountAssistant(root,api) {
       inspector.append(issues);
     }
     const models=catalog.models.filter(m=>!m.adapter);
-    if(!models.length){inspector.append(text('Add a folder containing a GGUF model or all numbered shards of a split model.'));return}
+    if(!models.length){inspector.append(text('Select the LM Studio library or a folder with a complete GGUF model.'));return}
     inspector.append(field('Model',choose([['','Choose a checkpoint'],...models.map(m=>[m.id,modelLabel(m)])],setup?.model||'',selectModel)));
     const m=model(setup?.model);
     if(!m){inspector.append(text(issue()));return}
-    inspector.append(text([m.vision?'Vision projector detected':'Text input',m.audio?'Native audio candidate':null,
+    const managed=m.runtime==='lmstudio';
+    if(managed)inspector.append(text('LM Studio · Local only. Chat uses the shared model files and releases models it loads after each reply.'));
+    inspector.append(text([m.vision?(managed?'Vision · Images and video frames':'Vision projector detected'):'Text input',m.audio?'Native audio candidate':null,
       catalog.transcription?'Whisper · '+catalog.transcriptionModel.replace(/^ggml-|\.bin$/g,''):null,
       catalog.classification?'AudioSet sound labels':null].filter(Boolean).join(' · ')));
-    const locate=btn('Locate file',async()=>{
+    const locate=btn(m.format==='MLX'?'Locate folder':'Locate file',async()=>{
       try {await call('locate',{model:m.id,location:setup.location})}catch(e){api.toast(e.message)}
     },'','folder');
-    inspector.append(field('Verified location · '+bytes(m.disk)+' on disk',locations(m,setup.location,path=>{setup.location=path;save();paint()})),text(setup.location),row(locate,btn('Copy file path',async()=>{
+    inspector.append(field('Verified location · '+bytes(m.disk)+' on disk',locations(m,setup.location,path=>{setup.location=path;save();paint()})),text(setup.location),row(locate,btn(m.format==='MLX'?'Copy folder path':'Copy file path',async()=>{
       try {await navigator.clipboard.writeText(setup.location);api.toast('Path copied.')}catch {api.toast('Select and copy the path above.')}
     },'','copy')));
     const choices=profiles(m.id);
@@ -652,15 +674,21 @@ export function mountAssistant(root,api) {
     } else stack.append(text('No compatible GGUF LoRA detected.'));
     const settings=setup.settings, config=fold('Instructions & sampling');
     const edit=(k,type='number')=>input(settings[k],v=>{settings[k]=v;save()},type);
-    config.append(field('System instructions',edit('system','area')),field('Template',choose(templates,settings.template,v=>{settings.template=v;save()})),
-      field('Context length',edit('context')),row(field('Temperature',edit('temperature')),field('Top-p',edit('topP'))),
-      field('Stop sequences · one per line',input(settings.stop.join('\n'),v=>{settings.stop=v.split('\n').filter(Boolean);save()},'area')));
+    config.append(field('System instructions',edit('system','area')));
+    if(!managed)config.append(field('Template',choose(templates,settings.template,v=>{settings.template=v;save()})));
+    config.append(field('Context length',edit('context')),row(field('Temperature',edit('temperature')),field('Top-p',edit('topP'))));
+    if(managed&&settings.topK!=null)config.append(field('Top-k',edit('topK')));
+    config.append(field('Stop sequences · one per line',input(settings.stop.join('\n'),v=>{settings.stop=v.split('\n').filter(Boolean);save()},'area')));
     const name=input('',()=>{});name.placeholder='New profile name';
     config.append(name,btn('Save as Studio profile',()=>{
       if(!name.value.trim())return api.toast('Enter a name for your profile.');
       const p={id:ident(),name:'Studio · '+name.value.trim(),version:1,model:m.id,settings:clone(settings),adapters:clone(setup.adapters)};
       prefs.profiles.push(p);pick(p);
     }),row(btn('Reset to source',()=>pick(source())),btn('Make default',()=>{prefs.defaults[m.id]=source().id;save();api.toast('Profile saved as the model default.')})));
+    if(managed){
+      inspector.append(config,text('LM Studio manages acceleration and the model template. Changes here stay in Studio.'));
+      return;
+    }
     inspector.append(stack,config,field('This device',choose([['cpu','CPU · up to 6 threads'],['auto','Auto · use GPU when available']],prefs.device,v=>{prefs.device=v;save()})));
   }
   function chips(value,area,showUnused=true,refs=chatRefs()){
@@ -1394,7 +1422,7 @@ export function mountAssistant(root,api) {
       if(!chosen||chosen.adapter||!chosen.locations?.length)throw Error('Choose an installed language model.');
       if(chosen.id!==setup?.model){
         const choices=profiles(req.model);
-        if(choices.length>1&&!choices.some(p=>p.id===prefs.defaults[req.model]))
+        if(!preferredChatProfile(chosen,choices,prefs.defaults))
           throw Error('Choose the default profile for this model in desktop Chat first.');
         selectModel(req.model);
       }
@@ -1742,7 +1770,7 @@ export function mountAssistant(root,api) {
         const labels=['sounds','both'].includes(opts.sound)?catalog.classificationSize||0:0;
         const adapters=(active.adapters||[]).reduce((n,a)=>n+(model(a.id)?.size||0),0);
         await api.checkMemory?.(Math.max(m.size+extra+adapters,speech,labels),prefs.device,active.settings?.context,
-          check,()=>{stage='Freeing memory from idle models…';progress()});
+          check,()=>{stage='Freeing memory from idle models…';progress()},m.runtime==='lmstudio');
         check();
         const {attachments,refs,notes,transcribe,classify}=await analyze(items,m,opts);
         check();
@@ -1770,7 +1798,7 @@ export function mountAssistant(root,api) {
         // A bare request may need one clarification retry. The runtime keeps
         // the same process and analyzed media for that single extra pass.
         const openEnded=!!action&&isOpenRenderRequest(question);
-        const payload={...active,device:prefs.device,messages:history,id,openEnded,
+        const payload={...active,device:m.runtime==='lmstudio'?'auto':prefs.device,messages:history,id,openEnded,
           ...(attachments.length?{attachments,transcribe,classify,soloVoice:classify&&opts.soloVoice}:{})};
         const {reply,transcripts,incomplete}=await call('chat',payload);
         check();

@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import {strict as assert} from 'node:assert';
 globalThis.document={querySelectorAll:()=>[]};
-const {messages,storyboard,preset,readReply,conversationContext}=await import('../local_generation_studio/web/assistant.mjs');
+const {messages,storyboard,preset,readReply,conversationContext,preferredChatProfile}=await import('../local_generation_studio/web/assistant.mjs');
 delete globalThis.document;
 
 test('settings import keeps supported fields, without implicit adapters',()=>{
@@ -128,4 +128,15 @@ test('new and historical replies keep bare title metadata out of conversation an
   assert.equal(readReply(title+'\nWhich source image?',intent).mode,'chat');
   assert.equal(displayReply({role:'assistant',mode:'chat',content:title+'\nA short note.'}).mode,'chat');
   assert.equal(readReply(title+'\n[{"prompt":"A sunny day"}]',{mode:'plan'}).scenes[0].prompt,'A sunny day');
+});
+
+test('shared local profiles follow each chat model and preserve a Studio override',()=>{
+  const qwen={id:'qwen4',defaultProfile:'lm-qwen'};
+  const base={id:'base'},saved={id:'lm-qwen',model:'qwen4'},other={id:'lm-gemma',model:'gemma'};
+  const mine={id:'mine',model:'qwen4'}, choices=[base,saved,other,mine];
+  assert.equal(preferredChatProfile(qwen,choices,{}),saved);
+  assert.equal(preferredChatProfile(qwen,choices,{qwen4:'mine'}),mine);
+  assert.equal(preferredChatProfile(qwen,choices,{qwen4:'lm-gemma'}),saved);
+  assert.equal(preferredChatProfile({id:'unassigned'},[base,{id:'custom'}],{}),null);
+  assert.equal(preferredChatProfile({id:'another'},choices,{}),base);
 });

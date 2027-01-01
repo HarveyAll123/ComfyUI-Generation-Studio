@@ -1,5 +1,5 @@
 import {bindMedia} from './media-clipboard.mjs?v=9db712bfc336';
-import {resolveDraft} from './drafts.mjs?v=cdc08b3468e5';
+import {resolveDraft} from './drafts.mjs?v=97a096cb2852';
 
 import {promptSeconds} from './prompt-time.mjs?v=1cee71302fbf';
 

@@ -1,0 +1,8 @@
+mlx>=0.31.2,<0.33
+torch==2.12.0
+transformers>=5.15,<5.16
+sentencepiece
+safetensors
+numpy
+imageio-ffmpeg
+pillow

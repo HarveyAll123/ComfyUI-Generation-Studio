@@ -13,7 +13,7 @@ To install from source, use **Code → Download ZIP** or clone the project. Extr
 | System | Start setup |
 | --- | --- |
 | **Windows 10/11 x64 or Windows 11 Arm64** | Open `windows/SetupStudio.exe`. The wizard checks .NET and WebView2, locates ComfyUI, and adds Desktop and Start menu shortcuts. |
-| **macOS 13+ on Apple silicon** | Open `mac/Install Generation Studio.command`. The installer uses Apple Command Line Tools to build the app locally. See the [Mac guide](mac/Read%20me%20first.md). |
+| **macOS 13+ on Apple silicon** | Open `mac/Install Generation Studio.command`. The app can share MLX and GGUF chat models with LM Studio and Bionic. Optional local MLX workers support FastMetal video and MiniMax H3 images. See the [Mac guide](mac/Read%20me%20first.md). |
 | **Desktop Linux** | From the extracted directory run `bash linux/install.sh`. The wizard checks GTK 3, WebKitGTK 4.1 and PyGObject. See the [Linux guide](linux/README.md) for distro packages. |
 
 1. Install and open a local ComfyUI build once. For automatic launch with Comfy Desktop, right-click the local build under **Builds** and enable **Auto start**.
@@ -67,4 +67,4 @@ Run `python tools/version_web.py` after editing a stylesheet or JavaScript modul
 - [Windows host](source/host/README.md) and [setup wizard](source/setup/README.md) use PowerShell and the .NET Framework compiler. The Windows distributions include Microsoft's WebView2 SDK binaries, [license](windows/x64/LICENSE.txt) and [notices](windows/x64/NOTICE.txt).
 - The Mac source is [main.swift](mac/main.swift). The Linux app uses [studio.py](linux/studio.py). Both load the same [Studio UI](local_generation_studio/web).
 - Run `node --test tests/*.test.mjs` from the project root with a recent Node.js version. The Linux tests and Windows setup tests use temporary fixtures.
-- Tested on Windows x64 with a local ComfyUI build, with small CPU export jobs, and in an isolated Ubuntu GTK session using simulated ComfyUI responses. Physical dual-GPU rendering, Windows Arm64 and macOS still need on-device validation.
+- Tested on Windows x64 with a local ComfyUI build, with small CPU export jobs, and in an isolated Ubuntu GTK session using simulated ComfyUI responses. The macOS build and local LM Studio vision chat have also been tested on Apple M5. Physical dual-GPU rendering and Windows Arm64 still need on-device validation.

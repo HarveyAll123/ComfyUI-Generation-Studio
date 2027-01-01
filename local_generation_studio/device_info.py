@@ -104,4 +104,6 @@ def register():
     async def capabilities(request):
         async with lock:
             info=await asyncio.to_thread(facts)
+            from .apple_engines import capabilities as apple_engines
+            info["appleEngines"]=await asyncio.to_thread(apple_engines)
             return web.json_response(info,headers={"Cache-Control":"no-store"})

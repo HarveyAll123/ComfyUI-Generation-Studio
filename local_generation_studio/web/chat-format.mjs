@@ -1,10 +1,10 @@
 // Format trusted structure only. Everything from a conversation stays text,
 // including HTML, file paths and URLs. No browser HTML parser or remote assets.
 import {timingRequest} from './prompt-time.mjs?v=1cee71302fbf';
-import {followupBrief} from './chat-render-settings.mjs?v=b9facbacb95e';
+import {followupBrief} from './chat-render-settings.mjs?v=4fe9ffda6eb0';
 import {detectIntent,outputRequest,continuesDraft} from './chat-intent.mjs?v=22b1f71a996e';
 import {unclearReply} from './chat-render-intent.mjs?v=5d28ecda9bc2';
-import {chatRanges} from './chat-highlight.mjs?v=f229c458a3bb';
+import {chatRanges} from './chat-highlight.mjs?v=096a3f3ec18e';
 import {extractTitle} from './chat-titles.mjs?v=07c28b3fb222';
 
 import {cleanText,inline,markdownBody,node,write} from './chat-markdown.mjs?v=875d5d299ab1';

@@ -1,15 +1,15 @@
-import {prepareAssistantMemory} from './chat-capacity.mjs?v=f8ea1290f418';
+import {prepareAssistantMemory} from './chat-capacity.mjs?v=bc1ee859f618';
 import {installClipboard} from './media-clipboard.mjs?v=9db712bfc336';
-import {planRender} from './chat-render-settings.mjs?v=b9facbacb95e';
-import {editCapabilities,editPresets} from './edit-size.mjs?v=a4e79d0a022d';
-import {mountAudio} from './audio.mjs?v=80fedc352199';
-import {mountAssistant} from './assistant.mjs?v=764c81c73a55';
+import {planRender} from './chat-render-settings.mjs?v=4fe9ffda6eb0';
+import {editCapabilities,editPresets} from './edit-size.mjs?v=5a853429a74b';
+import {mountAudio} from './audio.mjs?v=47597a1d1eb3';
+import {mountAssistant} from './assistant.mjs?v=1961011a6d94';
 import {mountRemote} from './remote.mjs?v=0536d742eddb';
-import {mountDirector} from './director.mjs?v=97fcfe9edde4';
-import {active,createGraph,displayTags,issue,mapMentions,ratios,resolveAuto,steps,template} from './graph.mjs?v=671692c1ecb6';
+import {mountDirector} from './director.mjs?v=80ff274a5adc';
+import {active,createGraph,displayTags,issue,mapMentions,ratios,resolveAuto,steps,template} from './graph.mjs?v=b70cf29b3396';
 import {restoreMedia,inspect} from './reuse-media.mjs?v=83abf05ab2eb';
-import {captureDraft,draftSettings,resolveDraft} from './drafts.mjs?v=cdc08b3468e5';
-import {upload,recentFiles,view} from './queue.mjs?v=6657fce4c1e3';
+import {captureDraft,draftSettings,resolveDraft} from './drafts.mjs?v=97a096cb2852';
+import {upload,recentFiles,view} from './queue.mjs?v=add1e16aca6a';
 import {$,toast,icon} from './ui.mjs?v=f87a5839c03a';
 
 // Only the local editor/compiler constructs graphs. Chat and paired devices

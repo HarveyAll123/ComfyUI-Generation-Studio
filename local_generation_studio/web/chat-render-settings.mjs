@@ -1,6 +1,6 @@
 import {timingRequest,promptSeconds,durationLimit} from './prompt-time.mjs?v=1cee71302fbf';
-import {limits,mapMentions,normalizeMentions} from './graph.mjs?v=671692c1ecb6';
-import {promptRatio,ratios,requestedResolution,supportedResolution,videoDraft,imagePresets,editPresets} from './edit-size.mjs?v=a4e79d0a022d';
+import {limits,mapMentions,normalizeMentions} from './graph.mjs?v=b70cf29b3396';
+import {promptRatio,ratios,requestedResolution,supportedResolution,videoDraft,imagePresets,editPresets} from './edit-size.mjs?v=5a853429a74b';
 import {hyperFlowName,ltxName,isMingRequest,outputRequest,modelAlternatives} from './chat-intent.mjs?v=22b1f71a996e';
 
 // Use only durations the selected workflow supports. Prefer the fewest
@@ -79,7 +79,7 @@ function imageSizes(p,mode){
   const sizes=mode==='edit'?p.editSizes:p.sizes;
   if(sizes)return sizes;
   // Some older local profiles publish only the upper bound.
-  return mode==='edit'?editPresets({model:p.id,profile:p}):imagePresets(p.id,p.maxPixels);
+  return mode==='edit'?editPresets({model:p.id,profile:p}):imagePresets(p.id,p.maxPixels,p);
 }
 
 // A heuristic, not a benchmark. Only compare fully compatible candidates.

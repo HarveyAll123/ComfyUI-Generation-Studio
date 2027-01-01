@@ -13,7 +13,7 @@ async function request(path,body,assistant=false){
 }
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
-export async function prepareAssistantMemory(bytes,device,context,check=()=>{},onRelease=()=>{}){
+export async function prepareAssistantMemory(bytes,device,context,check=()=>{},onRelease=()=>{},managed=false){
   const needed=bytes+(2+Math.max(1,Number(context||4096)/4096))*GiB;
   async function counters(){
     const {system,devices}=await request('system_stats');
@@ -51,6 +51,9 @@ export async function prepareAssistantMemory(bytes,device,context,check=()=>{},o
       }
     }
   }
+  // Splash streams large GGUF models, and MLX can use reclaimable unified
+  // memory. LM Studio enforces its own load guardrails after this handoff.
+  if(managed)return;
   if(!free.fits)throw Error('Low RAM for this model and context. Choose a smaller local model or free memory.');
   if(free.vram<2*GiB)throw Error('Low VRAM. Choose CPU in Language models or wait for free memory.');
 }

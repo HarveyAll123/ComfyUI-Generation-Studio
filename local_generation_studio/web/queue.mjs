@@ -1,11 +1,11 @@
-import {legacyDraft} from './legacy-draft.mjs?v=2e17a55f8bb6';
-import {captureDraft,archiveDraft} from './drafts.mjs?v=cdc08b3468e5';
-import {bridge} from './library.mjs?v=4c99da826002';
-import {largeImage} from './edit-size.mjs?v=a4e79d0a022d';
-import {active,issue,createGraph,template,names,steps} from './graph.mjs?v=671692c1ecb6';
+import {legacyDraft} from './legacy-draft.mjs?v=1917d160566f';
+import {captureDraft,archiveDraft} from './drafts.mjs?v=97a096cb2852';
+import {bridge} from './library.mjs?v=a4ea659029cd';
+import {largeImage} from './edit-size.mjs?v=5a853429a74b';
+import {active,issue,createGraph,template,names,steps} from './graph.mjs?v=b70cf29b3396';
 import {memory,pressure,parallel} from './capacity.mjs?v=b62927900a19';
 import {$,toast,error,el,btn,icon} from './ui.mjs?v=f87a5839c03a';
-import {deviceInfo} from './catalog.mjs?v=3faa1826e285';
+import {deviceInfo} from './catalog.mjs?v=a30b5e17d569';
 const jsonPost=body=>({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
 const uuid=()=>crypto.randomUUID();
 const client=uuid();

@@ -1,4 +1,4 @@
-import {editSize,mingCanvas} from './edit-size.mjs?v=a4e79d0a022d';
+import {editSize,mingCanvas} from './edit-size.mjs?v=5a853429a74b';
 // Recipes adapted from ComfyUI's local Ming Image, Z-Image, FLUX.1, FLUX.2 Klein, LTX-2.5 and Wan 2.2 templates.
 // Matching means "a recipe is available". Only an actual run can confirm the weights.
 function catalog(files, options) {

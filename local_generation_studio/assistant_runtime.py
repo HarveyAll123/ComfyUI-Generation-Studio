@@ -1,4 +1,4 @@
-"""Opt-in local GGUF catalog and short-lived, offline llama.cpp sessions."""
+"""Local LM Studio and GGUF catalogs with per-turn offline inference."""
 
 import asyncio
 import base64
@@ -21,6 +21,14 @@ import sys
 import time
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, web
+
+
+if __package__:
+    from . import lmstudio_local as _lm
+else:  # Standalone audio worker and tests
+    _spec = importlib.util.spec_from_file_location('lmstudio_local', Path(__file__).with_name('lmstudio_local.py'))
+    _lm = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(_lm)
 
 
 def _id(*parts):
@@ -267,6 +275,7 @@ class Catalog:
         self.profiles = []
         self.presets = []
         self.records = {}
+        self.managed = {}
 
     def issue(self, path, message):
         if len(self.issues) < 64:
@@ -384,6 +393,11 @@ class Catalog:
     def scan(self, entries, verify=False):
         if not isinstance(entries, list) or len(entries) > 24:
             raise ValueError('Choose up to 24 folders.')
+        shared = Path.home() / '.lmstudio/models'
+        sources = {e['source'] for e in entries if e['source'] in ('LM Studio', 'Bionic')
+                   and _local(Path(e['path']).expanduser()) == shared}
+        managed = _lm.models(shared) if sources else []
+        indexed = {f for m in managed for f in m.files}
         budget = 50000
         for item in entries:
             source = item['source']
@@ -412,7 +426,7 @@ class Catalog:
                            and not getattr(parent / d, 'is_junction', lambda: False)()]
                 for name in names:
                     path = parent / name
-                    if path.is_symlink() or not path.is_file():
+                    if path in indexed or path.is_symlink() or not path.is_file():
                         continue
                     try:
                         if source == 'Ollama' and manifests in path.parents:
@@ -426,12 +440,37 @@ class Catalog:
                             self.add(path, source, name)
                         elif name.endswith(('.gguf.part', '.gguf.incomplete')):
                             self.issue(name, 'Incomplete download.')
-                        elif name == 'config.json' and any(n.endswith('.safetensors') for n in names):
+                        elif name == 'config.json' and not (managed and root == shared) and any(n.endswith('.safetensors') for n in names):
                             self.issue(parent.name, 'Safetensors / MLX folders require a compatible GGUF alternative.')
                     except (OSError, KeyError, ValueError, AttributeError, TypeError, RecursionError):
                         self.issue(path.name, 'Incomplete or incompatible manifest or missing layers.')
         self.group(verify)
+        for model in managed:
+            self.register_local(model, sources)
+        self.models = sorted(self.by_id.values(), key=lambda m: (m['name'], m['id']))
         return self
+
+    def register_local(self, model, sources):
+        # The GGUF path keeps its existing stable identity across upgrades.
+        uid = (_checkpoint(model.path)[0] if model.format == 'GGUF'
+               else _id('lmstudio', model.fingerprint))
+        if uid in self.managed:
+            return
+        self.managed[uid] = model
+        source = 'LM Studio / Bionic' if len(sources) > 1 else next(iter(sources))
+        location = dict(source=source, name=model.path.name, path=str(model.path), uid=uid)
+        entry = dict(id=uid, name=model.name, arch=model.arch, quant=model.quant,
+                     size=model.size, disk=model.size, adapter=False, locations=[location],
+                     vision=model.vision, audio=False, projectorSize=0, runtime='lmstudio',
+                     format=model.format)
+        self.by_id[uid] = entry
+        for app, settings, path in model.profiles(sources):
+            profile = dict(id=_id('local', uid, app), model=uid, name=app + ' · Saved settings',
+                           adapters=[], settings=settings, local=True)
+            profile['version'] = _id(profile)
+            self.records[profile['id']] = path, _stat(path)[0]
+            self.profiles.append(profile)
+            entry.setdefault('defaultProfile', profile['id'])
 
     def group(self, verify):
         sizes = {}
@@ -514,6 +553,9 @@ class Catalog:
         if not loc:
             raise ValueError('Location unavailable. Select a verified location.')
         path = Path(loc['path'])
+        if key in self.managed:
+            self.managed[key].validate()
+            return path
         if not path.is_file() or path.is_symlink() or _checkpoint(path)[0] != loc['uid']:
             raise ValueError('Model or adapter moved or changed. Rescan and review your setup.')
         return path
@@ -610,6 +652,7 @@ def prepare(catalog, data):
     if record and _stat(record[0])[0] != record[1]:
         raise ValueError('Source profile or tag changed. Rescan and compare before using this setup.')
     path = catalog.resolve(model, data['location'])
+    managed = catalog.managed.get(model)
     settings = data['settings']
     context = int(_number(settings['context'], 1024, 65536, 'Context'))
     if data['device'] not in ('cpu', 'auto'):
@@ -619,6 +662,8 @@ def prepare(catalog, data):
             '--offline', '--no-webui', '--no-warmup']
     if data['device'] == 'cpu':
         args += ['--device', 'none', '--threads', str(min(6, os.cpu_count() or 1))]
+    if managed and (settings.get('template') or data['adapters']):
+        raise ValueError('LM Studio uses its saved template and model. Select its local settings profile.')
     if settings.get('template'):
         if settings['template'] not in ('chatml', 'llama3', 'gemma', 'mistral-v3'):
             raise ValueError('Unsupported template. Choose the embedded template or a named template.')
@@ -659,7 +704,10 @@ def prepare(catalog, data):
         if set(message) != {'role', 'content'} or message['role'] not in ('user', 'assistant', 'system') or not isinstance(message['content'], str):
             raise ValueError('Unsupported message.')
     if settings.get('system'):
-        messages = [dict(role='system', content=settings['system'] + '\n\n' + messages[0]['content']), *messages[1:]]
+        if messages[0]['role'] == 'system':
+            messages = [dict(role='system', content=settings['system'] + '\n\n' + messages[0]['content']), *messages[1:]]
+        else:
+            messages = [dict(role='system', content=settings['system']), *messages]
     if sum(len(msg['content'].encode()) for msg in messages) > 262144:
         raise ValueError('Shorten the conversation.')
     attachments = data.get('attachments', [])
@@ -676,7 +724,7 @@ def prepare(catalog, data):
                     part['solo'] = True
         parts.append(dict(type='text', text='\n' + messages[-1]['content']))
         messages = [*messages[:-1], dict(role='user', content=parts)]
-        if any(part['type'] in ('image_url', 'input_audio') for part in parts):
+        if not managed and any(part['type'] in ('image_url', 'input_audio') for part in parts):
             projector = catalog.pairs.get(model)
             if not projector:
                 raise ValueError('No matching media projector. Rescan or send text only.')
@@ -696,6 +744,10 @@ def prepare(catalog, data):
     payload = dict(model='studio', messages=messages, max_tokens=min(2400, context // 2),
                    temperature=_number(settings['temperature'], 0, 2, 'Temperature'),
                    top_p=_number(settings['topP'], 0, 1, 'Top-p'), stop=stops, stream=False)
+    if managed:
+        if 'topK' in settings:
+            payload['top_k'] = int(_number(settings['topK'], 1, 100000, 'Top-k'))
+        args = ['--ctx-size', str(context)]
     return args, payload
 
 
@@ -908,7 +960,14 @@ async def chat(executable, args, payload, *, open_ended=False):
                 parts[i] = dict(type='text', text=f'\n{label} {json.dumps(text, ensure_ascii=False)}\n')
         if all(part['type'] == 'text' for part in parts):
             last['content'] = ''.join(part['text'] for part in parts)
-    reply = await complete(executable, args, payload, open_ended=open_ended)
+    if isinstance(executable, _lm.Model):
+        try:
+            async with _lm.session(executable, int(args[1]), payload) as (client, url):
+                reply = await _turn_reply(client, url, args, payload, open_ended)
+        except (ClientError, OSError, subprocess.SubprocessError, asyncio.TimeoutError) as exc:
+            raise ValueError('LM Studio did not respond. Check its local server, available memory and model settings.') from exc
+    else:
+        reply = await complete(executable, args, payload, open_ended=open_ended)
     if isinstance(reply, _PartialReply):
         return dict(reply=str(reply), incomplete=True, transcripts=transcripts)
     return dict(reply=reply, transcripts=transcripts)
@@ -942,6 +1001,9 @@ async def _completion(client, url, payload):
         data = await response.json()
     choice = data['choices'][0]
     content = choice['message']['content']
+    if isinstance(content, str) and content.lstrip().startswith('<think>'):
+        # Some Qwen templates return the reasoning block inline.
+        content = content.partition('</think>')[2]
     if not isinstance(content, str) or not content.strip():
         raise ValueError('Empty reply. Try a larger context or a shorter request.')
     # Keep whitespace intact at the join, including a token split inside a word.
@@ -968,6 +1030,9 @@ async def _finish_reply(client, url, args, payload):
     first, reason, usage = await _completion(client, url, payload)
     if reason != 'length':
         return first.strip()
+    if payload.get('model', 'studio') != 'studio':
+        # llama.cpp's assistant-prefix continuation fields are not portable.
+        return _PartialReply(first.strip())
     budget = _continuation_budget(args, payload, usage)
     partial = _PartialReply(first.strip())
     if budget < 64:
@@ -1095,7 +1160,7 @@ def register():
                 raise ValueError('Request too large. Shorten the conversation or folder list.')
             data = await request.json()
             if action == 'info':
-                    return web.json_response(dict(folders=folders(), runtime=bool(runtime()),
+                    return web.json_response(dict(folders=folders(), runtime=bool(runtime()), lmStudio=bool(_lm.executable()),
                                                    preferredCheckpoint=_preferred_checkpoint(), **_speech_info()))
             if action == 'locate':
                 locate(catalog.resolve(data['model'], data['location']))
@@ -1113,10 +1178,10 @@ def register():
                     result = await asyncio.to_thread(Catalog(catalog.digests).scan, data['roots'], data.get('verify') is True)
                     catalog = result
                     return web.json_response(dict(models=result.models, profiles=result.profiles, presets=result.presets,
-                                                  issues=result.issues, runtime=bool(runtime()), **_speech_info()))
+                                                  issues=result.issues, runtime=bool(runtime()), lmStudio=bool(result.managed), **_speech_info()))
                 if action != 'chat':
                     raise web.HTTPNotFound()
-                executable = runtime(data.get('device'))
+                executable = catalog.managed.get(data.get('model')) or runtime(data.get('device'))
                 if not executable:
                     raise ValueError('Install llama-server, then restart the local engine.')
                 args, payload = await asyncio.to_thread(prepare, catalog, data)

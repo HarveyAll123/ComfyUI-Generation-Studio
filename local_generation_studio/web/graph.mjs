@@ -1,7 +1,7 @@
 import {promptSeconds} from './prompt-time.mjs?v=1cee71302fbf';
 import {limits,referenceAlias,mapMentions,normalizeMentions} from './reference-tags.mjs?v=9840d662627f';
 export {limits,referenceAlias,mapMentions,normalizeMentions};
-import {ratios,promptRatio,editSize,imagePresets,requestedResolution,supportedResolution,videoDraft} from './edit-size.mjs?v=a4e79d0a022d';
+import {ratios,promptRatio,editSize,imagePresets,requestedResolution,supportedResolution,videoDraft} from './edit-size.mjs?v=5a853429a74b';
 import {describeReferences} from './descriptions.mjs?v=3d53b599060e';
 
 // All content stays in the user's ComfyUI. Only connected media enter a graph.
@@ -55,7 +55,7 @@ export function resolveAuto(s){
     const request=requestedResolution(text);
     if(video)result.draft=videoDraft(request)??(!!s.compact&&!s.profile?.nativeDefault);
     else{
-      const sizes=imagePresets(s.model,s.profile?.maxPixels);
+      const sizes=imagePresets(s.model,s.profile?.maxPixels,s.profile);
       result.pixels=supportedResolution(request??s.profile?.defaultPixels??(s.compact?1024:2048),sizes)??s.pixels;
     }
     result.resolutionSource=request?'Prompt':'Model default';
@@ -90,6 +90,8 @@ export function resolveAuto(s){
   // Temporal compression rounds durations to whole blocks. Use the actual
   // output frames to fit fractional clips without adding a full second.
   const fps=s.profile?.fps||24;
+  // A request for a six-second take should never silently turn into a montage.
+  if(s.profile?.family==='fastmetal' && target<15 && allowed.at(-1)===15)allowed.pop();
   const candidates=allowed.map(seconds=>({seconds,frames:frameCount({...s,seconds,ratio:result.ratio})}));
   const fit=candidates.find(c=>c.frames>=target*fps-1e-6);
   const chosen=fit||candidates.at(-1);
@@ -215,6 +217,10 @@ export function referencePlan(s){
 }
 export function issue(s,checkPrompt=true){
   if(s.profile?(!s.profile.modes.includes(s.mode)||s.profile.id!==s.model||s.profile.kind!==s.kind):(!modes[s.kind]?.includes(s.mode)||!models[s.kind].includes(s.model)))return 'Open Models to check which files and modes are available.';
+  if(s.profile?.family==='fastmetal'&&s.seconds===15&&checkPrompt){
+    const parts=(s.prompt||'').split(/^[ \t]*---[ \t]*\r?$/m);
+    if(parts.length>1&&(parts.length!==5||parts.some(x=>!x.trim())))return 'Use one prompt or five shot descriptions separated by --- on its own line.';
+  }
   const omni=s.mode==='omni',edit=s.mode==='edit';
   if(checkPrompt&&active(s).some(f=>f.missing))return 'Replace or remove missing attachments before generating.';
   if(edit||omni){

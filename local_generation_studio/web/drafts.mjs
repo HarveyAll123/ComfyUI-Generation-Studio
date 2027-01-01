@@ -1,8 +1,8 @@
-import {guideMode} from './graph.mjs?v=671692c1ecb6';
-import {legacyDraft} from './legacy-draft.mjs?v=2e17a55f8bb6';
+import {guideMode} from './graph.mjs?v=b70cf29b3396';
+import {legacyDraft} from './legacy-draft.mjs?v=1917d160566f';
 
 const options=['ratio','autoRatio','autoResolution','seconds','autoDuration','steps','flashSteps','pixels','draft','seed','random',
-  'editResolution','editWidth','editHeight','denoise','audio','detail'];
+  'editResolution','referenceDetail','areaPosition','editWidth','editHeight','denoise','audio','detail'];
 const pick=(from,keys)=>Object.fromEntries(keys.filter(k=>['string','boolean','number'].includes(typeof from?.[k])).map(k=>[k,from[k]]));
 export const draftSettings=settings=>pick(settings,options);
 function attachment(item){

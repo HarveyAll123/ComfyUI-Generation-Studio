@@ -1,4 +1,4 @@
-import {highlightChat} from './chat-highlight.mjs?v=f229c458a3bb';
+import {highlightChat} from './chat-highlight.mjs?v=096a3f3ec18e';
 
 // The warning preference is local to this desktop. Never store the dialog's
 // draft or change the active composer while editing an earlier message.

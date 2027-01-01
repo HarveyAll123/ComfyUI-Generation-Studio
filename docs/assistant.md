@@ -1,6 +1,14 @@
 # Creative assistant
 
-Open **Chat → Language models**, or **Models → Language models**. Local chat needs one compatible instruction-tuned GGUF checkpoint and a recent [llama.cpp server](https://github.com/ggml-org/llama.cpp/tree/master/tools/server). Studio reads original files in place. The source applications can stay closed.
+Open **Chat → Language models**, or **Models → Language models**. Studio reads model files in place. Use a compatible GGUF checkpoint with a recent [llama.cpp server](https://github.com/ggml-org/llama.cpp/tree/master/tools/server), or use LM Studio on an Apple silicon Mac.
+
+## Chat on Apple silicon
+
+Install the local model and its runtime in LM Studio first. Enable its `lms` command in `~/.lmstudio/bin`. In Studio, scan the LM Studio and Bionic sources. Indexed MLX and GGUF models in `~/.lmstudio/models` can use LM Studio directly. Bionic and LM Studio can share the same directory. A model in both sources appears once, with available sampling profiles. The app reads supported settings, including the saved system prompt. This does not train or modify checkpoints.
+
+Keep **Serve on Local Network** off. The bridge uses only the LM Studio server on loopback and requires no API token. If the server requires authentication, Studio stops before sending the prompt. Studio checks that a model supports vision before sending an attachment and releases instances it creates after each request. If a compatible instance is already loaded, it can be reused. Unload other models to free unified memory before rendering.
+
+Other GGUF folders can still use the standalone llama.cpp server. Use that route for GGUF LoRA stacks and custom projectors. The remaining llama.cpp runtime instructions below apply to that route.
 
 ## First use
 

@@ -1,5 +1,6 @@
-import {editSize} from './edit-size.mjs?v=a4e79d0a022d';
-import {extraModels} from './extra.mjs?v=8fe88327ee2b';
+import {appleProfiles} from './apple-engines.mjs?v=9df7ced1c86d';
+import {editSize} from './edit-size.mjs?v=5a853429a74b';
+import {extraModels} from './extra.mjs?v=fca2d6147c57';
 
 const folders=['diffusion_models','checkpoints','text_encoders','vae','loras','clip_vision','latent_upscale_models'];
 const base=x=>x.split(/[\\/]/).pop().toLowerCase();
@@ -224,6 +225,7 @@ export function matchCatalog(source,nodeTypes,stats,details={},types){
       p.missing.push('A supported encoder for '+hw.label);p.modes=[];
     }
   }
+  if(hw.device==='mps')appleProfiles(entries,details,has,editSize);
   const unknown=[...files.checkpoints,...files.diffusion_models].filter(f=>!taken.has(f));
   const ready=entries.filter(e=>e.modes.length);
   const packages=details.packages||{checked:false,missing:(stats.system?.comfy_package_versions||[]).filter(x=>!x.installed).map(x=>x.name),old:[]};

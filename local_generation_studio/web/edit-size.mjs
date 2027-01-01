@@ -19,8 +19,8 @@ export function promptRatio(text,choices=ratios){
 }
 
 export const editRatios=[...ratios,'4:5','5:4','2:1','1:2'];
-export function imagePresets(model,max=model==='h3'?4096:2048){
-  return max===512?[512]:(model==='h3'?[1024,2048,3072,4096]:[1024,1536,2048]).filter(n=>n<=max);
+export function imagePresets(model,max=model==='h3'?4096:2048,profile){
+  return max===512?[512]:(model==='h3'?(profile?.family==='h3-mlx'?[1024,1536,2048,3072,4096]:[1024,2048,3072,4096]):[1024,1536,2048]).filter(n=>n<=max);
 }
 // Return a pixel budget, not an arbitrary width. Select among the actual
 // presets so numeric requests cannot exceed what the workflow exposes.
@@ -87,7 +87,11 @@ function nativeSize(s,w,h){
   if(s.profile?.family==='ming')return mingCanvas(w,h);
   if(s.model==='h3'){
     const short=Math.min(w,h);
-    const scale=Math.max(1024,Math.min(2048,short))/short;
+    let scale=Math.max(1024,Math.min(2048,short))/short;
+    // Keep automatic edits within the tested area. Manual and prompt sizes override it.
+    if(s.profile?.referenceScale&&s.referenceDetail!=='full'){
+      scale=Math.min(scale,1536/Math.sqrt(w*h));
+    }
     return [w,h].map(n=>nearest(n*scale,32));
   }
   if(s.model?.startsWith('qwen'))return [w,h].map(n=>nearest(n,32));
@@ -111,6 +115,13 @@ function promptSize(text,max){
 // jobs and the generation graph always use the same dimensions.
 export function editSize(s){
   const file=s.refs?.[0],w=file?.width||0,h=file?.height||0;
+  if(s.profile?.areaEdit && s.referenceDetail==='area'){
+    const single=s.refs?.length===1;
+    const warning=!single?'Add exactly one image for an area edit.':Math.min(w,h)<1024?
+      'Choose an image at least 1024 pixels wide and tall for an area edit.':'';
+    return {canvas:[w,h],output:[w,h],native:true,ratio:'source',ratioSource:'Source image',suggestion:'source',
+      caps:editCapabilities(s),unknown:false,warning,max:4096,high:false,custom:false,area:true};
+  }
   const source=w&&h?w/h:0;
   const qwen=s.model?.startsWith('qwen'),checkpoint=s.profile?.tag==='source',ming=s.profile?.family==='ming';
   const presets=editPresets(s),max=presets.at(-1);
@@ -155,6 +166,13 @@ export function editSize(s){
       if(ming&&r)output=mingCanvas(...output);
     }
   }
+  if(s.profile?.family==='h3-mlx'&&output.every(Boolean)){
+    if(custom&&(Math.min(...output)<256||Math.max(...output)>4096))warning='Use sides between 256 and 4096 pixels for H3 Image on Mac.';
+    if(!custom){
+      const scale=Math.min(1,4096/Math.max(...output));
+      output=output.map(x=>Math.max(256,Math.round(x*scale/32)*32));
+    }
+  }
   const [width,height]=output;
   const explicitShape=custom||(s.autoRatio===false&&s.ratio&&s.ratio!=='source');
   if((!caps.ratio&&explicitShape)||(!caps.resolution&&value))warning=caps.reason;
@@ -172,7 +190,7 @@ export function editSize(s){
     if(inset*2>=side)warning='Choose an aspect ratio closer to the source image.';
   }
   const high=width*height>2048**2*1.03;
-  return {canvas:native&&!ming?[0,0]:output,output,native,ratio,ratioSource,suggestion,caps,unknown,
+  return {canvas:native&&!ming&&s.profile?.family!=='h3-mlx'?[0,0]:output,output,native,ratio,ratioSource,suggestion,caps,unknown,
     qwenResolution:qwen&&!needsScale?value||requested:0,scaleSource:needsScale,cropped,
     custom,high,warning,max,requested:!!requested,promptPixels:requested};
 }

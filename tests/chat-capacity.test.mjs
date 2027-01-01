@@ -66,3 +66,13 @@ test('honor headroom and leave unrelated GPU users alone',async t=>{
   await assert.rejects(prepareAssistantMemory(20*GiB,'auto',4096),/Low VRAM/);
   assert(!seen.some(x=>x.path==='free'));
 });
+
+test('LM Studio manages streamed weights while keeping the idle-only handoff',async t=>{
+  const seen=fixture(t,{loaded:false,ram:7,gpu:12});
+  await prepareAssistantMemory(35*GiB,'auto',8192,()=>{},()=>{},true);
+  assert.deepEqual(seen.map(x=>x.path),['system_stats','capacity']);
+  t.mock.restoreAll();
+  const busy=fixture(t,{active:true,ram:7});
+  await assert.rejects(prepareAssistantMemory(35*GiB,'auto',8192,()=>{},()=>{},true),/queue/);
+  assert(!busy.some(x=>x.path==='free'));
+});
